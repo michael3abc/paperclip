@@ -1,7 +1,5 @@
-import { pmInstructionLayout, pmWorkerPolicySchema, type PmWorkerDocumentLayout } from "@paperclipai/shared";
+import { pmWorkerPolicySchema, type PmWorkerPolicy } from "@paperclipai/shared";
 import { unprocessable } from "../errors.js";
-import type { PmCoordinationScope } from "./pm-coordination-policy.js";
-
 /**
  * Main agents (ccpocket_bridge `role: main`) plan and implement themselves; an
  * Owner-managed worker policy lets them also dispatch shared workers. The policy
@@ -39,14 +37,14 @@ export function mainProjectMismatch(
 }
 
 /** Where an agent's managed worker table lives and how it is rendered. */
-export function workerPolicyLayout(agent: AgentLike): { version: PmWorkerDocumentLayout; workerDocumentPath: "WORKERS.md" | "PROJECT.md" } {
-  if (mainAgentProjectId(agent)) return { version: "main-v1", workerDocumentPath: "PROJECT.md" };
-  const layout = pmInstructionLayout(agent.runtimeConfig);
-  return { version: layout.version, workerDocumentPath: layout.workerDocumentPath };
+export function workerPolicyLayout(_agent: AgentLike): { version: "main-v1"; workerDocumentPath: "PROJECT.md" } {
+  return { version: "main-v1", workerDocumentPath: "PROJECT.md" };
 }
 
 /** Dispatch scope for a main agent with a saved v2 worker policy; null when it has none. */
-export function mainAgentDispatchScope(agent: AgentLike): PmCoordinationScope | null {
+export type MainAgentDispatchScope = { agentId: string; companyId: string; projectId: string; workerRoot: string; delegation: PmWorkerPolicy };
+
+export function mainAgentDispatchScope(agent: AgentLike): MainAgentDispatchScope | null {
   const projectId = mainAgentProjectId(agent);
   const raw = agent.runtimeConfig?.pmDelegation;
   if (!projectId || raw === undefined || raw === null) return null;

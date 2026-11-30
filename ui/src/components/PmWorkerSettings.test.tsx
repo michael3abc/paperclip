@@ -10,7 +10,7 @@ const api = vi.hoisted(() => ({ workerPolicy: vi.fn(), saveWorkerPolicy: vi.fn()
 vi.mock("../api/agents", () => ({ agentsApi: api }));
 const workerId = "10000000-0000-4000-8000-000000000001";
 const choiceId = "10000000-0000-4000-8000-000000000002";
-const fixture = (): PmWorkerPolicyView => ({ documentPath: "WORKERS.md", policy: null, revision: null, documentHash: null,
+const fixture = (): PmWorkerPolicyView => ({ documentPath: "PROJECT.md", policy: null, revision: null, documentHash: null,
   document: "Handwritten review rules", warnings: ["Review legacy settings explicitly."],
   catalog: [{ agentId: workerId, name: "Shared Codex", harness: "codex_local", permissions: ["deny-all", "approve-reads"],
     models: [{ id: "gpt-6.1-sol", label: "Sol", thinking: ["low", "high"], speeds: ["standard", "fast"] },
@@ -42,7 +42,7 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); client.clear(); });
 
-describe("PM worker settings", () => {
+describe("Main worker settings", () => {
   it("keeps the CLI worker and subscription distinct from Bridge choices", async () => {
     const data = fixture();
     const binding = { mode: "shared" as const, provider: "antigravity" as const, method: "subscription" as const,
@@ -59,7 +59,7 @@ describe("PM worker settings", () => {
     expect(button("Save workers").disabled).toBe(false);
     expect(preview().workers[0]).toMatchObject({ harness: "agy_local", selections: [{ aiConnection: binding, model: "gemini-4-argon-high" }] });
   });
-  it.each(["WORKERS.md", "PROJECT.md"] as const)("saves settings into %s and reloads the projection receipt", async (documentPath) => {
+  it.each(["PROJECT.md"] as const)("saves settings into %s and reloads the projection receipt", async (documentPath) => {
     api.workerPolicy.mockResolvedValue({ ...fixture(), documentPath });
     await render(); await click(button("Add worker option"));
     expect(container.textContent).not.toContain("Review legacy settings explicitly.");
@@ -90,6 +90,38 @@ describe("PM worker settings", () => {
     await click(button("Discard and reload"));
     expect(preview().workers[0].selections[0].purpose).toBe('一般 coding | "檢查"');
   });
+  it("saves, reads back, validates and clears the concurrent worker cap", async () => {
+    const data = fixture(); data.policy = { version: 2, defaultSelectionId: choiceId, maxConcurrentWorkers: 2,
+      workers: [{ agentId: workerId, harness: "codex_local", selections: [{ id: choiceId, model: "gpt-6.1-sol",
+        thinking: null, permission: "deny-all", speed: "standard" }] }] };
+    api.workerPolicy.mockResolvedValue(data);
+    api.saveWorkerPolicy.mockImplementation(async (_id, input) => {
+      api.workerPolicy.mockResolvedValue({ ...data, policy: input.policy, revision: "saved", documentHash: "a".repeat(64) });
+      return { revision: "saved", documentHash: "a".repeat(64) };
+    });
+    await render();
+    const input = () => container.querySelector<HTMLInputElement>('[aria-label="最多同時 worker 數"]')!;
+    const setLimit = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value);
+      input().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(input().value).toBe("2");
+    for (const value of ["0", "101", "1.5"]) {
+      await setLimit(value);
+      expect(button("Save workers").disabled).toBe(true);
+    }
+    await setLimit("1");
+    await click(button("Save workers"));
+    await vi.waitFor(() => expect(container.querySelector('[role=status]')).not.toBeNull());
+    expect(api.saveWorkerPolicy.mock.calls.at(-1)![1].policy.maxConcurrentWorkers).toBe(1);
+    expect(input().value).toBe("1");
+    await setLimit("");
+    await click(button("Save workers"));
+    await vi.waitFor(() => expect(container.querySelector('[role=status]')).not.toBeNull());
+    expect(api.saveWorkerPolicy.mock.calls.at(-1)![1].policy).not.toHaveProperty("maxConcurrentWorkers");
+    expect(input().value).toBe("");
+  });
+
   it("disables unsupported speed and retains the draft on a conflict", async () => {
     const initial = fixture(); initial.revision = "old"; initial.documentHash = "a".repeat(64);
     initial.policy = { version: 2, defaultSelectionId: choiceId, workers: [{ agentId: workerId, harness: "codex_local",

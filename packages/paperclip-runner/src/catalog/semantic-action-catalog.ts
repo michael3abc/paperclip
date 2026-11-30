@@ -250,7 +250,7 @@ const descriptors: readonly PaperclipSemanticActionDescriptor[] = [
   descriptor({
     operationId: "request_human_input",
     title: "Request a decision",
-    description: "Create a typed, durable decision request on the active task. With company delegation enabled, worker requests go to the task's project PM and PM requests go to the company delegate. Do not find the delegate in the worker catalog or create an execution task for escalation. Omit resolverPolicy for ordinary decisions; the server preserves human-only gates.",
+    description: "Create a typed, durable decision request on the active task. With company delegation enabled, worker requests go to the task's project main and main requests go to the company delegate. Do not find the delegate in the worker catalog or create an execution task for escalation. Omit resolverPolicy for ordinary decisions; the server preserves human-only gates.",
     effect: "write",
     allowedModes: ALL_MODES,
     inputSchema: object(
@@ -575,7 +575,7 @@ const descriptors: readonly PaperclipSemanticActionDescriptor[] = [
         title: text("Task title.", 500),
         projectId: nullableText("Project ID from list_projects. Set the requested project in this creation call so the task does not inherit a different project."),
         initialPlan: nullableText("Remaining execution steps to persist as the task plan. Exclude completed planning, approval, and handoff steps; cite the source plan revision and approval. A copied plan is not a new approval gate."),
-        assigneeAdapterOverrides: { ...openObject, description: "Issue-scoped model selection. For a project PM, select assigneeAdapterOverrides.workerSelectionId from list_agents.delegation (v2), or omit the selection and assignee to use its saved default. Historical v1 policies require explicit Owner migration before new dispatch. Never change shared worker defaults." },
+        assigneeAdapterOverrides: { ...openObject, description: "Issue-scoped model selection. For a project main, select assigneeAdapterOverrides.workerSelectionId from list_agents.delegation (v2), or omit the selection and assignee to use its saved default. Historical v1 policies require explicit Owner migration before new dispatch. Never change shared worker defaults." },
         executionPolicy: { ...openObject, description: "Existing issue review policy. PM dispatch always retains a review by the issuing PM and existing Owner gates." },
         executionWorkspacePreference: nullableText("Existing issue workspace preference; the project's required isolated worktree policy remains authoritative."),
         executionWorkspaceSettings: openObject,

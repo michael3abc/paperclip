@@ -29,18 +29,16 @@ function toPreference(orderedIds: unknown, updatedAt: Date | null): SidebarOrder
 }
 
 function toCompanyPreference(
-  row: { projectOrder: unknown; excludedPmStatusAgentIds: unknown; updatedAt: Date } | null | undefined,
+  row: { projectOrder: unknown; updatedAt: Date } | null | undefined,
 ): CompanySidebarPreference {
   return {
     orderedIds: normalizeOrderedIds(row?.projectOrder ?? []),
-    excludedPmStatusAgentIds: normalizeOrderedIds(row?.excludedPmStatusAgentIds ?? []),
     updatedAt: row?.updatedAt ?? null,
   };
 }
 
 export interface CompanySidebarPreferencePatch {
   orderedIds?: string[];
-  excludedPmStatusAgentIds?: string[];
 }
 
 export function sidebarPreferenceService(db: Db) {
@@ -75,6 +73,7 @@ export function sidebarPreferenceService(db: Db) {
 
     async getProjectOrder(companyId: string, userId: string): Promise<CompanySidebarPreference> {
       const row = await db.query.companyUserSidebarPreferences.findFirst({
+        columns: { projectOrder: true, updatedAt: true },
         where: and(
           eq(companyUserSidebarPreferences.companyId, companyId),
           eq(companyUserSidebarPreferences.userId, userId),
@@ -83,9 +82,6 @@ export function sidebarPreferenceService(db: Db) {
       return toCompanyPreference(row);
     },
 
-    // Writes only the fields present in the patch. A legacy `{ orderedIds }`
-    // write (project drag-reorder, company import) therefore never clears the
-    // PM-status exclusion list, and an exclusion-only write keeps the order.
     async upsertCompanyPreference(
       companyId: string,
       userId: string,
@@ -93,32 +89,25 @@ export function sidebarPreferenceService(db: Db) {
     ): Promise<CompanySidebarPreference> {
       const now = new Date();
       const orderedIds = patch.orderedIds === undefined ? undefined : normalizeOrderedIds(patch.orderedIds);
-      const excludedPmStatusAgentIds =
-        patch.excludedPmStatusAgentIds === undefined
-          ? undefined
-          : normalizeOrderedIds(patch.excludedPmStatusAgentIds);
       const [row] = await db
         .insert(companyUserSidebarPreferences)
         .values({
           companyId,
           userId,
           projectOrder: orderedIds ?? [],
-          excludedPmStatusAgentIds: excludedPmStatusAgentIds ?? [],
           updatedAt: now,
         })
         .onConflictDoUpdate({
           target: [companyUserSidebarPreferences.companyId, companyUserSidebarPreferences.userId],
           set: {
             ...(orderedIds === undefined ? {} : { projectOrder: orderedIds }),
-            ...(excludedPmStatusAgentIds === undefined ? {} : { excludedPmStatusAgentIds }),
             updatedAt: now,
           },
         })
-        .returning();
+        .returning({ projectOrder: companyUserSidebarPreferences.projectOrder, updatedAt: companyUserSidebarPreferences.updatedAt });
       return toCompanyPreference(
         row ?? {
           projectOrder: orderedIds ?? [],
-          excludedPmStatusAgentIds: excludedPmStatusAgentIds ?? [],
           updatedAt: now,
         },
       );

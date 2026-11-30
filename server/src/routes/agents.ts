@@ -1,8 +1,6 @@
 import { pmWorkerPolicyService } from "../services/pm-worker-policy.js";
 import { savePmWorkerPolicySchema } from "@paperclipai/shared";
 import { assertProviderApiPlacementPolicy, managedCursorApiDefaultEnabled, resolveProviderApiPlacement } from "../services/native-runtime/provider-api-placement.js";
-import { pmCoordinationScope, currentPmCoordinationScope } from "../services/pm-coordination-policy.js";
-import { readPmBundleFile, writePmBundleFile } from "../services/pm-bundle-tools.js";
 import { resolveLoginEnvironmentTarget } from "../services/login-environment.js";
 import { supportsUnscopedHeartbeat } from "../services/heartbeat-policy.js";
 import { checkAgentProtectedEnvironmentKeys } from "../services/protected-environment-keys.js";
@@ -61,7 +59,7 @@ import { antigravityConnectionRefusal } from "../services/native-runtime/antigra
 import { antigravityCandidateTarget, antigravityReleasePending } from "../services/native-runtime/antigravity-release.js";
 import { antigravityRemoteCandidateAdmitted, resolveAntigravityCandidateAdmission, resolveKimiCandidateAdmission } from "../services/native-runtime/acpx-qualification.js";
 import { defaultAiConnectionForHire } from "../services/agent-ai-connection-default.js";
-import { bridgeFixedBindingConflict, readProjectPmBinding, resolveProjectPmBinding } from "../services/agent-workspace-binding.js";
+import { bridgeFixedBindingConflict } from "../services/agent-workspace-binding.js";
 import { assertAiConnectionCreateAccess, canInstallSharedAiConnectionForNewAgent, responsibleUserForAiRequest, validateAiApiKey } from "./ai-connections.js";
 import { isAiConnectionCompatible, adapterSupportsAiConnections } from "@paperclipai/shared";
 import { applyConnectorSkills, resolveConnectorAssignments, annotateConnectorSkills, isConnectorSkill } from "../services/connector-runtime.js";
@@ -2258,10 +2256,6 @@ export function agentRoutes(
     return normalizedRuntimeConfig;
   }
 
-  /**
-   * Validate a `project_pm` binding against server state and store its canonical
-   * form: the agent home is always this agent's default workspace directory.
-   */
   /** A CC Pocket session cwd is a fixed placement; the server binding must name it. */
   function assertBridgeFixedBinding(agent: { adapterType: string; adapterConfig: unknown; runtimeConfig: unknown }) {
     const conflict = bridgeFixedBindingConflict(agent);
@@ -2274,20 +2268,6 @@ export function agentRoutes(
     if (binding?.mode === "fixed" && binding.hostId !== undefined && adapterType !== "ccpocket_bridge") {
       throw badRequest("Remote-host fixed directories require the CC Pocket adapter.");
     }
-  }
-
-  async function canonicalizeProjectPmRuntimeConfig(
-    companyId: string,
-    agentId: string,
-    runtimeConfig: Record<string, unknown>,
-    adapterType: string,
-  ): Promise<Record<string, unknown>> {
-    assertRemoteFixedBindingAdapter(runtimeConfig, adapterType);
-    const binding = readProjectPmBinding(runtimeConfig);
-    if (!binding) return runtimeConfig;
-    if (binding.workerHostId && adapterType !== 'ccpocket_bridge') throw badRequest('Remote PM workers require the CC Pocket adapter.');
-    const resolved = await resolveProjectPmBinding(db, { companyId, agentId, binding, validateInbox: true });
-    return { ...runtimeConfig, workspaceBinding: resolved };
   }
 
   /**
@@ -2378,7 +2358,7 @@ export function agentRoutes(
     if (agentSetsBinding) {
       await assertAgentMayChangeFixedWorkspace(req, { companyId, targetAgentId: agentId, binding: normalized.workspaceBinding });
     }
-    normalized = await canonicalizeProjectPmRuntimeConfig(companyId, agentId, normalized, adapterType);
+    assertRemoteFixedBindingAdapter(normalized, adapterType);
     assertBridgeFixedBinding({ adapterType, adapterConfig, runtimeConfig: normalized });
     if (agentSetsBinding) {
       await assertAgentFixedWorkspacePlacement(req, { companyId, adapterType, adapterConfig, binding: normalized.workspaceBinding });
@@ -4579,11 +4559,6 @@ export function agentRoutes(
     const agent = await getAccessibleResource(req, res, svc.getById(id), "Agent not found");
     if (!agent) return;
     if (!(await assertAgentReadAllowed(req, res, agent))) return;
-    if (req.actor.type === "agent" && req.actor.agentId && req.actor.companyId
-      && await currentPmCoordinationScope(db, { agentId: req.actor.agentId, companyId: req.actor.companyId })) {
-      res.json(await buildAgentDetail(agent, { restricted: true }));
-      return;
-    }
     const isSelf = req.actor.type === "agent" && req.actor.agentId === id;
     if (isSelf) {
       const trustPreset = await resolveAgentSelfTrustPreset(req, agent);
@@ -5699,8 +5674,6 @@ export function agentRoutes(
       res.setHeader("Content-Length", download.size);
       await pipeline(download.stream, res); return;
     }
-    const pm = req.actor.type === "agent" && req.actor.agentId === existing.id ? pmCoordinationScope(existing) : null;
-    if (pm && req.actor.runId) { res.json(await readPmBundleFile(db, pm, req.actor.runId, { path: relativePath })); return; }
     if (agentInstructionsBundleMode(existing) !== "external" && instructionPath(relativePath) === deriveBundleState(existing).entryFile) {
       const snapshot = await instructionRevisions.readCurrent({ companyId: existing.companyId, agentId: existing.id }, req.actor);
       if (snapshot) { res.json(await instructionFileDetail(existing, snapshot)); return; }
@@ -5715,11 +5688,6 @@ export function agentRoutes(
     const id = req.params.id as string;
     const existing = await getAccessibleResource(req, res, svc.getById(id), "Agent not found");
     if (!existing) return;
-    const pm = req.actor.type === "agent" && req.actor.agentId === existing.id ? pmCoordinationScope(existing) : null;
-    if (pm && req.actor.runId) {
-      res.json(await writePmBundleFile(db, pm, req.actor.runId, { path: req.body.path, content: req.body.content,
-        baseHash: req.body.baseHash, changeReason: req.body.changeReason })); return;
-    }
     if (req.body.renameTo !== undefined) {
       await assertCanManageInstructionsPath(req, existing);
       assertExternalInstructionsAdmin(req, existing);
@@ -6077,15 +6045,12 @@ export function agentRoutes(
         agentChangesFixedWorkspace = req.actor.type === "agent";
         await assertAgentMayChangeFixedWorkspace(req, { companyId: existing.companyId, targetAgentId: existing.id,
           binding: requestedRuntimeConfig.workspaceBinding });
-        requestedRuntimeConfig = await canonicalizeProjectPmRuntimeConfig(existing.companyId, existing.id, requestedRuntimeConfig, nextAdapterType);
+        assertRemoteFixedBindingAdapter(requestedRuntimeConfig, nextAdapterType);
       }
       const wasCloudTrial = (existing.runtimeConfig as Record<string, unknown> | null)?.cloudTrialInference === true;
       if (requestedRuntimeConfig.cloudTrialInference === true && !wasCloudTrial) {
         await assertCloudTrialInferenceEligible(db, existing.companyId);
       }
-    }
-    if (readProjectPmBinding(requestedRuntimeConfig ?? existing.runtimeConfig)?.workerHostId && nextAdapterType !== "ccpocket_bridge") {
-      throw badRequest("Remote PM workers require the CC Pocket adapter.");
     }
     assertRemoteFixedBindingAdapter(requestedRuntimeConfig ?? existing.runtimeConfig, nextAdapterType);
     const touchesAdapterConfiguration =

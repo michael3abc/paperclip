@@ -70,13 +70,11 @@ describe("sidebar preference routes", () => {
     });
     mockSidebarPreferenceService.getProjectOrder.mockResolvedValue({
       orderedIds: ORDERED_IDS,
-      excludedPmStatusAgentIds: [],
       updatedAt: null,
     });
     mockSidebarPreferenceService.upsertCompanyPreference.mockImplementation(
-      async (_companyId: string, _userId: string, patch: { orderedIds?: string[]; excludedPmStatusAgentIds?: string[] }) => ({
+      async (_companyId: string, _userId: string, patch: { orderedIds?: string[] }) => ({
         orderedIds: patch.orderedIds ?? ORDERED_IDS,
-        excludedPmStatusAgentIds: patch.excludedPmStatusAgentIds ?? [],
         updatedAt: null,
       }),
     );
@@ -131,11 +129,10 @@ describe("sidebar preference routes", () => {
 
     expect(res.status).toBe(200);
     expect(mockSidebarPreferenceService.getProjectOrder).toHaveBeenCalledWith("company-1", "user-1");
-    // Default: nobody is excluded, so every project PM keeps its sidebar status.
-    expect(res.body).toEqual({ orderedIds: ORDERED_IDS, excludedPmStatusAgentIds: [], updatedAt: null });
+    expect(res.body).toEqual({ orderedIds: ORDERED_IDS, updatedAt: null });
   });
 
-  it("keeps a legacy orderedIds-only company write from touching the exclusion list", async () => {
+  it("keeps a project order write scoped to its audit event", async () => {
     const app = await createApp({
       type: "board",
       userId: "user-1",
@@ -149,10 +146,8 @@ describe("sidebar preference routes", () => {
       .send({ orderedIds: ORDERED_IDS });
 
     expect(res.status).toBe(200);
-    // The patch asks for no exclusion change (undefined = leave the stored column alone).
     const patch = mockSidebarPreferenceService.upsertCompanyPreference.mock.calls[0]?.[2];
     expect(patch.orderedIds).toEqual(ORDERED_IDS);
-    expect(patch.excludedPmStatusAgentIds).toBeUndefined();
     expect(mockLogActivity).toHaveBeenCalledWith(
       {} as never,
       expect.objectContaining({ action: "sidebar_preferences.project_order_updated" }),
@@ -160,54 +155,13 @@ describe("sidebar preference routes", () => {
     expect(mockLogActivity).toHaveBeenCalledTimes(1);
   });
 
-  it("saves the PM status exclusion list for the board user's own company preference only", async () => {
-    const app = await createApp({
-      type: "board",
-      userId: "user-1",
-      source: "session",
-      isInstanceAdmin: false,
-      companyIds: ["company-1"],
-    });
-
-    const res = await request(app)
-      .put("/api/companies/company-1/sidebar-preferences/me")
-      .send({ excludedPmStatusAgentIds: EXCLUDED_AGENT_IDS });
-
-    expect(res.status).toBe(200);
-    expect(res.body.excludedPmStatusAgentIds).toEqual(EXCLUDED_AGENT_IDS);
-    expect(mockSidebarPreferenceService.upsertCompanyPreference).toHaveBeenCalledWith("company-1", "user-1", {
-      orderedIds: undefined,
-      excludedPmStatusAgentIds: EXCLUDED_AGENT_IDS,
-    });
-    expect(mockLogActivity).toHaveBeenCalledTimes(1);
-    expect(mockLogActivity).toHaveBeenCalledWith(
-      {} as never,
-      expect.objectContaining({
-        companyId: "company-1",
-        action: "sidebar_preferences.pm_status_exclusions_updated",
-        details: { userId: "user-1", excludedPmStatusAgentIds: EXCLUDED_AGENT_IDS },
-      }),
-    );
-  });
-
-  it("accepts an empty exclusion list so the Owner can clear it", async () => {
-    const app = await createApp({
-      type: "board",
-      userId: "user-1",
-      source: "session",
-      isInstanceAdmin: false,
-      companyIds: ["company-1"],
-    });
-
-    const res = await request(app)
-      .put("/api/companies/company-1/sidebar-preferences/me")
-      .send({ excludedPmStatusAgentIds: [] });
-
-    expect(res.status).toBe(200);
-    expect(mockSidebarPreferenceService.upsertCompanyPreference).toHaveBeenCalledWith("company-1", "user-1", {
-      orderedIds: undefined,
-      excludedPmStatusAgentIds: [],
-    });
+  it("rejects the retired exclusion field even alongside valid project order", async () => {
+    const app = await createApp({ type: "board", userId: "user-1", source: "session", companyIds: ["company-1"] });
+    const res = await request(app).put("/api/companies/company-1/sidebar-preferences/me")
+      .send({ orderedIds: ORDERED_IDS, excludedPmStatusAgentIds: EXCLUDED_AGENT_IDS });
+    expect(res.status).toBe(400);
+    expect(mockSidebarPreferenceService.upsertCompanyPreference).not.toHaveBeenCalled();
+    expect(mockLogActivity).not.toHaveBeenCalled();
   });
 
   it("rejects an empty body and malformed agent ids before touching the service", async () => {
@@ -230,7 +184,7 @@ describe("sidebar preference routes", () => {
     expect(mockLogActivity).not.toHaveBeenCalled();
   });
 
-  it("rejects company-scoped exclusion writes without company access and from agent callers", async () => {
+  it("rejects company-scoped order writes without company access and from agent callers", async () => {
     const otherCompanyUser = await createApp({
       type: "board",
       userId: "user-1",
@@ -247,10 +201,10 @@ describe("sidebar preference routes", () => {
 
     const denied = await request(otherCompanyUser)
       .put("/api/companies/company-1/sidebar-preferences/me")
-      .send({ excludedPmStatusAgentIds: EXCLUDED_AGENT_IDS });
+      .send({ orderedIds: ORDERED_IDS });
     const agentDenied = await request(agent)
       .put("/api/companies/company-1/sidebar-preferences/me")
-      .send({ excludedPmStatusAgentIds: EXCLUDED_AGENT_IDS });
+      .send({ orderedIds: ORDERED_IDS });
 
     expect(denied.status).toBe(403);
     expect(agentDenied.status).toBe(403);
@@ -274,7 +228,6 @@ describe("sidebar preference routes", () => {
     expect(res.status).toBe(200);
     expect(mockSidebarPreferenceService.upsertCompanyPreference).toHaveBeenCalledWith("company-1", "user-1", {
       orderedIds: ORDERED_IDS,
-      excludedPmStatusAgentIds: undefined,
     });
     expect(mockLogActivity).toHaveBeenCalledWith(
       {} as never,

@@ -17,7 +17,7 @@ import { projectPinKey, usePinnedNavigation } from "@/hooks/usePinnedNavigation"
 import { usePublishSharedQueryData, useSharedPollingQuery } from "@/hooks/useSharedPolling";
 import { useDialogActions } from "@/context/DialogContext";
 import { useSidebar } from "@/context/SidebarContext";
-import { useProjectPmSidebarStatus } from "@/hooks/useProjectPmSidebarStatus";
+import { useAgentSidebarStatus } from "@/hooks/useAgentSidebarStatus";
 import { deriveChatRunningSubagentAgentIds, deriveChatWaitingForTaskAgentIds, nextRunningSubagentsExpiry } from "@/lib/agent-sidebar-status";
 import { queryKeys } from "@/lib/queryKeys";
 import type { RecentTaskEntry } from "@/lib/recent-tasks";
@@ -195,11 +195,9 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
     .sort((left, right) => Number(right.id === primaryAgentId) - Number(left.id === primaryAgentId)
       || left.name.localeCompare(right.name, undefined, { sensitivity: "base" })),
   [agents.data, agentMemberships.data, agentMemberships.isSuccess, primaryAgentId]);
-  // Listed agents that are not project PMs (project main agents) work in their
-  // own runs, including native subagents inside that run, so their own running
-  // run marks them working. PM-bound agents keep the project rules.
+  // Listed agents show their own running work, including native subagents.
   const listedAgentIds = useMemo(() => listedAgents.map(agent => agent.id), [listedAgents]);
-  const pmStatusByAgent = useProjectPmSidebarStatus(companyId, userId, liveRuns.data, { selfRunAgentIds: listedAgentIds });
+  const statusByAgent = useAgentSidebarStatus(companyId, userId, liveRuns.data, { selfRunAgentIds: listedAgentIds });
   // Purple "waiting for task": the chat list (refreshed by run lifecycle events)
   // says a task this chat created is still live, and the agent is not working
   // itself. Working and needs-input keep their existing indicators.
@@ -220,9 +218,9 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
     const unreadAgentIds = new Set((chats.data ?? []).flatMap(chat => chat.isUnreadForMe && chat.conversationAgentId ? [chat.conversationAgentId] : []));
     // Owner input (`needs_input`) outranks subagent work, which outranks waiting for a task.
     return listedAgents.map(agent => ({ agent, unread: unreadAgentIds.has(agent.id),
-      status: pmStatusByAgent.get(agent.id) ?? (subagentAgentIds.has(agent.id) ? "working" as const
+      status: statusByAgent.get(agent.id) ?? (subagentAgentIds.has(agent.id) ? "working" as const
         : waitingAgentIds.has(agent.id) ? "waiting_for_task" as const : undefined) }));
-  }, [listedAgents, chats.data, pmStatusByAgent, waitingAgentIds, subagentAgentIds]);
+  }, [listedAgents, chats.data, statusByAgent, waitingAgentIds, subagentAgentIds]);
   const activeChatRef = location.pathname.match(/\/chats\/([^/]+)/)?.[1];
   const agentsFailed = agents.isError;
   const agentsLoading = agents.isPending && agents.fetchStatus === "fetching";

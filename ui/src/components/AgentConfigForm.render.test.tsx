@@ -1254,6 +1254,28 @@ describe("AgentConfigForm environment selector", () => {
     expect(dirty).toHaveBeenLastCalledWith(false);
   });
 
+  it("edits a main's own concurrency in the primary settings without changing its worker cap", async () => {
+    const policy = { version: 2, maxConcurrentWorkers: 3,
+      defaultSelectionId: "10000000-0000-4000-8000-000000000002",
+      workers: [{ agentId: "10000000-0000-4000-8000-000000000001", harness: "codex_local",
+        selections: [{ id: "10000000-0000-4000-8000-000000000002", model: "gpt-6.1-sol",
+          thinking: null, permission: "default", speed: "standard" }] }] };
+    const runtimeConfig = { heartbeat: { maxConcurrentRuns: 4 }, pmDelegation: policy };
+    const result = await renderForm([], { adapterType: "ccpocket_bridge",
+      adapterConfig: { role: "main", provider: "claude" }, runtimeConfig });
+    roots.push(result.root);
+    const input = result.container.querySelector<HTMLInputElement>('[aria-label="同時執行數"]')!;
+    expect(input).not.toBeNull();
+    expect(input.value).toBe("4");
+    expect(result.container.textContent).not.toContain("Max concurrent runs");
+    await act(async () => setInputValue(input, "2"));
+    await flushReact();
+    await clickByText(result.container, "Save");
+    expect(result.onSave).toHaveBeenCalledWith({ runtimeConfig: {
+      ...runtimeConfig, heartbeat: { maxConcurrentRuns: 2 },
+    } });
+  });
+
   it("edits a multi-host Bridge worker's per-host run limits instead of the ignored agent-wide limit", async () => {
     const runtimeConfig = { heartbeat: { maxConcurrentRuns: 4 }, bridgeWorkerHostCapacity: { "remote-host-b": 20, "remote-host-a": 20 } };
     const result = await renderForm([], { runtimeConfig });
@@ -4718,39 +4740,9 @@ describe("AgentConfigForm managed-sandbox-only host surfaces", () => {
     } }));
   });
 
-  it("shows a project PM binding read-only instead of the fixed-path input", async () => {
-    const binding = {
-      mode: "project_pm", agentHome: "/srv/paperclip/agents/pm", projectId: "8a3c3c1e-2b8f-4c35-9d0a-111111111111",
-      workerRoot: "/srv/app", workerIsolation: "shared", workerSlots: 2, inboxIssueId: "8a3c3c1e-2b8f-4c35-9d0a-222222222222",
-    };
-    const result = await renderForm(
-      [makeEnvironment({ id: "local-1", name: "Local", driver: "local" })],
-      { adapterType: "codex_local", runtimeConfig: { heartbeat: { enabled: false }, workspaceBinding: binding } as Agent["runtimeConfig"] },
-    );
-    roots.push(result.root);
-    expect(result.container.querySelector('[aria-label="Fixed working directory"]')).toBeNull();
-    const summary = result.container.querySelector('[aria-label="Project PM workspace"]');
-    expect(summary?.textContent).toContain("/srv/paperclip/agents/pm");
-    expect(summary?.textContent).toContain("/srv/app");
-    expect(summary?.textContent).toContain(binding.inboxIssueId);
-    expect(summary?.closest('[data-config-section="identity"]')).not.toBeNull();
-  });
 
-  it("shows the worker host and native PM home of a remote project PM", async () => {
-    const binding = {
-      mode: "project_pm", agentHome: "/srv/paperclip/agents/pm", projectId: "8a3c3c1e-2b8f-4c35-9d0a-111111111111",
-      workerRoot: "/home/worker/app", workerHostId: "remote-host-a", pmHome: "/home/worker/.local/state/pc/agents/pm/home",
-      workerIsolation: "shared", workerSlots: 2, inboxIssueId: null,
-    };
-    const result = await renderForm(
-      [makeEnvironment({ id: "local-1", name: "Local", driver: "local" })],
-      { adapterType: "codex_local", runtimeConfig: { heartbeat: { enabled: false }, workspaceBinding: binding } as Agent["runtimeConfig"] },
-    );
-    roots.push(result.root);
-    const summary = result.container.querySelector('[aria-label="Project PM workspace"]');
-    expect(summary?.textContent).toContain("Worker hostremote-host-a");
-    expect(summary?.textContent).toContain("PM home/home/worker/.local/state/pc/agents/pm/home");
-  });
+
+
 
   it("shows the host path and execution-engine fields when the policy is off", async () => {
     const result = await renderForm(

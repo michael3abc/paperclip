@@ -25,83 +25,22 @@ labels to Agent Chat live work cards. It consumes normalized adapter activities,
 metadata and does not create tasks, change agent configuration or add a database migration.
 Deployment remains serialized by the existing Paperclip release writer on michael/main.
 
-### PM sidebar status (2026-11-08)
+### Agent sidebar status
 
-Feature branch `sidebar-agent-status`. First feature commit `18c527ba2d` was presentation
-only; follow-up commits on the same branch add the stored per-person exclusion list below,
-so the branch now carries one additive migration (`0440_fine_leper_queen`; renumber if the
-release line gained migrations meanwhile) and no dispatch, permission or agent-configuration
-change. Project PM rows in the Agents section show blue `working` while a readable running
-task of the PM's project (subtasks included) executes, and orange `needs input` (overriding
-blue) while an Owner-addressed `issue_thread_interaction`, `approval` or `decision` of that
-project is pending. Agents without a project PM binding (such as momo) get no
-status. Zero-slot PMs work through shared
-workers, so attribution uses `GET /companies/:id/pm-workspaces` plus a company-bound
-`projectId` on `GET /companies/:id/live-runs` (omitted on redacted rows), never
-`run.agentId`. The attention query reads the complete `all=true` snapshot. A `running`
-row whose cached projection still says `queued` counts as working because
-`heartbeat.run.status` patches only `status`. Sidebar rows use the neutral `ring-ring`
-keyboard focus ring instead of the browser default outline. The plain and `.production`
-sidebar chains change in lockstep. See `AGENTS.md` for the standing rule.
+Listed agents show their own readable working runs and pending Owner requests
+through useAgentSidebarStatus and SidebarNavItem. Pending requests take priority;
+queued, retrying and answer/access-wait runs are not working. There is no
+project-based PM attribution or per-person PM exclusion preference. The unused
+sidebar DB column remains stored for a later migration and is not read or written.
+Status failures surface through the existing company/source-deduplicated toasts;
+loaded attention data remains visible on refetch failures. Listed agents share the
+complete coordinatorAttentionQueryKey feed with the page and its invalidations,
+with a 60-second cadence; no listed agents means no status feed read. Count-only
+summaries remain separate. Status changes no authority, dispatch or row order.
 
-Follow-ups required by pre-release review:
-
-- Approval attention items now carry `project` (`...issueContext(...)` from the existing
-  readable-issue map in `server/src/services/attention.ts`); before, `project` was `null`,
-  so a real pending approval never turned its PM orange. Cross-company and private-issue
-  exclusions are unchanged; `attention-service.test.ts` asserts the real
-  `GET /companies/:id/attention?all=true` response shape.
-- A PM-bound agent can also be a person's own agent, and the binding alone cannot tell them
-  apart (no existing agent, preference, membership or binding field does). The person's
-  exclusion list is stored in `company_user_sidebar_preferences.excluded_pm_status_agent_ids`
-  (jsonb array of agent IDs, `NOT NULL DEFAULT '[]'`, so every PM shows status by default
-  and the previous release keeps working on the new schema). It is read and written by the
-  existing `GET/PUT /companies/:companyId/sidebar-preferences/me` as
-  `{ excludedPmStatusAgentIds }` under the existing board/membership checks; the PUT is
-  patch-style, so a legacy `orderedIds`-only project-reorder PUT preserves the list, and the
-  audit action `sidebar_preferences.pm_status_exclusions_updated` is written only when the
-  list was sent. The repository holds no agent names or production IDs: after deploy the
-  Owner writes the verified IDs for the Owner's own user and company.
-- No silent fallback: both sidebar chains share one query. A list that cannot be read is not
-  an empty list, so with no loaded list they claim no PM status and surface the failure through
-  the existing toast (`Could not load PM status settings`); a failed refetch keeps the list that
-  was already loaded. `useProjectOrder` has no rollback, and its optimistic cache write spreads
-  the cached row, so the list survives reorders (an empty cache gets no list field, which readers
-  treat as unknown).
-- `sidebar-preferences-routes.test.ts` warms the one-time route-module import in a
-  `beforeAll` (hook timeout 120s) so the file passes at the default 15s test timeout; the
-  failing first test before the change is retained as release evidence.
-
-Validation was related-only: the sidebar/live-run/preference UI tests, the heartbeat
-privacy-routes, attention-service, sidebar-preferences routes and DB-backed service server
-tests, the DB migration tests, the token gates and Chromium runs against a mocked,
-local-only API; no full suite and no real agent was woken. Known
-limits: runs the viewer cannot read are not attributed; the attention query runs only
-when the company has PM workspaces; the initial revision did not cover the `.production`
-chain; the Coordinator follow-up below adds equivalent behavioral tests; the narrow sidebar truncates PM names beside the
-wider `needs input` label; the non-delegation legacy privileged-approval path was not
-exercised; there is no UI to edit the exclusion list (written through the API). Release
-ordering, the combined-release backup/history/isolated-upgrade of migration 0440 and
-deployment remain with the Owner via the release line.
-
-### Coordinator PM status convergence (2026-11-08)
-
-Feature branch michael/coordinator-pm-status corrects the active Coordinator entry,
-which still used the 6f354182d0 task-tree/chat outline after classic PM status shipped.
-Coordinator and both classic variants now share useProjectPmSidebarStatus and the
-existing row rendering. Remove the unused agent-activity helper and open-work scan.
-The shared hook requires binding/preference/attention snapshots, reports first and
-refetch failures, retains loaded data and shares the complete attention cache with
-the pages. This deliberately permits bound PM navigation to fetch all=true, unlike
-the general count-only rule; no bindings means no full feed. See the Coordinator
-contract in doc/SPEC-implementation.md and focused checks in doc/DEVELOPING.md.
-
-Frontend-only overlay on b6ae191596-r1: no backend, migrations, restart, agent wakes
-or permission changes. The exact Storybook preview fixture is development-only.
-Publish from michael/main with targeted status/attention tests, typecheck, token
-gates, build, catalog and read-only production DOM/network evidence; retain the old
-UI and index-hash receipt for atomic rollback. Empty live state proves empty state
-only; deterministic consumer tests establish blue/orange behavior.
+The former project PM status and exclusions are removed. No migration is added:
+the old excluded_pm_status_agent_ids column is retained but unused. Historical
+release receipts and migration SQL remain unchanged.
 
 ### Main agent live work panel (2026-11-08)
 
@@ -133,15 +72,7 @@ Published as UI-only overlays on b6ae191596-r1.
   the Coordinator sidebar's Agents section (primary, `ceo` and `pm` only) never listed
   them. It now also lists agents the person starred, through the existing per-user
   agent membership stars; terminated, `process` and left agents stay hidden, the
-  primary-first/alphabetical order and PM status rules are unchanged, and dispatch and
+  primary-first/alphabetical order is retained, and dispatch and
   roles are untouched. No schema change.
-- Main agent working status (2026-11-09): project main agents have no `project_pm`
-  binding, so the Coordinator Agents section never showed blue `working` for them, even
-  while their own run (and the native subagents inside it) was executing; the classic
-  sidebar's live dot was the only signal. The Coordinator now passes its listed agents
-  to `useProjectPmSidebarStatus` as `selfRunAgentIds`: an unbound listed agent is
-  `working` while its own readable run is working (`run.agentId` only; queued, answer
-  waits and ended or failed runs clear it), after the bindings and the viewer's
-  exclusion list load. It gets no project attribution and no `needs input`, starts no
-  full attention read, and excluded agents (such as momo) stay plain. PM rules and the
-  classic sidebars are unchanged. Frontend only; no schema change.
+- Main agent working and pending status now use the shared own-agent contract
+  above; retired PM binding and exclusion lookups are removed.

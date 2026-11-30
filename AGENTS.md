@@ -239,7 +239,7 @@ Moved rules stay binding. Read the matching file before acting.
 - `docs/agents/execution-semantics.md` — Retry/cancel, classifiers, monitors, wake admission, LRH, preflight, Runner replay, input receipts.
 - `docs/agents/workspace-admission.md` — Directory resolution, preparation, safe retirement and agent-pinned catalogs.
 - `docs/agents/worktree-observed-state.md` — Main worktree API, Git state and idempotent operations.
-- `docs/agents/pm-agents.md` — Zero-slot PMs, shared-worker policy/capacity, bundles, dispatch, read scope, watchdog and homes.
+- `docs/agents/main-agents.md` — Main worker policy, concurrency, dispatch and retired PM contracts.
 - `docs/agents/decisions-and-review.md` — Questions, decisions, review recovery, cancellation, AI-request expiry.
 - `docs/agents/ui-features.md` — Sidebar/live cards, Chat pins/origins, pending status, PDF preview and image gallery.
 - `docs/agents/session-bridge.md` — Startup recovery, compaction, steering, requester ownership, bridge keys, session-only MCP.

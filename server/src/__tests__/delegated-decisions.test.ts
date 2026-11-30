@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { agents, approvals, authUsers, budgetIncidents, budgetPolicies, costEvents, companies, companyMemberships, createDb, heartbeatRuns, issues, projects, issueThreadInteractions, agentWakeupRequests } from "@paperclipai/db";
 import { startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { approvalRecords, approvalService } from "../services/approvals.js";
-import { assertDelegatedDecisionActor, decisionFingerprint, nextDelegatedDecision, routeDelegatedDecision, saveDecisionDelegation, saveProjectPmDecisionAuthority } from "../services/delegated-decision-policy.js";
+import { assertDelegatedDecisionActor, decisionFingerprint, nextDelegatedDecision, routeDelegatedDecision, saveDecisionDelegation } from "../services/delegated-decision-policy.js";
 import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
 import { escalateDelegatedRequest, getDelegatedRequest } from "../services/delegated-requests.js";
 import { deliverLegacyRuntimeDecision, requestLegacyRuntimeDecision } from "../services/native-runtime/legacy-runtime-decision-bridge.js";
@@ -29,9 +29,7 @@ describe("Owner-issued layered decision authority", () => {
     await db.insert(projects).values({ id: projectId, companyId, name: "Scoped project" });
     await db.insert(agents).values([
       { id: momoId, companyId, name: "Delegate", adapterType: "process" },
-      { id: pmId, companyId, name: "PM", adapterType: "process", runtimeConfig: { workspaceBinding: {
-        mode: "project_pm", projectId, workerRoot: "/tmp/project", workerSlots: 0, workerIsolation: "shared",
-      } } },
+      { id: pmId, companyId, name: "Requester", adapterType: "process", runtimeConfig: {} },
       { id: workerId, companyId, name: "Shared worker", adapterType: "process", reportsTo: null },
     ]);
     await db.insert(issues).values({ id: issueId, companyId, projectId, title: "Worker execution", assigneeAgentId: workerId });
@@ -493,26 +491,6 @@ describe("Owner-issued layered decision authority", () => {
     await unavailable.sweep();
     const [saved] = await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, blocked.id));
     expect(saved).toMatchObject({ status: "pending", delegation: { level: "pm", recipientAgentId: mainId, deliveryError: "main_assignment_unavailable" } });
-  });
-  async function activatePm() {
-    return saveProjectPmDecisionAuthority(db, { companyId, ownerUserId: ownerId, baseRevision: null, enabled: true,
-      allowSelfApproval: true, projectIds: [projectId], scopes: ["task_decisions", "ordinary_operations", "external_writes", "general_approvals"],
-      reason: "Owner authorizes this project PM independently of company delegation" });
-  }
-  it("keeps the project PM grant Owner-only and revision-checked but never routes through it", async () => {
-    await expect(saveProjectPmDecisionAuthority(db, { companyId, ownerUserId: pmId, baseRevision: null, enabled: true,
-      allowSelfApproval: true, projectIds: [projectId], scopes: ["task_decisions"], reason: "Self expansion" })).rejects.toThrow();
-    await activatePm();
-    await expect(activatePm()).rejects.toThrow(/revision/);
-    // Without the company grant every request stays with the Owner, PM grant or not.
-    expect(await route(workerId)).toBeNull();
-    expect(await route(pmId)).toBeNull();
-    await activate();
-    expect(await route(workerId)).toMatchObject({ level: "delegate", recipientAgentId: momoId });
-    const mainId = await addLeadMain();
-    const request = (await route(workerId))!;
-    expect(request).toMatchObject({ level: "pm", recipientAgentId: mainId });
-    expect(request.authority).toBeUndefined();
   });
   it("lets a main approve its own ordinary requests but keeps explicit human gates", async () => {
     const mainId = await addLeadMain();

@@ -258,7 +258,6 @@ import type {
 import {
   summarizeIssueWatchdog,
   upsertIssueWatchdogForIssue,
-  trackNewPmTask,
 } from "./task-watchdogs.js";
 import {
   isVerifiedIssueTreeControlInteractionWake,
@@ -11381,7 +11380,6 @@ export function issueService(db: Db) {
             },
           });
         }
-        await trackNewPmTask(tx, issue, actorRunId ?? null);
         if (inputLabelIds) {
           await syncIssueLabels(issue.id, companyId, inputLabelIds, tx);
         }

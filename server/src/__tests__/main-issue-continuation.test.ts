@@ -410,14 +410,8 @@ describe("main continuation from any current run of the project main", () => {
     await heartbeatService(db).resumeQueuedRuns(); await heartbeatService(db).drainActiveRunExecutions();
   }
 
-  it.each(["finished main", "finished PM", "system-interrupted main", "new Owner Chat message", "newer human task comment"])("HTTP queued continuation still dispatches once after %s", async kind => {
+  it.each(["finished main", "system-interrupted main", "new Owner Chat message", "newer human task comment"])("HTTP queued continuation still dispatches once after %s", async kind => {
     const f = await httpFixture(); execute.mockClear();
-    if (kind === "finished PM") {
-      await db.update(agents).set({ adapterType: "process", adapterConfig: {}, runtimeConfig: {
-        workspaceBinding: { mode: "project_pm", projectId: f.projectId, workerRoot: home, workerSlots: 0 }, pmDelegation: f.policy,
-      } }).where(eq(agents.id, f.mainId));
-      await db.update(heartbeatRuns).set({ runnerProfileJson: {} }).where(eq(heartbeatRuns.id, f.run.id));
-    }
     const { busy, response } = await queuedBehindBusyWorker(f);
     if (kind === "new Owner Chat message") await db.insert(issueComments).values({ companyId: f.companyId, issueId: f.chat.id,
       authorUserId: f.userId, body: "Something unrelated", clientRequestId: randomUUID() });

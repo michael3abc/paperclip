@@ -353,7 +353,7 @@ export async function selectHeartbeatEnvironment(db: Db, input: HeartbeatEnviron
       : selectedEnvironmentId
         ? await environmentsSvc.getById(selectedEnvironmentId)
         : null;
-  const fixedBinding = readWorkspaceBinding(agent.runtimeConfig, context);
+  const fixedBinding = readWorkspaceBinding(agent.runtimeConfig);
   if (fixedBinding) {
     assertFixedWorkspacePolicy({
       binding: fixedBinding, environment: selectedEnvironmentForConfig,

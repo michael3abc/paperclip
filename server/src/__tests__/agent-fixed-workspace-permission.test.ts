@@ -10,6 +10,7 @@ import { activityLog, agentConfigRevisions, agents, companies, companyMembership
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { errorHandler } from "../middleware/index.js";
 import { agentRoutes } from "../routes/agents.js";
+import { approvalRoutes } from "../routes/approvals.js";
 import { registerServerAdapter, unregisterServerAdapter } from "../adapters/index.js";
 import { preserveFixedWorkspacePermission } from "../lib/agent-fixed-workspace-permission.js";
 
@@ -123,12 +124,22 @@ describeEmbeddedPostgres("agent fixed working directory permission", () => {
     app.use(express.json());
     app.use((req, _res, next) => { req.actor = actor; next(); });
     app.use("/api", agentRoutes(db));
+    app.use("/api", approvalRoutes(db));
     app.use(errorHandler);
     return app;
   }
   const asAgent = (agentId: string, company = companyId) =>
     appFor({ type: "agent", agentId, companyId: company, source: "agent_key" } as Express.Request["actor"]);
   const board = () => appFor({ type: "board", userId: "local-board", source: "local_implicit" } as Express.Request["actor"]);
+
+  it("returns 404 for retired PM workspace, intake and authority endpoints", async () => {
+    const app = board();
+    await request(app).get(`/api/companies/${companyId}/pm-workspaces`).expect(404);
+    await request(app).post(`/api/agents/${randomUUID()}/pm-intake`).send({ title: "Retired" }).expect(404);
+    await request(app).get(`/api/agents/${randomUUID()}/pm-intake/retired-receipt`).expect(404);
+    await request(app).get(`/api/companies/${companyId}/project-pm-decision-authority`).expect(404);
+    await request(app).put(`/api/companies/${companyId}/project-pm-decision-authority`).send({}).expect(404);
+  });
 
   function mainBody(cwd: string, overrides: { hostId?: string; model?: string; bindingCwd?: string; bindingHostId?: string } = {}) {
     const hostId = overrides.hostId ?? "host-a";
@@ -211,7 +222,7 @@ describeEmbeddedPostgres("agent fixed working directory permission", () => {
     expect(modelMismatch.status).toBe(422);
 
     const projectPm = await post({ ...mainBody(inside), runtimeConfig: { workspaceBinding: { mode: "project_pm", projectId: randomUUID(), workerRoot: inside } } });
-    expect(projectPm.status).toBe(403);
+    expect(projectPm.status).toBe(400);
 
     const crossCompany = await request(asAgent(s.granted.id, otherCompanyId)).post(`/api/companies/${otherCompanyId}/agents`)
       .send(mainBody(inside, { hostId: "host-b" }));

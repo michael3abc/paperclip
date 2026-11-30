@@ -7,13 +7,14 @@ import path from "node:path";
 import os from "node:os";
 import { eq } from "drizzle-orm";
 import { agents, companies, projects, projectWorkspaces, issues, issueWorkProducts, issueExecutionDecisions, heartbeatRuns, authUsers, companyMemberships, principalPermissionGrants, createDb, toolApplications, toolConnections, connectionGrants, toolConnectionInstalls } from "@paperclipai/db";
-import { pmInstructionLayout, pmWorkerPolicySchema, renderPmWorkerPolicy, type PmWorkerPolicy } from "@paperclipai/shared";
+import { pmWorkerPolicySchema, renderPmWorkerPolicy, type PmWorkerPolicy } from "@paperclipai/shared";
 import { startRecoveryPostgres } from "./helpers/recovery-postgres.js";
 import { pmWorkerCatalog, pmWorkerPolicyService } from "../services/pm-worker-policy.js";
 import { resolveManagedInstructionsRoot } from "../services/agent-instructions.js";
 import { agentFileStore } from "../services/agent-file-store.js";
 import * as instructionFiles from "../services/agent-instruction-files.js";
-import { assertPmDispatch, pmCoordinationScope } from "../services/pm-coordination-policy.js";
+import { assertMainDispatch } from "../services/main-worker-dispatch.js";
+import { mainAgentDispatchScope } from "../services/main-agent-workers.js";
 import { projectSessionRecords, projectWorkProductRecords } from "../services/project-execution-records.js";
 import { agentService } from "../services/agents.js";
 
@@ -29,8 +30,8 @@ vi.mock("../adapters/registry.js", async original => ({ ...await original<typeof
   ] : type === "agy_local" ? [{ id: "gemini-4-argon-high", label: "Argon High" }] : [{ id: "gpt-6.1-sol", label: "Sol" }]; },
 }));
 
-describe.each(["split-v1", "compact-v1"] as const)("%s PM worker policy with owned database and real files", (instructionLayout) => {
-  const documentPath = instructionLayout === "compact-v1" ? "PROJECT.md" : "WORKERS.md";
+describe("Main worker policy with owned database and real files", () => {
+  const documentPath = "PROJECT.md";
   let database: Awaited<ReturnType<typeof startRecoveryPostgres>>, db: ReturnType<typeof createDb>, home: string, root: string;
   const companyId = randomUUID(), projectId = randomUUID(), otherProjectId = randomUUID(), pmId = randomUUID(), workerId = randomUUID(), userId = randomUUID();
   const issueId = randomUUID(), otherIssueId = randomUUID(), runId = randomUUID(), legacyRunId = randomUUID(), otherRunId = randomUUID(), choiceId = randomUUID();
@@ -38,10 +39,10 @@ describe.each(["split-v1", "compact-v1"] as const)("%s PM worker policy with own
   const workspaceId = randomUUID();
   const workspaceSelection = { kind: "existing", workspaceId } as const;
   const actor = { type: "board" as const, userId, source: "session" as const };
-  const policy: PmWorkerPolicy = { version: 2, defaultSelectionId: choiceId, workers: [{ agentId: workerId, harness: "codex_local",
+  const policy: PmWorkerPolicy = { version: 2, defaultSelectionId: choiceId, maxConcurrentWorkers: 1, workers: [{ agentId: workerId, harness: "codex_local",
     selections: [{ id: choiceId, model: "gpt-6.1-sol", thinking: "high", permission: "approve-reads", speed: "standard", purpose: "一般 coding agent" }] }] };
   const readAgent = async () => (await db.select().from(agents).where(eq(agents.id, pmId)))[0]!;
-  const scope = async () => pmCoordinationScope(await readAgent())!;
+  const scope = async () => mainAgentDispatchScope(await readAgent())!;
   beforeAll(async () => {
     home = await fs.mkdtemp(path.join(os.tmpdir(), "pm-worker-policy-"));
     vi.stubEnv("PAPERCLIP_HOME", home); vi.stubEnv("PAPERCLIP_IN_WORKTREE", "1"); vi.stubEnv("PAPERCLIP_AGENT_JWT_SECRET", "owned-worker-policy-test");
@@ -58,9 +59,9 @@ describe.each(["split-v1", "compact-v1"] as const)("%s PM worker policy with own
     await seedManagedDispatchWorkspace(db, { id: workspaceId, companyId, projectId, sourceId, cwd: repo });
     root = resolveManagedInstructionsRoot({ id: pmId, companyId, name: "PM", adapterConfig: {} });
     await db.insert(agents).values([
-      { id: pmId, companyId, name: "PM", status: "active", adapterType: "claude_local",
-        adapterConfig: { instructionsBundleMode: "managed", instructionsRootPath: root, instructionsEntryFile: "AGENTS.md" },
-        runtimeConfig: { pmInstructionLayout: instructionLayout, workspaceBinding: { mode: "project_pm", projectId, workerRoot: home, workerSlots: 0, workerIsolation: "shared" } } },
+      { id: pmId, companyId, name: "Main", status: "active", adapterType: "ccpocket_bridge",
+        adapterConfig: { role: "main", projectId, provider: "claude", instructionsBundleMode: "managed", instructionsRootPath: root, instructionsEntryFile: "AGENTS.md" },
+        runtimeConfig: {} },
       { id: workerId, companyId, name: "Shared Codex", status: "active", adapterType: "codex_local", adapterConfig: { model: "unchanged-global-model", engine: "acp" }, runtimeConfig: { requireTaskWorktree: true } },
     ]);
     await fs.mkdir(root, { recursive: true });
@@ -89,19 +90,11 @@ describe.each(["split-v1", "compact-v1"] as const)("%s PM worker policy with own
     expect(after.policy).toEqual(policy); expect(after.revision).toBe(receipt.revision); expect(after.warnings).toEqual([]);
     expect(after.document).toContain("Keep handwritten review and isolation rules.");
     expect(after.documentPath).toBe(documentPath);
-    if (instructionLayout === "compact-v1") {
-      expect(after.document).toContain("| 一般 coding agent | Codex | gpt-6.1-sol | high | standard | 是 |");
-      expect(after.document).not.toContain(choiceId);
-      expect(after.document).not.toContain("```json");
-      await expect(fs.stat(path.join(root, "WORKERS.md"))).rejects.toMatchObject({ code: "ENOENT" });
-    } else {
-      expect(after.document).toContain("approve-reads");
-      expect(JSON.parse(after.document.split("```json\n")[1]!.split("\n```")[0]!)).toEqual(policy);
-    }
+    expect(after.document).toContain(choiceId);
     const task = (await db.select().from(issues).where(eq(issues.id, issueId)))[0]!;
     expect(task.assigneeAdapterOverrides).toEqual({ adapterConfig: { model: "historical-model" } });
     expect((await db.select().from(agents).where(eq(agents.id, workerId)))[0]!.adapterConfig?.model).toBe("unchanged-global-model");
-    const selection = await assertPmDispatch(db, await scope(), { workspaceSelection, projectId });
+    const selection = await assertMainDispatch(db, await scope(), { workspaceSelection, projectId });
     expect(selection).toMatchObject({ assigneeAgentId: workerId, assigneeAdapterOverrides: { workerSelectionId: choiceId,
       adapterConfig: { model: "gpt-6.1-sol", permissionMode: "approve-reads", dangerouslyBypassApprovalsAndSandbox: false } } });
     await expect(svc.save(companyId, pmId, { policy, baseRevision: before.revision, baseHash: before.documentHash }, actor)).rejects.toThrow("changed");
@@ -113,8 +106,8 @@ describe.each(["split-v1", "compact-v1"] as const)("%s PM worker policy with own
     await expect(svc.save(companyId, pmId, { policy, baseRevision: before.revision, baseHash: before.documentHash }, { type: "agent", agentId: pmId, companyId })).rejects.toThrow("Owner");
     await expect(agentService(db).update(pmId, { runtimeConfig: { ...(await readAgent()).runtimeConfig, pmDelegation: null } })).rejects.toThrow("worker-policy API");
     await expect(agentService(db).update(pmId, { runtimeConfig: { ...(await readAgent()).runtimeConfig,
-      pmInstructionLayout: instructionLayout === "compact-v1" ? "split-v1" : "compact-v1" } },
-      { recordRevision: { createdByAgentId: pmId } })).rejects.toThrow("Only an Owner");
+      pmInstructionLayout: "compact-v1" } },
+      { recordRevision: { createdByAgentId: pmId } })).rejects.toThrow("no longer supported");
     const current = await svc.read(companyId, pmId, actor);
     await expect(agentFileStore(db).write({ companyId, agentId: pmId, path: documentPath, bytes: Buffer.from("Changed authorization"), baseHash: current.documentHash }, actor)).rejects.toThrow("managed worker table");
   });
@@ -126,11 +119,11 @@ describe.each(["split-v1", "compact-v1"] as const)("%s PM worker policy with own
     try { await expect(svc.save(companyId, pmId, { policy: changed, baseRevision: before.revision, baseHash: before.documentHash }, actor)).rejects.toThrow("Injected"); }
     finally { fault.mockRestore(); }
     expect((await readAgent()).runtimeConfig?.pmDelegation).toEqual(policy);
-    await expect(assertPmDispatch(db, await scope(), { workspaceSelection, projectId })).rejects.toThrow("out of sync");
+    await expect(assertMainDispatch(db, await scope(), { workspaceSelection, projectId })).rejects.toThrow("out of sync");
     const repair = await svc.read(companyId, pmId, actor);
     expect(repair.warnings).toContainEqual(expect.stringContaining("out of sync"));
     await svc.save(companyId, pmId, { policy, baseRevision: repair.revision, baseHash: repair.documentHash }, actor);
-    await expect(assertPmDispatch(db, await scope(), { workspaceSelection, projectId })).resolves.toMatchObject({ assigneeAgentId: workerId });
+    await expect(assertMainDispatch(db, await scope(), { workspaceSelection, projectId })).resolves.toMatchObject({ assigneeAgentId: workerId });
   });
   it("allows only one concurrent editor and rejects legacy settings for new dispatch", async () => {
     const svc = pmWorkerPolicyService(db), before = await svc.read(companyId, pmId, actor);
@@ -143,7 +136,7 @@ describe.each(["split-v1", "compact-v1"] as const)("%s PM worker policy with own
     const current = await svc.read(companyId, pmId, actor);
     await svc.save(companyId, pmId, { policy, baseRevision: current.revision, baseHash: current.documentHash }, actor);
     const old = { ...(await scope()), delegation: { version: 1 as const, workers: [{ agentId: workerId, selections: [{ model: "historical-model" }] }] } };
-    await expect(assertPmDispatch(db, old, { projectId, assigneeAgentId: workerId, assigneeAdapterOverrides: { adapterConfig: { model: "historical-model" } } })).rejects.toThrow("historical worker lists");
+    await expect(assertMainDispatch(db, old as unknown as NonNullable<ReturnType<typeof mainAgentDispatchScope>>, { projectId, assigneeAgentId: workerId, assigneeAdapterOverrides: { adapterConfig: { model: "historical-model" } } })).rejects.toThrow("historical worker lists");
   });
   it("lists native runs by task project, retaining session IDs and excluding the shared worker's other project", async () => {
     const result = await projectSessionRecords(db, companyId, projectId, actor);
@@ -153,7 +146,6 @@ describe.each(["split-v1", "compact-v1"] as const)("%s PM worker policy with own
     expect(deliveries.records).toHaveLength(2);
     expect(deliveries.records.find(row => row.source === "work_product")).toMatchObject({ title: "Registered delivery", issueId, reviewState: "approved" });
     expect(deliveries.records.find(row => row.source === "review")).toMatchObject({ issueId, status: "approved" });
-    expect(result.pms).toEqual([{ id: pmId, name: "PM" }]);
     expect((await projectSessionRecords(db, randomUUID(), projectId, actor)).records).toEqual([]);
   });
   it("saves and dispatches a CLI worker with the exact subscription binding", async () => {
@@ -172,11 +164,11 @@ describe.each(["split-v1", "compact-v1"] as const)("%s PM worker policy with own
       const agyPolicy: PmWorkerPolicy = { version: 2, defaultSelectionId: selectionId, workers: [{ agentId: agyId, harness: "agy_local",
         selections: [{ id: selectionId, model: "gemini-4-argon-high", thinking: "high", permission: "full-access", speed: "standard", aiConnection }] }] };
       await svc.save(companyId, pmId, { policy: agyPolicy, baseRevision: before.revision, baseHash: before.documentHash }, actor);
-      await expect(assertPmDispatch(db, await scope(), { workspaceSelection, projectId })).resolves.toMatchObject({ assigneeAgentId: agyId,
+      await expect(assertMainDispatch(db, await scope(), { workspaceSelection, projectId })).resolves.toMatchObject({ assigneeAgentId: agyId,
         assigneeAdapterOverrides: { workerSelectionId: selectionId, aiConnection, adapterConfig: {
           model: "gemini-4-argon-high", effort: "high", dangerouslySkipPermissions: true, mode: "accept-edits", sandbox: false, subscriptionOnly: true } } });
       await db.update(connectionGrants).set({ status: "revoked" }).where(eq(connectionGrants.id, grantId));
-      await expect(assertPmDispatch(db, await scope(), { workspaceSelection, projectId })).rejects.toThrow("unavailable or not installed");
+      await expect(assertMainDispatch(db, await scope(), { workspaceSelection, projectId })).rejects.toThrow("unavailable or not installed");
     } finally {
       // Restore this suite's original worker policy for its other independent cases.
       await db.update(connectionGrants).set({ status: "active" }).where(eq(connectionGrants.id, grantId));
@@ -209,32 +201,15 @@ describe.each(["split-v1", "compact-v1"] as const)("%s PM worker policy with own
     const after = await svc.read(companyId, pmId, actor);
     expect(after.policy).toEqual(routed); expect(after.warnings).toEqual([]);
     for (const choice of selections) {
-      const dispatched = await assertPmDispatch(db, await scope(), { workspaceSelection, projectId, assigneeAdapterOverrides: { workerSelectionId: choice.id } });
+      const dispatched = await assertMainDispatch(db, await scope(), { workspaceSelection, projectId, assigneeAdapterOverrides: { workerSelectionId: choice.id } });
       expect(dispatched.assigneeAdapterOverrides).toMatchObject({ aiConnection: choice.aiConnection, adapterConfig: { model: choice.model, effort: "high", permissionMode: "approve-all" } });
     }
     expect((await db.select().from(agents).where(eq(agents.id, workerId)))[0]!.runtimeConfig?.aiConnection).toEqual(routes[0]!.binding);
-    await expect(assertPmDispatch(db, await scope(), { workspaceSelection, projectId, assigneeAdapterOverrides: { workerSelectionId: selections[0]!.id, aiConnection: routes[1]!.binding } })).rejects.toThrow("connection differs");
+    await expect(assertMainDispatch(db, await scope(), { workspaceSelection, projectId, assigneeAdapterOverrides: { workerSelectionId: selections[0]!.id, aiConnection: routes[1]!.binding } })).rejects.toThrow("connection differs");
     const wrongRoute = structuredClone(routed); wrongRoute.workers[0]!.selections[0]!.aiConnection = routes[1]!.binding;
     await expect(svc.save(companyId, pmId, { policy: wrongRoute, baseRevision: after.revision, baseHash: after.documentHash }, actor)).rejects.toThrow("not supported");
     await db.update(connectionGrants).set({ status: "revoked" }).where(eq(connectionGrants.id, routes[1]!.binding.grantId));
-    await expect(assertPmDispatch(db, await scope(), { workspaceSelection, projectId, assigneeAdapterOverrides: { workerSelectionId: selections[1]!.id } })).rejects.toThrow("unavailable or not installed");
-  });
-
-  it("changes layout only after the Owner prepares the exact target files and model projection", async () => {
-    const before = await readAgent();
-    const nextVersion = instructionLayout === "compact-v1" ? "split-v1" : "compact-v1";
-    const runtimeConfig = { ...before.runtimeConfig, pmInstructionLayout: nextVersion };
-    const options = { recordRevision: { source: "api", createdByUserId: userId } };
-    await expect(agentService(db).update(pmId, { runtimeConfig }, options)).rejects.toThrow();
-    const next = pmInstructionLayout(runtimeConfig), currentPolicy = pmWorkerPolicySchema.parse(before.runtimeConfig!.pmDelegation);
-    for (const file of next.files) {
-      await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
-      await fs.writeFile(path.join(root, file), file === next.workerDocumentPath
-        ? `# Project\n${renderPmWorkerPolicy(currentPolicy, nextVersion)}\n` : `# ${file}\nPrepared by Owner\n`);
-    }
-    await agentService(db).update(pmId, { runtimeConfig }, options);
-    expect((await readAgent()).runtimeConfig).toEqual(runtimeConfig);
-    expect((await pmWorkerPolicyService(db).read(companyId, pmId, actor)).documentPath).toBe(next.workerDocumentPath);
+    await expect(assertMainDispatch(db, await scope(), { workspaceSelection, projectId, assigneeAdapterOverrides: { workerSelectionId: selections[1]!.id } })).rejects.toThrow("unavailable or not installed");
   });
 
   it("offers plain CC Pocket Antigravity/Claude shared workers with explicit Full access, never Bridge main agents", async () => {
@@ -265,13 +240,13 @@ describe.each(["split-v1", "compact-v1"] as const)("%s PM worker policy with own
     const after = await svc.read(companyId, pmId, actor);
     expect(after.policy).toEqual(agy); expect(after.warnings).toEqual([]);
     expect(after.document).toContain("michael-server/antigravity/gemini-test");
-    await expect(assertPmDispatch(db, await scope(), { workspaceSelection, projectId })).resolves.toEqual({ assigneeAgentId: agyId, assigneeAdapterOverrides: { workerSelectionId: full,
+    await expect(assertMainDispatch(db, await scope(), { workspaceSelection, projectId })).resolves.toEqual({ assigneeAgentId: agyId, assigneeAdapterOverrides: { workerSelectionId: full,
       adapterConfig: { model: "michael-server/antigravity/gemini-test", effort: "high", permissionMode: "fullAccess", dangerouslyBypassApprovalsAndSandbox: true } } });
-    await expect(assertPmDispatch(db, await scope(), { workspaceSelection, projectId, assigneeAdapterOverrides: { workerSelectionId: standard } })).resolves.toMatchObject({
+    await expect(assertMainDispatch(db, await scope(), { workspaceSelection, projectId, assigneeAdapterOverrides: { workerSelectionId: standard } })).resolves.toMatchObject({
       assigneeAdapterOverrides: { adapterConfig: { effort: null, permissionMode: "default", dangerouslyBypassApprovalsAndSandbox: false } } });
     // A worker that later becomes a Bridge main agent is no longer a dispatch target.
     await db.update(agents).set({ adapterConfig: { ...bridge, provider: "antigravity", role: "main", projectId } }).where(eq(agents.id, agyId));
-    await expect(assertPmDispatch(db, await scope(), { workspaceSelection, projectId })).rejects.toThrow("unavailable");
+    await expect(assertMainDispatch(db, await scope(), { workspaceSelection, projectId })).rejects.toThrow("unavailable");
   });
 
   it("offers one shared worker on D and E without probing the other host or another company", async () => {
@@ -326,25 +301,25 @@ describe.each(["split-v1", "compact-v1"] as const)("%s PM worker policy with own
       expect(onHost.catalog[0]).toMatchObject({ provider: "codex", hostId: "remote-host-a", models: [{ id: "remote-host-a/codex/gpt-6-astra" }] });
       await svc.save(companyId, pmId, { policy: remote, baseRevision: onHost.revision, baseHash: onHost.documentHash }, actor);
       const existing = (workspaceId: string) => ({ kind: "existing", workspaceId }) as const;
-      await expect(assertPmDispatch(db, await scope(), { workspaceSelection: existing(remoteWorkspaceId), projectId })).resolves.toMatchObject({ assigneeAgentId: remoteId,
+      await expect(assertMainDispatch(db, await scope(), { workspaceSelection: existing(remoteWorkspaceId), projectId })).resolves.toMatchObject({ assigneeAgentId: remoteId,
         assigneeAdapterOverrides: { workerSelectionId: choice, adapterConfig: { model: "remote-host-a/codex/gpt-6-astra", permissionMode: "fullAccess" } } });
-      await expect(assertPmDispatch(db, await scope(), { workspaceSelection: existing(workspaceId), projectId }))
+      await expect(assertMainDispatch(db, await scope(), { workspaceSelection: existing(workspaceId), projectId }))
         .rejects.toMatchObject({ details: expect.objectContaining({ code: "PM_WORKER_HOST_MISMATCH" }) });
       // Liveness-first rule 3: a registration whose source lacks a host is logged; the registered host is used.
-      await expect(assertPmDispatch(db, await scope(), { workspaceSelection: existing(unhostedWorkspaceId), projectId }))
+      await expect(assertMainDispatch(db, await scope(), { workspaceSelection: existing(unhostedWorkspaceId), projectId }))
         .resolves.toMatchObject({ assigneeAgentId: remoteId });
       // External-resource tasks stay on the Owner-selected remote worker without a fake local source.
-      await expect(assertPmDispatch(db, await scope(), { workspaceSelection: { kind: "session_only" }, projectId }))
+      await expect(assertMainDispatch(db, await scope(), { workspaceSelection: { kind: "session_only" }, projectId }))
         .resolves.toMatchObject({ assigneeAgentId: remoteId });
-      await expect(assertPmDispatch(db, await scope(), { executionWorkspaceSettings: { sessionOnly: true }, projectId }))
+      await expect(assertMainDispatch(db, await scope(), { executionWorkspaceSettings: { sessionOnly: true }, projectId }))
         .resolves.toMatchObject({ assigneeAgentId: remoteId });
       // Liveness-first rule 3: no explicit workspace and no project default runs in the project default directory.
-      await expect(assertPmDispatch(db, await scope(), { projectId })).resolves.toMatchObject({ assigneeAgentId: remoteId });
+      await expect(assertMainDispatch(db, await scope(), { projectId })).resolves.toMatchObject({ assigneeAgentId: remoteId });
       // Moving the worker to another host invalidates the saved choice instead of dispatching across hosts.
       await db.update(agents).set({ adapterConfig: { hostId: "remote-host-b", provider: "codex", permissionMode: "fullAccess" } }).where(eq(agents.id, remoteId));
-      await expect(assertPmDispatch(db, await scope(), { workspaceSelection: { kind: "session_only" }, projectId }))
+      await expect(assertMainDispatch(db, await scope(), { workspaceSelection: { kind: "session_only" }, projectId }))
         .rejects.toMatchObject({ details: { code: "PM_WORKER_HOST_MISMATCH" } });
-      await expect(assertPmDispatch(db, await scope(), { workspaceSelection: existing(remoteWorkspaceId), projectId })).rejects.toThrow();
+      await expect(assertMainDispatch(db, await scope(), { workspaceSelection: existing(remoteWorkspaceId), projectId })).rejects.toThrow();
       // Explicit multi-host opt-in permits the same worker ID on D, with D models only.
       await db.update(agents).set({ adapterConfig: { hostId: "remote-host-a", provider: "codex", permissionMode: "fullAccess" },
         runtimeConfig: { requireProjectWorkspace: true, bridgeWorkerHostCapacity: { "remote-host-b": 4, "remote-host-a": 4 } } }).where(eq(agents.id, remoteId));
@@ -354,9 +329,9 @@ describe.each(["split-v1", "compact-v1"] as const)("%s PM worker policy with own
       const dPolicy = structuredClone(remote);
       dPolicy.workers[0]!.selections[0]!.model = "remote-host-b/codex/gpt-6-astra";
       await svc.save(companyId, pmId, { policy: dPolicy, baseRevision: onD.revision, baseHash: onD.documentHash }, actor);
-      await expect(assertPmDispatch(db, await scope(), { workspaceSelection: { kind: "session_only" }, projectId }))
+      await expect(assertMainDispatch(db, await scope(), { workspaceSelection: { kind: "session_only" }, projectId }))
         .resolves.toMatchObject({ assigneeAgentId: remoteId, assigneeAdapterOverrides: { adapterConfig: { model: "remote-host-b/codex/gpt-6-astra" } } });
-      await expect(assertPmDispatch(db, await scope(), { workspaceSelection: existing(remoteWorkspaceId), projectId }))
+      await expect(assertMainDispatch(db, await scope(), { workspaceSelection: existing(remoteWorkspaceId), projectId }))
         .rejects.toMatchObject({ details: expect.objectContaining({ code: "PM_WORKER_HOST_MISMATCH" }) });
     } finally {
       await db.update(agents).set({ adapterType: original.adapterType, adapterConfig: original.adapterConfig }).where(eq(agents.id, pmId));

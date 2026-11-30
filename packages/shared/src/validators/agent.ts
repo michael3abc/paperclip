@@ -1,6 +1,7 @@
 import { agentAppearanceSchema } from "../agent-appearance.js";
 import { aiRuntimeConnectionBindingSchema as aiConnectionBindingSchema } from "../ai-connection-router.js";
 import { z } from "zod";
+import { pmWorkerPolicySchema } from "../pm-worker-policy.js";
 import {
   AGENT_ICON_NAMES,
   AGENT_ROLES,
@@ -81,20 +82,6 @@ function absoluteWorkspacePathSchema(message: string) {
   );
 }
 
-/** A canonical POSIX absolute path on a remote host: no empty, `.` or `..` segments and no trailing slash. */
-function remotePosixPathSchema(message: string) {
-  return z.string().max(4096).refine(
-    value => !/[\0\r\n]/.test(value) && value.startsWith("/") && value.length > 1
-      && value.slice(1).split("/").every(part => part !== "" && part !== "." && part !== ".."),
-    message,
-  );
-}
-
-export const PROJECT_PM_WORKER_ISOLATIONS = ["shared", "worktree"] as const;
-export const PROJECT_PM_MIN_WORKER_SLOTS = 0;
-export const PROJECT_PM_MAX_WORKER_SLOTS = 4;
-export const PROJECT_PM_DEFAULT_WORKER_SLOTS = 0;
-
 /**
  * A fixed working directory. `hostId` names a CC Pocket host registry entry:
  * the directory then exists only on that host (a project's `remote_managed`
@@ -107,48 +94,10 @@ export const agentFixedWorkspaceBindingSchema = z.object({
   hostId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).optional(),
 }).strict();
 
-/**
- * A fixed project PM: PM turns run in the agent home (or `pmHome` on the
- * worker host) with one shared session. Zero worker slots restrict the agent to
- * coordination and review; positive slots explicitly permit child execution.
- * `agentHome` may be omitted on write; the server fills the canonical value.
- */
-export const agentProjectPmWorkspaceBindingSchema = z.object({
-  mode: z.literal("project_pm"),
-  agentHome: absoluteWorkspacePathSchema("PM agent home must be an absolute path").optional(),
-  projectId: z.string().guid(),
-  workerRoot: absoluteWorkspacePathSchema("PM worker root must be an absolute path"),
-  workerHostId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/).optional(),
-  /** PM home on `workerHostId`; requires it (checked when the binding is resolved). */
-  pmHome: remotePosixPathSchema("PM home must be a canonical absolute POSIX path").optional(),
-  workerIsolation: z.enum(PROJECT_PM_WORKER_ISOLATIONS).default("shared"),
-  workerSlots: z.number().int().min(PROJECT_PM_MIN_WORKER_SLOTS).max(PROJECT_PM_MAX_WORKER_SLOTS)
-    .default(PROJECT_PM_DEFAULT_WORKER_SLOTS),
-  inboxIssueId: z.string().guid().nullable().optional(),
-  allowCrossProject: z.boolean().optional(),
-}).strict();
-
-export const agentWorkspaceBindingSchema = z.discriminatedUnion("mode", [
-  agentFixedWorkspaceBindingSchema,
-  agentProjectPmWorkspaceBindingSchema,
-]);
-
-export const PM_INTAKE_SOURCES = ["console", "momo"] as const;
-
-export const pmIntakeDedupeIdSchema = z.string().min(8).max(128).regex(/^[A-Za-z0-9:_-]+$/);
-
-export const createPmIntakeSchema = z.object({
-  dedupeId: pmIntakeDedupeIdSchema,
-  source: z.enum(PM_INTAKE_SOURCES),
-  text: z.string().min(1).max(20000),
-  /** Embedded in the receipt marker, so it may not contain whitespace or angle brackets. */
-  sourceRef: z.string().min(1).max(256).regex(/^[^\s<>]+$/).optional(),
-}).strict();
-
-export type CreatePmIntake = z.infer<typeof createPmIntakeSchema>;
+export const agentWorkspaceBindingSchema = agentFixedWorkspaceBindingSchema;
 
 export const agentRuntimeConfigSchema = z.object({
-  pmInstructionLayout: z.enum(["split-v1", "compact-v1"]).optional(),
+  pmDelegation: pmWorkerPolicySchema.optional(),
   aiConnection: aiConnectionBindingSchema.nullable().optional(),
   workspaceBinding: agentWorkspaceBindingSchema.optional(),
   /** Shared workers must execute a project task in its isolated Git worktree. */
@@ -160,6 +109,9 @@ export const agentRuntimeConfigSchema = z.object({
     providerTrace: z.literal("raw").optional(),
   }).strict().optional(),
 }).catchall(z.unknown()).superRefine((value, ctx) => {
+  if (Object.prototype.hasOwnProperty.call(value, "pmInstructionLayout")) {
+    ctx.addIssue({ code: "custom", path: ["pmInstructionLayout"], message: "runtimeConfig.pmInstructionLayout is no longer supported" });
+  }
   if (Object.prototype.hasOwnProperty.call(value, "modelProfiles")) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,

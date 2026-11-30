@@ -2,6 +2,11 @@
 
 Target specification for the Paperclip control plane. Living document — updated incrementally during spec interviews.
 
+Project mains retain their managed Worker 選用 table and independent own-run and
+worker concurrency limits. Retired project-PM bindings, authority and sidebar
+attribution are removed; a full worker limit queues work. See
+[Main agents](../docs/agents/main-agents.md) and SPEC-implementation.md.
+
 Proactive in-app updates let an active standard task or routine publish to its
 agent's persistent conversation with the run's responsible human. The server
 derives the destination, enforces current authority and company-visible chat

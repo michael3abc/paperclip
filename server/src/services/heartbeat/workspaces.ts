@@ -1123,11 +1123,8 @@ export async function assertGitSensitiveAdapterWorkspaceValid(input: {
   executionTarget: unknown;
   environmentDriver?: string | null;
   leaseMetadata?: unknown;
-  /** The claim-time role of a project PM run; a PM turn runs in the agent home by design. */
-  projectPmRole?: "pm" | "worker" | null;
 }) {
   if (!GIT_SENSITIVE_LOCAL_ADAPTER_TYPES.has(input.adapterType)) return;
-  if (input.projectPmRole === "pm") return;
 
   const executionTargetKind =
     readNonEmptyString(
@@ -3524,7 +3521,7 @@ export function createHeartbeatWorkspaceResolver(db: Db) {
       .where(and(eq(projectWorkspaces.id, preferredProjectWorkspaceId), eq(projectWorkspaces.companyId, agent.companyId))) : [];
     const resolvedProjectId = selectedSource?.projectId ?? issueProjectId ?? contextProjectId;
     const forceTaskDirectory = workspaceSelection?.kind === "task_directory";
-    const fixedBinding = readWorkspaceBinding(agent.runtimeConfig, context);
+    const fixedBinding = readWorkspaceBinding(agent.runtimeConfig);
     if (fixedBinding && forceTaskDirectory) workspaceBindingConflict("selection_conflict", "The task explicitly requests a task directory, conflicting with the fixed working directory.");
     const useProjectWorkspace = fixedBinding !== null || opts?.useProjectWorkspace !== false;
     const workspaceProjectId = useProjectWorkspace && !forceTaskDirectory ? resolvedProjectId : null;
@@ -3562,13 +3559,8 @@ export function createHeartbeatWorkspaceResolver(db: Db) {
         : preferredProjectWorkspaceId
         ? projectWorkspaceRows.find(row => row.id === preferredProjectWorkspaceId)
         : projectWorkspaceRows.find(row => row.isPrimary) ?? (projectWorkspaceRows.length === 1 ? projectWorkspaceRows[0] : null);
-      // A project PM's cwd comes from its claim-time role: the agent home is not a
-      // project workspace, and the worker root was checked against the project's
-      // primary workspace when the binding was saved and when the run was claimed.
-      if (!fixedBinding.projectPm) {
-        if (fixedMainReview && !selected) workspaceBindingConflict("project_conflict", "The reviewer's fixed directory must be a registered source of this project on its configured host.");
-        assertFixedProjectWorkspace(fixedBinding, selected ?? null, projectWorkspaceRows.length > 0 || Boolean(preferredProjectWorkspaceId));
-      }
+      if (fixedMainReview && !selected) workspaceBindingConflict("project_conflict", "The reviewer's fixed directory must be a registered source of this project on its configured host.");
+      assertFixedProjectWorkspace(fixedBinding, selected ?? null, projectWorkspaceRows.length > 0 || Boolean(preferredProjectWorkspaceId));
       // Liveness-first rule 3: mismatches above are logged only. A local fixed
       // directory is created when missing; only an unusable one (for example a
       // file) falls through to the project default directory or the agent home.
@@ -3577,16 +3569,12 @@ export function createHeartbeatWorkspaceResolver(db: Db) {
         if (fixedBinding.hostId) {
           // A remote-host fixed directory exists only on its CC Pocket host; the adapter creates it there.
           assertRemoteFixedBinding(fixedBinding, agent);
-        } else if (fixedBinding.projectPm?.workerHostId) {
-          if (agent.adapterType !== 'ccpocket_bridge') workspaceBindingConflict('environment_conflict', 'Remote PM workers require the CC Pocket adapter.');
-          // A native PM home exists only on the worker host; the adapter creates it there.
-          if (fixedBinding.projectPm.role === 'pm' && !fixedBinding.projectPm.pmHome) usable = await ensureFixedLocalDirectory(fixedBinding);
         } else usable = await ensureFixedLocalDirectory(fixedBinding);
       }
       else if (opts?.executionEnvironmentDriver !== "ssh" || opts.executionEnvironmentConfig?.workspaceMode !== "in_place" || opts.executionEnvironmentConfig.remoteWorkspacePath !== fixedBinding.cwd) {
         workspaceBindingConflict("environment_conflict", "The selected environment does not match the fixed working directory.");
       }
-      if (usable) return { cwd: fixedBinding.cwd, source: "task_session", projectId: fixedBinding.projectPm?.projectId ?? resolvedProjectId,
+      if (usable) return { cwd: fixedBinding.cwd, source: "task_session", projectId: resolvedProjectId,
         workspaceId: selected?.id ?? null, repoUrl: selected?.repoUrl ?? null, repoRef: selected?.repoRef ?? null,
         workspaceHints, warnings: [], baseCwdFallback: false, materializationFailures: [], localPathOnlyWorkspace: true };
     }

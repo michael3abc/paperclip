@@ -6,7 +6,7 @@ import { useCoordinatorWorkspaceEnabled } from "./useCoordinatorWorkspaceEnabled
 import { ATTENTION_STALE_TIME_MS, coordinatorAttentionQueryKey, coordinatorAttentionSummaryQueryKey, coordinatorAttentionTasksQueryKey } from "@/lib/coordinator-attention";
 import { useLocation } from "@/lib/router";
 
-/** This count hook never starts a full-feed read. Bound project PM status is
+/** This count hook never starts a full-feed read. Listed-agent status is
  * the explicit navigation exception and shares the page-owned full-feed key.
  * Desktop and mobile counts otherwise share the separate summary read. */
 export function useCoordinatorAttentionCount(companyId: string | null | undefined, enabled = true) {

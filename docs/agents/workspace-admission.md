@@ -24,7 +24,7 @@ worktree creation or retirement.
   execution lock remains and keeps one run per issue.
   Local preparation does not acquire Git source-copy locks or require Git
   source proof. Remote materialization retains its own source-copy coordination.
-- Configuration changes (model, provider, cwd, PM settings) start a new session for
+- Configuration changes (model, provider, cwd, worker settings) start a new session for
   the next run instead of failing; they never reinterpret an in-flight run.
 - Bridge main-agent configuration records the same session cwd in adapter settings
   and `runtimeConfig.workspaceBinding`.
@@ -37,8 +37,10 @@ worktree creation or retirement.
   to agents:create/agents:configure. The host (adapter `hostId`, model prefix and any
   binding `hostId`) must agree and be in the company's host registry, `adapterConfig.cwd`
   must match, and the Bridge adapter's `testEnvironment` (allowed directories) must
-  pass. Its own binding, `project_pm` bindings, config-revision rollback and
+  pass. Its own binding, config-revision rollback and
   `requireTaskWorktree`/`requireProjectWorkspace` stay operator-only.
+
+project_pm bindings are retired and rejected; only fixed bindings are accepted.
 
 ## Worktrees created by main agents
 

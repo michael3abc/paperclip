@@ -8,15 +8,10 @@ without creating an approval/changes-requested decision, reassigning to the orig
 worker or enqueuing work. Ordinary request-changes and approve paths are unchanged;
 the terminal task lifecycle cancels runs, queued wakes and retries.
 
-Moved from `AGENTS.md` on 2026-11-13; read this file before acting on the topic. `/home/michael/services/docs/agents/liveness-first.md` (Owner 2026-11-13) is binding and wins over any conflicting statement here. PM decision authority, review decisions, decision delegation, secret delegation, review recovery
+Moved from `AGENTS.md` on 2026-11-13; read this file before acting on the topic. `/home/michael/services/docs/agents/liveness-first.md` (Owner 2026-11-13) is binding and wins over any conflicting statement here. Main decision routing, review decisions, decision delegation, secret delegation, review recovery
 
-Owner-issued `project-pm-decision-authority` is separate from company delegation.
-Its revision and explicit project list authorize current project PMs to decide
-ordinary plans, one-shot Allow and approvals, including their own proposals when
-allowed. It does not depend on momo or Dot, expand worker/model/budget access,
-grant shell, approve hiring/budget overrides or override human/security gates.
-PMs decide within scope directly; do not create unnecessary self-addressed questions.
-Only the human Owner may grant or revoke this authority; never migrate old requests.
+Independent project PM decision authority is removed; its former routes return 404.
+Worker requests retain project-main and company-delegation routing with human gates.
 Review decisions require evidence-linked reasons and the current assigned review;
 they grant no general approval authority. For execution-policy review stages, Runner
 pins the assigned stage, policy/state hashes and status version before advertising
@@ -25,7 +20,7 @@ reviewer's execution lock. Only successful run/workspace finalization may commit
 that decision, audit/comment and the original task's next wake atomically. Recheck
 the saved scope under row locks; preserve later human stages and independent
 approval cards. Generic status PATCH and board-only stalled-review APIs remain
-unavailable to PMs. During an execution-policy review, generic HTTP mutations
+subject to their existing actor permissions. During an execution-policy review, generic HTTP mutations
 are also denied; hiding create_task from the tool catalog alone is insufficient.
 If shutdown failure released the review lock, only the finalizer may settle its
 saved decision. Require the original failed assessment, unchanged

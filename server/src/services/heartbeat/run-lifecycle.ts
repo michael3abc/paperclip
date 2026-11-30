@@ -7,7 +7,7 @@ import { settleReattachRun } from "./run-admission.js";
 import { readNativeStartupCleanup } from "../native-runtime/native-startup-cleanup.js";
 import { isContextCompactionRun } from "../context-compaction.js";
 import { notifyStrandedAgentStatus } from "../live-run-recovery-notifications.js";
-import { notifyRunDispatch } from "../run-dispatch-notifications.js";
+import { notifyRunDispatch, notifyQueuedRunDispatch } from "../run-dispatch-notifications.js";
 import { wakeWorkspaceBusyWaitersInTx } from "../../modules/run-dispatch/index.js";
 import { preserveAcceptedRunUsageProjectionSql } from "../usage-receipts.js";
 import { preserveQueuedSteeringAcknowledgementsSql } from "../issue-queued-comment-queue.js";
@@ -1148,6 +1148,8 @@ export function createHeartbeatLifecycle(db: Db, dependencies: HeartbeatLifecycl
       if (previous?.status === "running" && isHeartbeatRunTerminalStatus(status))
         await wakeWorkspaceBusyWaitersInTx(tx, { companyId: previous.companyId, runId: previous.id,
           contextSnapshot: parseObject(previous.contextSnapshot), scheduledRetryReason: previous.scheduledRetryReason, now: new Date() });
+      if (previous?.status === "running" && status !== "running")
+        await notifyQueuedRunDispatch(tx, { companyId: previous.companyId });
       const result = await write(tx);
       if (previous && previous.status !== status && ["failed", "timed_out"].includes(status)) {
         await enqueuePushSource(tx, { companyId: previous.companyId, issueId: previous.nativeIssueId ?? previous.issueId,

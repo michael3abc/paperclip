@@ -976,7 +976,6 @@ export type CreateIssue = z.infer<typeof createIssueSchema>;
 export const upsertIssueWatchdogSchema = z
   .object({
     agentId: z.string().guid(),
-    checkIntervalSec: z.literal(300).optional(),
     instructions: multilineTextSchema.optional().nullable(),
   })
   .strict();

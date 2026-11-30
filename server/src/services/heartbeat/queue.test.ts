@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { contextCompactionService } from "../context-compaction.js";
 import { claimNativeSessionResumptions } from "../native-runtime/native-finalization-reconciler.js";
 import type { Db } from "@paperclipai/db";
-import { authUsers, agents, agentTaskSessions, agentWakeupRequests, budgetIncidents, budgetPolicies, caseHandoffs, cases, chatCompletionDeliveries, companies, companyMemberships, costEvents, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, environmentLeases, heartbeatRuns, issueComments, issueRecoveryActions, issueThreadInteractions, issues, nativeRunFinalizations, routines, routineRuns } from "@paperclipai/db";
+import { authUsers, agents, agentTaskSessions, agentWakeupRequests, budgetIncidents, budgetPolicies, caseHandoffs, cases, chatCompletionDeliveries, companies, companyMemberships, costEvents, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, environmentLeases, heartbeatRuns, issueComments, issueRecoveryActions, issueThreadInteractions, issues, nativeRunFinalizations, projects, routines, routineRuns } from "@paperclipai/db";
 import { eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveExternalTestDatabaseUrl } from "../../__tests__/helpers/external-test-database.js";
@@ -119,13 +119,6 @@ describe("heartbeat queue module boundary", () => {
     const agent = { adapterType: "paperclip_runner", adapterConfig: { provider: "openai_dot" }, runtimeConfig: { heartbeat: { maxConcurrentRuns: 20, maxDailyRuns: 3.8 } } } as unknown as typeof agents.$inferSelect;
     expect(queue.parseHeartbeatPolicy(agent)).toMatchObject({ maxConcurrentRuns: 1, maxDailyRuns: 3 });
     expect(queue.parseHeartbeatPolicy({ ...agent, adapterConfig: { provider: "codex" } })).toMatchObject({ maxConcurrentRuns: 20, maxDailyRuns: 3 });
-    const workspaceBinding = { mode: "project_pm", projectId: "11111111-1111-4111-8111-111111111111", workerRoot: "/srv/repo", workerSlots: 3 };
-    // A project PM runs one PM turn beside its worker slots; Dot stays single-turn.
-    expect(queue.parseHeartbeatPolicy({ ...agent, adapterConfig: { provider: "codex" }, runtimeConfig: { heartbeat: { maxConcurrentRuns: 20 }, workspaceBinding } })).toMatchObject({ maxConcurrentRuns: 4 });
-    expect(queue.parseHeartbeatPolicy({ ...agent, runtimeConfig: { workspaceBinding } })).toMatchObject({ maxConcurrentRuns: 1 });
-    expect(queue.parseHeartbeatPolicy({ ...agent, adapterType: "claude_local", runtimeConfig: {
-      heartbeat: { maxConcurrentRuns: 20 }, workspaceBinding: { ...workspaceBinding, workerSlots: 0 },
-    } })).toMatchObject({ maxConcurrentRuns: 1 });
     expect(database.access).not.toHaveBeenCalled();
   });
 });
@@ -716,6 +709,84 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     await db.update(issues).set({ executionRunId: run.id, executionAgentNameKey: agent.name, executionLockedAt: new Date() }).where(eq(issues.id, issue.id));
     return { company, agent, issue, wake, run };
   }
+
+  async function mainWorkerFixture(maxConcurrentWorkers: number | null = 1) {
+    const userId = randomUUID();
+    await db.insert(authUsers).values({ id: userId, name: "Owner", email: userId + "@example.test", createdAt: new Date(), updatedAt: new Date() });
+    const [company] = await db.insert(companies).values({ name: "Main capacity", issuePrefix: "MC" + userId.slice(0, 6), defaultResponsibleUserId: userId }).returning();
+    await db.insert(companyMemberships).values({ companyId: company.id, principalType: "user", principalId: userId, membershipRole: "owner" });
+    const [project] = await db.insert(projects).values({ companyId: company.id, name: "Project" }).returning();
+    const workers = await db.insert(agents).values(["claude_local", "codex_local"].map(adapterType => ({
+      companyId: company.id, name: adapterType, adapterType, status: "idle", runtimeConfig: { heartbeat: { maxConcurrentRuns: 5 } },
+    }))).returning();
+    const choiceIds = workers.map(() => randomUUID());
+    const policy = { version: 2, defaultSelectionId: choiceIds[0], ...(maxConcurrentWorkers === null ? {} : { maxConcurrentWorkers }),
+      workers: workers.map((worker, index) => ({ agentId: worker.id, harness: worker.adapterType,
+        selections: [{ id: choiceIds[index], model: "fixture", thinking: null, permission: "default", speed: "standard" }] })) };
+    const [main] = await db.insert(agents).values({ companyId: company.id, name: "Main", adapterType: "ccpocket_bridge",
+      adapterConfig: { role: "main", projectId: project.id }, runtimeConfig: { pmDelegation: policy } }).returning();
+    const tasks = await db.insert(issues).values(workers.map((worker, index) => ({ companyId: company.id, projectId: project.id,
+      title: worker.name, assigneeAgentId: worker.id, createdByAgentId: main.id, status: "todo",
+      assigneeAdapterOverrides: { workerSelectionId: choiceIds[index] },
+    }))).returning();
+    const runs = await db.insert(heartbeatRuns).values(workers.map((worker, index) => ({ companyId: company.id,
+      agentId: worker.id, status: "queued", contextSnapshot: { issueId: tasks[index].id },
+    }))).returning();
+    const deps = callbacks(db);
+    deps.getAgent.mockImplementation(async id => (await db.select().from(agents).where(eq(agents.id, id)))[0] ?? null);
+    const queue = createHeartbeatQueue(db, deps);
+    return { company, project, main, workers, tasks, runs, deps, queue };
+  }
+
+  it("atomically admits one main worker across Claude and Codex, leaving the other task queued", async () => {
+    const f = await mainWorkerFixture();
+    const results = await Promise.all(f.runs.map(run => f.queue.claimQueuedRun(run)));
+    expect(results.filter(Boolean)).toHaveLength(1);
+    const stored = await db.select().from(heartbeatRuns);
+    expect(stored.filter(run => run.status === "running")).toHaveLength(1);
+    expect(stored.filter(run => run.status === "queued")).toHaveLength(1);
+    expect(stored.every(run => run.errorCode === null)).toBe(true);
+    expect((await db.select().from(issues)).every(task => task.status === "todo")).toBe(true);
+  });
+
+  it("keeps an omitted main worker cap unlimited and different mains independent", async () => {
+    const f = await mainWorkerFixture(null);
+    expect((await Promise.all(f.runs.map(run => f.queue.claimQueuedRun(run)))).filter(Boolean)).toHaveLength(2);
+    const limited = await mainWorkerFixture(1);
+    expect(await limited.queue.claimQueuedRun(limited.runs[0])).toMatchObject({ status: "running" });
+    const [otherMain] = await db.insert(agents).values({ companyId: limited.company.id, name: "Independent main",
+      adapterType: "ccpocket_bridge", adapterConfig: limited.main.adapterConfig, runtimeConfig: limited.main.runtimeConfig }).returning();
+    const [task] = await db.insert(issues).values({ companyId: limited.company.id, projectId: limited.project.id,
+      title: "Other main's task", createdByAgentId: otherMain.id, assigneeAgentId: limited.workers[1].id,
+      assigneeAdapterOverrides: limited.tasks[1].assigneeAdapterOverrides }).returning();
+    const [run] = await db.insert(heartbeatRuns).values({ companyId: limited.company.id, agentId: limited.workers[1].id,
+      status: "queued", contextSnapshot: { issueId: task.id } }).returning();
+    expect(await limited.queue.claimQueuedRun(run)).toMatchObject({ status: "running" });
+    expect(await limited.queue.claimQueuedRun(limited.runs[1])).toBeNull();
+  });
+
+  it.each(["succeeded", "failed", "cancelled", "scheduled_retry"])(
+    "automatically starts the other provider's queued worker when the first becomes %s", async status => {
+      const f = await mainWorkerFixture();
+      expect(await f.queue.claimQueuedRun(f.runs[0])).toMatchObject({ status: "running" });
+      expect(await f.queue.claimQueuedRun(f.runs[1])).toBeNull();
+      let complete!: () => void, reject!: (error: unknown) => void;
+      const dispatched = new Promise<void>((resolve, fail) => { complete = resolve; reject = fail; });
+      const stop = subscribeDeliveryWork(db, DELIVERY_QUEUES.queuedRunDispatch, () => {
+        void f.queue.resumeQueuedRuns().then(complete, reject);
+      });
+      try {
+        // Real lifecycle write and transaction notification; providers stay mocked.
+        await runControlCallbacks(db).setRunStatus(f.runs[0].id, status, {
+          ...(status === "scheduled_retry" ? {} : { finishedAt: new Date() }),
+        });
+        await dispatched;
+        await Promise.all(f.deps.activeRunExecutionPromises);
+        expect(f.deps.executeRun).toHaveBeenCalledWith(f.runs[1].id);
+        expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.runs[1].id)))[0])
+          .toMatchObject({ status: "running", errorCode: null });
+      } finally { stop(); }
+    });
 
   it.each([true, false])("adopts only eligible saved comments from the exact reassignment source (%s)", async (matchingIssue) => {
     const { user, company, agent, issue, deps } = await waitingConversationFixture();

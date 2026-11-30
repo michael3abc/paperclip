@@ -4,7 +4,7 @@ import { activityLog, agents, agentWakeupRequests, heartbeatRuns, issueComments,
   issueTreeHolds, projects, type Db } from "@paperclipai/db";
 import type { ContinueIssue, IssueContinueResult } from "@paperclipai/shared";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
-import { assertPmDispatch, assertPmIssue, assertPmRun, assertPmWorkerSelection, currentPmCoordinationScope, type PmCoordinationScope } from "./pm-coordination-policy.js";
+import { assertMainDispatch } from "./main-worker-dispatch.js";
 import { isPendingExecutionReviewForAgent } from "./issue-execution-policy.js";
 import { agentRunWritesRevoked, assertAgentRunWriteAllowed } from "../agent-run-cancellation.js";
 import { cancelledRunRejectsAutomaticRetry } from "./automatic-retry-authority.js";
@@ -105,24 +105,11 @@ export async function resolveMainContinuationWorkerSelection(db: Db, main: typeo
   issue: { projectId: string | null; assigneeAgentId: string | null }, workerSelectionId: string, actor?: AuthorizationActor) {
   const scope = mainAgentDispatchScope(main);
   if (!scope) throw unprocessable("This main has no worker policy; continue without workerSelectionId", { code: "MAIN_CONTINUE_SELECTION_UNAVAILABLE" });
-  const selected = await assertPmDispatch(db, scope, { projectId: issue.projectId, assigneeAgentId: issue.assigneeAgentId,
+  const selected = await assertMainDispatch(db, scope, { projectId: issue.projectId, assigneeAgentId: issue.assigneeAgentId,
     assigneeAdapterOverrides: { workerSelectionId } }, { existingTask: true, actor });
   if (selected.assigneeAgentId !== issue.assigneeAgentId)
     throw forbidden("Continue keeps the task's worker; choose an option of the same worker", { code: "PM_WORKER_DENIED" });
   return selected.assigneeAdapterOverrides as Record<string, unknown>;
-}
-
-export async function assertPmContinuation(db: Db, pm: PmCoordinationScope, issueId: string,
-  body: ContinueIssue, runId: string) {
-  await assertPmRun(db, pm, runId);
-  const issue = await assertPmIssue(db, pm, issueId);
-  if (!body.idempotencyKey || body.observedStatusVersion === undefined || body.observedRunId === undefined)
-    throw conflict("PM continuation requires idempotencyKey, observedStatusVersion and observedRunId", { code: "PM_CONTINUE_OBSERVATION_REQUIRED" });
-  if (issue.conversationAgentId || ["done", "cancelled", "backlog"].includes(issue.status))
-    throw forbidden("PM continuation cannot reopen completed, cancelled or unauthorized tasks");
-  if (!isPendingExecutionReviewForAgent(issue, pm.agentId))
-    assertPmWorkerSelection(pm, issue.assigneeAgentId, issue.assigneeAdapterOverrides);
-  return issue;
 }
 
 export function issueContinuationService(db: Db) {
@@ -271,13 +258,7 @@ export async function assertIssueContinuationWake(db: Db, input: { companyId: st
       if (issue.assigneeAgentId !== input.agentId) throw forbidden("Continuation assignee changed");
       return;
     }
-    const pm = await currentPmCoordinationScope(db, { companyId: input.companyId, agentId: op.actorId });
-    if (pm) {
-      if (!op.actorRunId) throw forbidden("PM continuation has no originating run");
-      const issue = await assertPmContinuation(db, pm, op.issueId, { idempotencyKey: op.idempotencyKey,
-        observedStatusVersion: op.observedStatusVersion, observedRunId: op.observedRunId }, op.actorRunId);
-      if (issue.assigneeAgentId !== input.agentId) throw forbidden("Continuation assignee changed");
-    } else if (op.actorId !== input.agentId) {
+    if (op.actorId !== input.agentId) {
       throw forbidden("Continuation actor is unavailable");
     }
   } else if (!["board", "user"].includes(input.actorType ?? "") || op.actorRunId !== null) {

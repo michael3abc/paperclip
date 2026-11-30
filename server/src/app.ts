@@ -81,7 +81,7 @@ import type { StorageService } from "./storage/types.js";
 import { httpLogger, errorHandler } from "./middleware/index.js";
 import { skillAccessRequestContext } from "./services/skill-access.js";
 import { actorMiddleware } from "./middleware/auth.js";
-import { pmCoordinationMiddleware } from "./middleware/pm-coordination.js";
+import { mainAgentDispatchMiddleware } from "./middleware/main-agent-dispatch.js";
 import { sessionBridgeGuardMiddleware } from "./middleware/session-bridge-guard.js";
 import { boardMutationGuard } from "./middleware/board-mutation-guard.js";
 import {
@@ -122,7 +122,6 @@ import { agentRoutes } from "./routes/agents.js";
 import { agentInteractionPermissionRoutes } from "./routes/agent-interaction-permissions.js";
 import { agentPermissionGrantRoutes } from "./routes/agent-permission-grants.js";
 import { resolveAgentRunnerTargetForCompany } from "./services/agent-runner-selection.js";
-import { projectPmRoutes } from "./routes/project-pm.js";
 import type { SetupTokenSessionService } from "./services/setup-token-session.js";
 import {
   buildSetupTokenLoginTransport,
@@ -694,7 +693,7 @@ export async function createApp(
   // every other actor. Runs before any route so no list/search path is reachable
   // that the key's scope was not explicitly opened for.
   app.use(sessionBridgeGuardMiddleware());
-  app.use("/api", pmCoordinationMiddleware(db));
+  app.use("/api", mainAgentDispatchMiddleware(db));
   app.use(authorizationReadScope);
   app.use(runnerCallOutcomeMiddleware(db));
   app.use(connectionEventWakeRoutes(db));
@@ -878,7 +877,6 @@ export async function createApp(
     // production, so a failed login leaves no log trail.
     log: (line) => logger.info(line),
   });
-  api.use(projectPmRoutes(db, { pluginWorkerManager: workerManager }));
   api.use(
     agentRoutes(db, {
       chatRunRetries: chatChannels,

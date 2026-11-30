@@ -13,7 +13,7 @@ import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notificatio
 import { notifyExternalConversationSettlement } from "./external-conversation-settlement-notifications.js";
 import { and, eq } from "drizzle-orm";
 import { assets, agentConfigRevisions, agentTaskSessions, agentRuntimeState, type Db, agents, issues } from "@paperclipai/db";
-import { normalizeAgentUrlKey, pmInstructionLayout, pmWorkerPolicySchema, pmWorkerManagedBlock, renderPmWorkerPolicy, agentProjectPmWorkspaceBindingSchema, extractAgentMentionIds } from "@paperclipai/shared";
+import { normalizeAgentUrlKey, agentRuntimeConfigSchema, extractAgentMentionIds } from "@paperclipai/shared";
 import { normalizePaperclipRunnerAdapterConfig } from "@paperclipai/adapter-utils/server-utils";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { agentRecordQueries, type UpdateAgentOptions, type AgentConfigurationPatch, type AgentConfigurationRecord, isPlainRecord, buildConfigSnapshot,
@@ -52,30 +52,9 @@ export async function prepareAgentConfiguration(db: Db, existing: AgentConfigura
   const id = existing.id;
   if (data.runtimeConfig !== undefined && !options?.allowPmWorkerPolicyUpdate
     && !isDeepStrictEqual(data.runtimeConfig?.pmDelegation ?? null, existing.runtimeConfig?.pmDelegation ?? null)) {
-    throw unprocessable("Use the worker-policy API to update PM delegation together with its instruction document");
+    throw unprocessable("Use the worker-policy API to update main worker settings together with its instruction document");
   }
-  if (data.runtimeConfig !== undefined) {
-    const layout = pmInstructionLayout(data.runtimeConfig);
-    if (layout.version !== pmInstructionLayout(existing.runtimeConfig).version) {
-      if (!options?.recordRevision?.createdByUserId || options.recordRevision.createdByAgentId) {
-        throw forbidden("Only an Owner can change the PM instruction layout");
-      }
-      const binding = agentProjectPmWorkspaceBindingSchema.safeParse(data.runtimeConfig?.workspaceBinding);
-      if (!binding.success || binding.data.workerSlots !== 0) throw unprocessable("Instruction layouts require a coordination-only project PM");
-      const target = { ...existing, ...data } as AgentConfigurationRecord;
-      const instructions = agentInstructionsService(db);
-      for (const path of layout.files) {
-        const file = await instructions.readFile(target, path);
-        if (!file.content?.trim()) throw unprocessable(`Prepare ${path} before changing the instruction layout`);
-        if (path === layout.workerDocumentPath) {
-          const policy = pmWorkerPolicySchema.parse(target.runtimeConfig?.pmDelegation);
-          if (pmWorkerManagedBlock(file.content) !== renderPmWorkerPolicy(policy, layout.version)) {
-            throw unprocessable(`Prepare the current worker table in ${path} before changing the instruction layout`);
-          }
-        }
-      }
-    }
-  }
+  if (data.runtimeConfig !== undefined) agentRuntimeConfigSchema.parse(data.runtimeConfig);
   const { ensureManager, assertNoCycle, assertCompanyShortnameAvailable, assertBuiltInAgentMetadataMutationAllowed } = agentRecordQueries(db);
   if (existing.status === "pending_approval" && !options?.allowPendingApprovalConfigUpdate) {
     const changedFields = changedPendingApprovalConfigFields(agentRecordQueries(db).normalizeAgentRow(existing), data);

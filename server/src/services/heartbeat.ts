@@ -48,7 +48,6 @@ import { settleFailedNativeRecoveryPreparation } from "./native-runtime/native-r
 import { promptInjectionPreventionService } from "./prompt-injection-prevention.js";
 import { responsibilitySummaryModelGenerator } from "./responsibility-summary-generator.js";
 import { createHeartbeatAgentStatus } from "./heartbeat/agent-status.js";
-import { admitProjectPmRun } from "./heartbeat/project-pm-run.js";
 import { heartbeatExternalProvider, nativeRuntimeHasInstructionFilesystem } from "./heartbeat/external-provider.js";
 import { pendingCaseHandoffForRun, recordCaseHandoffExecutionReleased, recordLegacyCaseHandoffCleanupIntent, recordLegacyCaseHandoffCleanupVerified } from "./heartbeat/case-handoff-lifecycle.js";
 import { hasStoppedLocalProcessTree, legacyAdapterNeedsLocalProcessSettlement, recordLegacyLocalProcessStop } from "./heartbeat/process-settlement.js";
@@ -2065,7 +2064,6 @@ export function heartbeatService(
     let run = await getRun(runId);
     if (!run) return;
     if (run.status !== "queued" && run.status !== "running") return;
-    // The queue records a project PM run's role when it claims the run.
     const claimedByQueue = run.status === "running";
 
     if (run.status === "queued") {
@@ -2357,14 +2355,6 @@ export function heartbeatService(
       // Reviewed chat turns rebuild it from the current durable owner below.
       delete context[PAPERCLIP_EXTERNAL_CHAT_EXECUTION_BOUND_KEY];
       delete context[EXTERNAL_CHAT_QUESTION_RESPONSE_KEY];
-      const projectPmAdmission = await admitProjectPmRun(db, { run, agent, context, claimedByQueue }, {
-        setRunStatus, setWakeupStatus, getRun, appendRunEvent, releaseIssueExecutionAndPromote,
-      });
-      if (projectPmAdmission.outcome === "cancelled") {
-        await finalizeAgentStatus(agent.id, "cancelled");
-        return;
-      }
-      const projectPmWorkspace = projectPmAdmission.workspace;
       const providerTraceRequested =
         parseObject(context.debug).providerTrace === "raw";
       if (providerTraceRequested) {
@@ -2501,7 +2491,6 @@ export function heartbeatService(
         !isResolvedInteractionContinuationWakeContext(context) &&
         // The PM inbox stays parked (backlog): checking it out would leave an
         // in_progress issue behind every intake turn for recovery to re-wake.
-        projectPmWorkspace?.inboxIssueId !== issueId &&
         shouldAutoCheckoutIssueForWake({
           contextSnapshot: context,
           issueStatus: issueContext.status,
@@ -2805,8 +2794,7 @@ export function heartbeatService(
         : sourcelessProjectWorkspacePolicy(workspacePolicyContext?.executionWorkspacePolicy);
       // A PM coordinates/reviews in its own home; task/project workspace policy
       // belongs to the implementation worker, including when review reassigns it.
-      const projectExecutionWorkspacePolicy = projectPmWorkspace?.role === "pm" ? null :
-        applyDefaultIsolatedExecutionWorkspacePolicy({
+      const projectExecutionWorkspacePolicy = applyDefaultIsolatedExecutionWorkspacePolicy({
           projectPolicy: gateProjectExecutionWorkspacePolicy(
             parsedProjectExecutionWorkspacePolicy,
             isolatedWorkspacesEnabled || Boolean(parsedProjectExecutionWorkspacePolicy?.storageProviderPluginId),
@@ -2817,8 +2805,7 @@ export function heartbeatService(
           hasProjectWorkspace: workspaceProjectContext?.hasWorkspace ?? false,
         });
       const runtimeWorkspaceSelectionEnabled = !externalProvider && (freshWorkspace?.mode === "fresh_isolated_workspace" || taskWorkspaceRuntimeSelectionEnabled({ legacyUiEnabled: isolatedWorkspacesEnabled || Boolean(projectExecutionWorkspacePolicy?.storageProviderPluginId), hasTypedSelection: Boolean(taskWorkspaceIntentRow?.intent), hasBinding: Boolean(issueContext?.executionWorkspaceId) }));
-      const parsedIssueExecutionWorkspaceSettings = projectPmWorkspace?.role === "pm" ? null :
-        parseIssueExecutionWorkspaceSettings(
+      const parsedIssueExecutionWorkspaceSettings = parseIssueExecutionWorkspaceSettings(
           issueContext?.executionWorkspaceSettings,
         );
       const issueExecutionWorkspaceSettings = runtimeWorkspaceSelectionEnabled
@@ -3385,7 +3372,7 @@ export function heartbeatService(
       }
       // A remote Bridge worker's cwd exists only on its host; controller-side helpers use the agent home.
       const controllerCwd = remoteBridgeWorkerHost(agent) ? resolveDefaultAgentWorkspaceDir(agent.id)
-        : controllerLocalCwd(readWorkspaceBinding(agent.runtimeConfig, context), executionWorkspace.cwd, agent.id);
+        : controllerLocalCwd(readWorkspaceBinding(agent.runtimeConfig), executionWorkspace.cwd, agent.id);
       if (controllerCwd !== executionWorkspace.cwd) await fs.mkdir(controllerCwd, { recursive: true });
       const gitExecutionEnv = await timePreparation("github_environment", () => prepareGitHubExecutionEnvironment({
         target: executionTarget,
@@ -3686,7 +3673,6 @@ export function heartbeatService(
           executionTarget,
           environmentDriver: selectedEnvironment?.driver ?? "provider_api",
           leaseMetadata: activeEnvironmentLease?.lease.metadata ?? {},
-          projectPmRole: projectPmWorkspace?.role ?? null,
         }));
         const adapterEnv = Object.fromEntries(
           Object.entries(parseObject(runtimeConfig.env)).filter(

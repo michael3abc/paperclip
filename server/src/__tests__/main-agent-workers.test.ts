@@ -17,7 +17,7 @@ import { pmWorkerPolicyService } from "../services/pm-worker-policy.js";
 import { resolveManagedInstructionsRoot } from "../services/agent-instructions.js";
 import { agentFileStore } from "../services/agent-file-store.js";
 import { mainAgentDispatchScope, mainAgentProjectId, workerPolicyLayout } from "../services/main-agent-workers.js";
-import { applyMainAgentDispatch, pmCoordinationMiddleware } from "../middleware/pm-coordination.js";
+import { applyMainAgentDispatch, mainAgentDispatchMiddleware } from "../middleware/main-agent-dispatch.js";
 import { resolveMainContinuationWorkerSelection } from "../services/issue-continuations.js";
 
 vi.mock("../adapters/registry.js", async original => ({ ...await original<typeof import("../adapters/registry.js")>(),
@@ -69,7 +69,7 @@ describe("main agent worker policy and dispatch", () => {
         onBehalfOfUserId: userId, onBehalfOfMemberships: [{ companyId, status: "active", membershipRole: "owner" }] };
       next();
     });
-    app.use("/api", pmCoordinationMiddleware(db));
+    app.use("/api", mainAgentDispatchMiddleware(db));
     app.use(async (_req, _res, next) => { try { const hook = afterDispatch; afterDispatch = undefined; await hook?.(); next(); } catch (error) { next(error); } });
     app.use("/api", issueRoutes(db, {} as StorageService)); app.use(errorHandler);
     server = createServer(app); await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));

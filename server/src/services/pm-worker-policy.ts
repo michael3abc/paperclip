@@ -13,7 +13,6 @@ import { conflict, forbidden, unprocessable } from "../errors.js";
 import type { AuthorizationActor } from "./authorization.js";
 import { agentFileStore, readAgentFile, fileHash } from "./agent-file-store.js";
 import { materializeInstructionBytes } from "./agent-instruction-files.js";
-import { pmCoordinationScope, pmDelegationSchema } from "./pm-coordination-policy.js";
 import { mainAgentProjectId, workerPolicyLayout } from "./main-agent-workers.js";
 import { updateAgentConfigurationInTransaction } from "./agent-configuration-transaction.js";
 import { agentHost, bridgeWorkerProvider, isPmWorkerAgent, validateWorkerChoices, workerPermissionChoices } from "./pm-worker-options.js";
@@ -56,7 +55,7 @@ export async function pmWorkerCatalog(db: Db, companyId: string, userId?: string
   }));
 }
 
-/** Catalog entries whose worker runs on the same Bridge host as the main agent or PM that dispatches them. */
+/** Catalog entries whose worker runs on the same Bridge host as the main agent that dispatches them. */
 export function sameHostCatalog(catalog: PmWorkerCatalogEntry[], owner: Parameters<typeof agentHost>[0]): PmWorkerCatalogEntry[] {
   const host = agentHost(owner);
   return catalog.filter(entry => (entry.hostId ?? "michael-server") === host);
@@ -64,19 +63,19 @@ export function sameHostCatalog(catalog: PmWorkerCatalogEntry[], owner: Paramete
 
 export function pmWorkerPolicyService(db: Db) {
   const files = agentFileStore(db);
-  const requirePm = (agent: typeof agents.$inferSelect) => {
-    if (!mainAgentProjectId(agent) && !pmCoordinationScope({ ...agent, runtimeConfig: { ...agent.runtimeConfig, pmDelegation: undefined } })) {
-      throw unprocessable("Worker policy belongs to a coordination-only project PM or a project main agent");
+  const requireMain = (agent: typeof agents.$inferSelect) => {
+    if (!mainAgentProjectId(agent)) {
+      throw unprocessable("Worker policy belongs to a project main agent");
     }
   };
   return {
     read: async (companyId: string, agentId: string, actor: AuthorizationActor): Promise<PmWorkerPolicyView> => {
       const [owner] = await db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.companyId, companyId)));
       if (!owner) throw forbidden("Worker policy owner is unavailable");
-      requirePm(owner);
+      requireMain(owner);
       const fullCatalog = await pmWorkerCatalog(db, companyId, actor.type === "board" ? actor.userId : undefined, agentHost(owner));
       return files.locked(companyId, agentId, actor, false, async (_tx, agent, root) => {
-        requirePm(agent);
+        requireMain(agent);
         // Workers run on their own Bridge host; offer only those on the main agent's host.
         const catalog = sameHostCatalog(fullCatalog, agent);
         const layout = workerPolicyLayout(agent);
@@ -87,13 +86,6 @@ export function pmWorkerPolicyService(db: Db) {
         const warnings: string[] = [];
         if (!parsed.success) {
           warnings.push("Existing worker settings require explicit migration. Review worker settings and select every field; no legacy list is imported automatically.");
-          const legacy = pmDelegationSchema.safeParse(raw);
-          if (legacy.success && legacy.data.version === 1) {
-            warnings.push("Legacy settings have no stable option IDs, explicit permission or unique default. Confirm these fields before dispatch.");
-            for (const worker of legacy.data.workers) for (const choice of worker.selections) {
-              warnings.push(`Historical worker ${worker.agentId}: model=${choice.model}; thinking=${choice.effort ?? choice.modelReasoningEffort ?? "unspecified"}; speed=${choice.fastMode === undefined ? "unspecified" : choice.fastMode ? "fast" : "standard"}. Confirm harness against the current worker catalog.`);
-            }
-          }
         }
         else {
           try {
@@ -106,11 +98,11 @@ export function pmWorkerPolicyService(db: Db) {
       });
     },
     save: async (companyId: string, agentId: string, input: SavePmWorkerPolicy, actor: AuthorizationActor) => {
-      if (actor.type !== "board") throw forbidden("Only an Owner can change PM worker settings");
+      if (actor.type !== "board") throw forbidden("Only an Owner can change main worker settings");
       const policy = pmWorkerPolicySchema.parse(input.policy);
       const [owner] = await db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.companyId, companyId)));
       if (!owner) throw forbidden("Worker policy owner is unavailable");
-      requirePm(owner);
+      requireMain(owner);
       const fullCatalog = await pmWorkerCatalog(db, companyId, actor.type === "board" ? actor.userId : undefined, agentHost(owner));
       validateWorkerChoices(policy, fullCatalog, "PM_WORKER_HOST_MISMATCH");
       for (const worker of policy.workers) for (const choice of worker.selections) {
@@ -118,7 +110,7 @@ export function pmWorkerPolicyService(db: Db) {
           agentId: worker.agentId, adapterType: worker.harness, model: choice.model, binding: choice.aiConnection });
       }
       return files.locked(companyId, agentId, actor, true, async (tx, agent, root) => {
-        requirePm(agent);
+        requireMain(agent);
         validateWorkerChoices(policy, sameHostCatalog(fullCatalog, agent), "PM_WORKER_HOST_MISMATCH");
         const layout = workerPolicyLayout(agent);
         const previous = await readAgentFile(root, layout.workerDocumentPath);

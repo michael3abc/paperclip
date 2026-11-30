@@ -40,6 +40,8 @@ export interface AgentProjectAccess {
   canManage: boolean;
 }
 
+export type AgentWorkspaceBinding = AgentFixedWorkspaceBinding;
+
 export interface AgentFixedWorkspaceBinding {
   mode: "fixed";
   cwd: string;
@@ -49,78 +51,6 @@ export interface AgentFixedWorkspaceBinding {
    */
   hostId?: string;
 }
-
-export type ProjectPmWorkerIsolation = "shared" | "worktree";
-
-export interface AgentProjectPmWorkspaceBinding {
-  mode: "project_pm";
-  /** Canonical agent home; the server fills it on write. */
-  agentHome?: string;
-  projectId: string;
-  workerRoot: string;
-  /** Optional CC Pocket host for remote worker dispatch. */
-  workerHostId?: string;
-  /**
-   * Optional PM home on `workerHostId`. When set, PM turns run natively on that
-   * host in this directory; `agentHome` stays the local controller home.
-   */
-  pmHome?: string;
-  workerIsolation: ProjectPmWorkerIsolation;
-  /** Zero prohibits implementation runs; PM coordination/review still has one slot. */
-  workerSlots: number;
-  inboxIssueId?: string | null;
-  /**
-   * Whitelist flag for a general PM: it may take issues of any project in its
-   * company, and its workers run in the issue project's primary workspace.
-   * Operator-only: agents cannot write `workspaceBinding`.
-   */
-  allowCrossProject?: boolean;
-}
-
-export type AgentWorkspaceBinding = AgentFixedWorkspaceBinding | AgentProjectPmWorkspaceBinding;
-
-export type ProjectPmRole = "pm" | "worker";
-
-/** Delivered to adapters as `context.paperclipPmWorkspace` and persisted in the run context snapshot. */
-export interface PaperclipPmWorkspaceContext {
-  version: 1;
-  role: ProjectPmRole;
-  agentHome: string;
-  projectId: string;
-  workerRoot: string;
-  workerHostId?: string;
-  /** Present only when the PM runs natively on `workerHostId`. */
-  pmHome?: string;
-  workerIsolation: ProjectPmWorkerIsolation;
-  workerSlots: number;
-  cwd: string;
-  issueId: string | null;
-  inboxIssueId: string | null;
-}
-
-/** One row of `GET /api/companies/:companyId/pm-workspaces`. */
-export interface PmWorkspaceListing {
-  agentId: string;
-  agentName: string;
-  status: string;
-  projectId: string;
-  projectName: string | null;
-  agentHome: string;
-  workerRoot: string;
-  workerHostId?: string;
-  pmHome?: string;
-  workerIsolation: ProjectPmWorkerIsolation;
-  workerSlots: number;
-  inboxIssueId: string | null;
-}
-
-export type PmIntakeResult =
-  | { status: "created"; commentId: string; issueId: string; runId: string | null; dedupeId: string }
-  | { status: "duplicate"; commentId: string; issueId: string; dedupeId: string };
-
-export type PmIntakeLookup =
-  | { status: "found"; commentId: string; issueId: string; createdAt: string }
-  | { status: "not_found" };
 
 /** Durable continuation receipt; scheduled/running requires a real run ID. Settled is a run outcome, not task completion. */
 export interface IssueContinueResult {

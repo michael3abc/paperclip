@@ -29,7 +29,7 @@ vi.mock("@/hooks/useAgentChatNavigation", () => ({ useAgentChatNavigation: () =>
   companyId: "company", userId: "viewer", agents: { data: fixture.agents }, chats: { data: [] }, session: { isSuccess: true },
 }) }));
 vi.mock("@/hooks/useCoordinatorAttentionCount", () => ({ useCoordinatorAttentionCount: () => 0 }));
-vi.mock("@/hooks/useProjectPmSidebarStatus", () => ({ useProjectPmSidebarStatus: () => new Map() }));
+vi.mock("@/hooks/useAgentSidebarStatus", () => ({ useAgentSidebarStatus: () => new Map() }));
 vi.mock("@/hooks/useRecentTasks", () => ({ useRecentTasks: () => ({ entries: [] }) }));
 vi.mock("@/hooks/useSharedPolling", () => ({
   useSharedPollingQuery: () => ({ enabled: false, refetchInterval: false }), usePublishSharedQueryData: () => {},

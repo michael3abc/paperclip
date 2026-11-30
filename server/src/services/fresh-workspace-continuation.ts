@@ -14,7 +14,7 @@ import { toExecutionWorkspace } from "./execution-workspaces.js";
 import { workspaceGitOperationScheduler } from "./workspace-git-operation-scheduler.js";
 import { hasRequiredWorkspaceRecovery } from "./workspace-restore-recovery-state.js";
 import { isBoundIsolatedTaskDirectory } from "./isolated-task-directory.js";
-import { agentProjectPmWorkspaceBindingSchema, isMainManagedExecutionWorkspace, readRemoteWorkspaceAuthority, remoteWorkspaceRunReferenceSchema } from "@paperclipai/shared";
+import { isMainManagedExecutionWorkspace, readRemoteWorkspaceAuthority, remoteWorkspaceRunReferenceSchema } from "@paperclipai/shared";
 import { readFailedPreparationSettlement } from "./failed-preparation-settlement.js";
 import { taskRetryRunAncestry } from "./recovery-run-ancestry.js";
 import { parseNativeExecutionInput } from "../vendor/paperclip-runner/index.js";
@@ -227,12 +227,11 @@ export async function canSelectFreshWorkspace(input: {
 async function reusableDirectoryAfterPreparationFailure(db: Db, source: typeof heartbeatRuns.$inferSelect, issueId: string) {
   const validation = source.resultJson?.workspaceValidation as Record<string, unknown> | undefined;
   const recovery = source.resultJson?.executionRecovery as Record<string, unknown> | undefined;
-  const pmHomeConflict = validation?.reason === "fixed_workspace_policy_conflict";
   if (source.status !== "failed" || !source.finishedAt || source.runtimeMode !== "legacy" ||
       source.errorCode !== "workspace_validation_failed" || source.executionStage !== "preparing" ||
-      (!pmHomeConflict && (validation?.reason !== "git_worktree_base_not_git_checkout" || validation.issueId !== issueId ||
+      (validation?.reason !== "git_worktree_base_not_git_checkout" || validation.issueId !== issueId ||
       validation.resolvedWorkspaceSource !== "task_session" || validation.requestedExecutionWorkspaceMode !== "isolated_workspace" ||
-      validation.issueExecutionWorkspacePreference !== "reuse_existing")) || recovery?.kind !== "bootstrap" ||
+      validation.issueExecutionWorkspacePreference !== "reuse_existing") || recovery?.kind !== "bootstrap" ||
       recovery.providerWorkStarted !== false || Object.keys(recovery).some(key => !["kind", "providerWorkStarted"].includes(key)) ||
       source.resultJson?.stopReason !== "adapter_failed" ||
       adapterExecutionControls.has(source.id) || (source.controllerLeaseExpiresAt && source.controllerLeaseExpiresAt > new Date()) ||
@@ -261,26 +260,7 @@ async function reusableDirectoryAfterPreparationFailure(db: Db, source: typeof h
     eq(executionWorkspaces.companyId, source.companyId), eq(executionWorkspaces.id, task.executionWorkspaceId!),
   ));
   if (!workspace) return null;
-  if (pmHomeConflict) {
-    // Retry's generic fresh-worktree fallback is incompatible with a zero-slot
-    // PM's home. Reuse only the same task-owned home after proven pre-provider
-    // failure; current trust/environment checks still run during preparation.
-    const [agent] = await db.select({ runtimeConfig: agents.runtimeConfig }).from(agents).where(and(
-      eq(agents.companyId, source.companyId), eq(agents.id, source.agentId),
-    ));
-    const currentBinding = agentProjectPmWorkspaceBindingSchema.safeParse(agent?.runtimeConfig?.workspaceBinding);
-    if (!currentBinding.success || currentBinding.data.workerSlots !== 0) return null;
-    let binding;
-    try { binding = readWorkspaceBinding(agent?.runtimeConfig ?? undefined, source.contextSnapshot ?? {}); }
-    catch { return null; }
-    const pm = binding?.projectPm;
-    if (!pm || pm.role !== "pm" || pm.workerSlots !== 0 || pm.issueId !== issueId ||
-        pm.projectId !== task.projectId || pm.cwd !== pm.agentHome ||
-        workspace.sourceIssueId !== issueId || workspace.projectId !== pm.projectId ||
-        workspace.cwd !== pm.agentHome || workspace.mode !== "shared_workspace" ||
-        workspace.strategyType !== "project_primary" || workspace.providerType !== "local_fs" ||
-        workspace.status !== "active" || readRemoteWorkspaceAuthority(workspace.metadata)) return null;
-  } else if (!validation || task.executionWorkspacePreference !== "reuse_existing" ||
+  if (!validation || task.executionWorkspacePreference !== "reuse_existing" ||
       task.executionWorkspaceId !== validation.issueExecutionWorkspaceId || task.projectId !== validation.issueProjectId ||
       task.projectWorkspaceId !== validation.issueProjectWorkspaceId ||
       workspace.cwd !== validation.resolvedWorkspaceCwd || !await isBoundIsolatedTaskDirectory({

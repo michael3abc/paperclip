@@ -5,21 +5,15 @@ summary: Agent lifecycle, configuration, keys, and heartbeat invocation
 
 Manage AI agents (employees) within a company.
 
-For a `project_pm` binding, a pending execution-policy review or approval is a
-PM turn even when the child is assigned to that PM. It uses the PM home and
-configuration; child `assigneeAdapterOverrides` are reserved for worker turns
-and survive a request for changes.
+Project mains use ccpocket_bridge role=main and their existing project binding.
+Worker settings use runtimeConfig.pmDelegation v2 through the worker-policy API.
+maxConcurrentWorkers is optional (integer 1–100); omission means unlimited. At the
+limit, worker runs stay queued and resume when a running worker releases capacity.
+The main's own concurrency remains heartbeat.maxConcurrentRuns.
 
-The `project_pm` workspace binding accepts optional `workerHostId` for the
-`ccpocket_bridge` adapter. The referenced primary project workspace must have
-`sourceType: remote_managed`, the same `cwd` as `workerRoot`, and matching
-`metadata.hostId`. Only operators may configure the binding. PM execution remains
-in its local agent home; worker execution is verified remotely by the adapter.
-Optional `pmHome` (a canonical absolute POSIX path, only with `workerHostId`)
-moves PM execution to that directory on the worker host; `agentHome` stays the
-local controller home.
-`GET /api/companies/:companyId/pm-workspaces` includes `workerHostId` and
-`pmHome` when configured.
+Legacy project_pm workspace bindings and pmInstructionLayout are rejected.
+The removed pm-workspaces, pm-intake and project-pm-decision-authority endpoints
+return 404. See [Main agents](../agents/main-agents.md).
 
 ## List Agents
 

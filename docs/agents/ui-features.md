@@ -44,56 +44,17 @@ disabled. Both Agents page variants use the same control. The primary crown rema
 visible in the roster/detail even when that agent's chat entry is hidden.
 
 
-Project PM sidebar rows show a presentation-only status. CoordinatorSidebar and
-both SidebarAgents variants use useProjectPmSidebarStatus; change all three in lockstep. Blue frame, `working` label and pulsing dot:
-a readable running live run belongs to a task of the PM's project, subtasks included,
-or is the PM's own run. Orange frame and `pending`, which overrides blue: an
-Owner-addressed `issue_thread_interaction`, `approval` or `decision` item of that
-project is pending. Zero-slot PMs work through shared workers, so attribute through
-`GET /companies/:id/pm-workspaces` and the live run's `projectId` (omitted on runs the
-viewer cannot read), never `run.agentId`. In the Coordinator only, a listed agent that is
-not a project PM (a project main agent; momo and personal agent rows unless the person
-excluded them) shows blue `working` while its own readable run is working, by
-`run.agentId` only. Owner-actionable requests also show orange `pending`, attributed by
-the request creator (`createdByAgentId`, `requestedByAgentId`, or `originAgentId`); this includes
-native plan confirmations and outranks working/waiting. Draft, resolved, expired and
-agent-addressed requests do not qualify. The shared full attention snapshot is enabled
-for listed Chat agents as well as project PMs, and
-the person's exclusion list must be loaded first. Classic SidebarAgents keeps its live dot
-for such agents. Read the
-complete attention snapshot (`attentionApi.list(..., { all: true })`), not the ranked
-first page; `approval` attention items must carry their linked issue's `project`
-(`issueContext`), and approvals the viewer cannot read stay excluded. Queued,
-scheduled-retry, recovery and answer/access-wait runs are not
-working; a `running` row whose cached projection still says `queued` has just started
-(`heartbeat.run.status` patches only `status`). Known binding, viewer-preference and complete attention snapshots are required even
-for blue. First loading is quiet; first failure shows no status and reports an error
-through the nonoptional toast actions (company/source dedupe key and failure timestamp).
-A failed refetch retains the loaded snapshots. Use coordinatorAttentionQueryKey for
-the full feed, shared with Needs You/task attention pages and their invalidations,
-with the existing 60-second cadence. Bound PM status is the explicit full-feed
-navigation exception to upstream #18323; no bindings or listed Chat agents means no full-feed read. Keep
-the count-only summary separate and live-run/shared-polling ownership in callers.
-Do not restore the old Coordinator open-task query, chat inference or working ring.
-Attention feed, summary and task-index observers reuse fresh company/person/view
-queries for 30 seconds across route remounts and enabled-state changes. Live
-events and successful mutations still invalidate the attention prefix immediately;
-manual refresh remains available. PM sidebar status keeps its existing 60-second
-freshness and polling ownership.
-The status never changes dispatch,
-permissions, row order or agent configuration. Sidebar rows keep the neutral
-`ring-ring` keyboard focus ring; do not restore the browser default outline.
-A person may exclude PM agents from this status:
-`company_user_sidebar_preferences.excluded_pm_status_agent_ids` is a jsonb agent-ID
-array, default `[]` (every PM shows status), read and written by
-`GET/PUT /companies/:companyId/sidebar-preferences/me` (`{ excludedPmStatusAgentIds }`)
-under the existing board/membership checks. A PUT changes only the fields it sends, so
-the project-reorder `orderedIds` PUT preserves the list. Both sidebar chains read the
-same query; never hardcode agent names or production IDs in the repository, the person
-saves verified IDs after deploy. An unreadable list is not an empty list: with no
-loaded list claim no PM status and report the failure through the existing error toast;
-a failed refetch keeps the list already loaded. The column is additive (`NOT NULL`
-default `[]`) so the previous release still runs on the new schema.
+Listed agents show their own readable working runs and pending Owner requests
+through useAgentSidebarStatus and SidebarNavItem. Pending requests take priority;
+queued, retrying and answer/access-wait runs are not working. There is no
+project-based PM attribution or per-person PM exclusion preference. The unused
+sidebar DB column remains stored for a later migration and is not read or written.
+Status failures surface through the existing company/source-deduplicated toasts;
+loaded attention data remains visible on refetch failures. Listed agents share the
+complete coordinatorAttentionQueryKey feed with the page and its invalidations,
+with a 60-second cadence; no listed agents means no status feed read. Count-only
+summaries remain separate. Status changes no authority, dispatch or row order.
+
 
 Coordinator Agents rows also show a presentation-only violet frame, tint and
 `waiting for task` label (`--sidebar-waiting-*` tokens in `ui/src/index.css`) when the
@@ -102,8 +63,7 @@ viewer's chat with that agent reports `hasLiveChildTasks` from
 sets it when a readable, unhidden task that chat created in its current session
 (`chat_task_handoffs`) or a direct subtask of the chat has a `queued`, `running` or
 `scheduled_retry` run (`server/src/services/agent-chat-live-tasks.ts`). Working and
-`pending` outrank it; it is computed from runs, not chat state, and does not read
-the PM status exclusion list. Run lifecycle live events (queued, and every status
+`pending` outrank it; it is computed from runs, not chat state, and does not use any retired PM preference. Run lifecycle live events (queued, and every status
 except `running`) refetch the viewer's chat list; a run of the chat itself refetches
 it only when it ends (terminal status). There is no polling. Classic SidebarAgents
 rows are not chats and are unchanged.

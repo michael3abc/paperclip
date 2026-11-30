@@ -14,7 +14,7 @@ import { PrimaryAgentPresentationProvider } from "./primary-agent/PrimaryAgentPr
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 type FixtureAgent = { id: string; name: string; role: Agent["role"]; urlKey?: string; icon?: string | null; status: string; adapterType?: string };
 const fixture = vi.hoisted(() => { const openWork = vi.fn(); return ({ attention: vi.fn(), summary: vi.fn(), openNewIssue: vi.fn(), ensureChat: vi.fn(), listMemberships: vi.fn(), refetchAgents: vi.fn(), liveRuns: vi.fn(), openWork, projectTasks: openWork, pathname: "/COO/issues", collapsed: false, userId: "reviewer" as string | null, search: "", recentTasks: [] as Array<Record<string, unknown>>, taskSummaries: [] as Array<Record<string, unknown>>, projects: [] as Array<Record<string, unknown>>, enableCases: false, enableResponsibilities: false,
-  pmWorkspaces: vi.fn(), preferences: vi.fn(), pushToast: vi.fn(),
+  preferences: vi.fn(), pushToast: vi.fn(),
   chats: [] as Array<{ id?: string; isUnreadForMe: boolean; conversationAgentId?: string; conversationState?: "active" | "waiting" | null; updatedAt?: string; hasLiveChildTasks?: boolean; hasRunningSubagents?: boolean; runningSubagentsUntil?: string | null }>,
   primaryAgentId: null as string | null, primaryCompanyId: "company",
   agents: [] as FixtureAgent[], agentsState: {} as { isError?: boolean; isPending?: boolean; fetchStatus?: string } }); });
@@ -27,7 +27,6 @@ vi.mock("@/hooks/useAgentChatNavigation", () => ({ useAgentChatNavigation: () =>
 vi.mock("@/api/resourceMemberships", () => ({ resourceMembershipsApi: { listMine: fixture.listMemberships } }));
 vi.mock("@/api/agentChats", () => ({ agentChatsApi: { ensure: fixture.ensureChat } }));
 vi.mock("@/api/heartbeats", () => ({ heartbeatsApi: { liveRunsForCompany: fixture.liveRuns } }));
-vi.mock("@/api/agents", () => ({ agentsApi: { listPmWorkspaces: fixture.pmWorkspaces } }));
 vi.mock("@/api/sidebarPreferences", () => ({ sidebarPreferencesApi: { getProjectOrder: fixture.preferences } }));
 vi.mock("@/context/ToastContext", () => ({ useToastActions: () => ({ pushToast: fixture.pushToast }) }));
 vi.mock("@/api/issues", () => ({ issuesApi: { list: fixture.projectTasks, listCompact: fixture.openWork } }));
@@ -72,8 +71,7 @@ beforeEach(() => {
   fixture.primaryAgentId = null; fixture.primaryCompanyId = "company";
   fixture.listMemberships.mockResolvedValue({ agentMemberships: {}, projectMemberships: {} });
   fixture.liveRuns.mockResolvedValue([]); fixture.openWork.mockResolvedValue([]);
-  fixture.pmWorkspaces.mockResolvedValue([]);
-  fixture.preferences.mockResolvedValue({ orderedIds: [], excludedPmStatusAgentIds: [], updatedAt: null });
+  fixture.preferences.mockResolvedValue({ orderedIds: [], updatedAt: null });
   fixture.attention.mockResolvedValue(feed([]));
   fixture.chats = []; fixture.recentTasks = []; fixture.projects = []; fixture.enableCases = false; fixture.enableResponsibilities = false; fixture.agents = [];
   fixture.search = ""; fixture.taskSummaries = [];
@@ -413,15 +411,7 @@ async function renderSidebar(children?: ReactNode) {
 const decisionLink = () => container.querySelector('a[href="/decisions"]')!;
 
 describe("Coordinator agents section", () => {
-  it("attributes a shared worker run to its project PM in the actual Coordinator entry", async () => {
-    fixture.agents = [{ id: "pm-a", name: "Project PM", role: "pm", status: "idle", urlKey: "project-pm" }];
-    fixture.pmWorkspaces.mockResolvedValue([{ agentId: "pm-a", projectId: "project-a", status: "active" }]);
-    fixture.liveRuns.mockResolvedValue([{ id: "run-a", agentId: "shared-worker", status: "running", projectId: "project-a" }]);
-    await renderSidebar();
-    await flush();
-    await flush();
-    expect(container.querySelector('.design-sidebar-agents a')?.getAttribute("data-agent-status")).toBe("working");
-  });
+
   const roster: FixtureAgent[] = [
     { id: "a-zed", name: "Zed", role: "pm", urlKey: "zed", icon: "bot", status: "idle" },
     { id: "a-amy", name: "amy", role: "pm", urlKey: "amy", icon: "bot", status: "running" },
@@ -550,154 +540,13 @@ describe("Coordinator agents section", () => {
     expect(row().textContent).not.toContain("working");
     expect(row().className).toContain("ring-orange");
     expect(row().querySelector(".bg-orange-500")).not.toBeNull();
-    await act(async () => { client.setQueryData(coordinatorAttentionQueryKey("company"), feed([])); });
+    await act(async () => { client.setQueryData(coordinatorAttentionQueryKey("company", "reviewer", "mine"), feed([])); });
     await flush(); await flush();
     expect(row().textContent).toContain("working");
     expect(row().className).not.toContain("ring-orange");
   });
 
-  describe("project PM status", () => {
-    const byLabel = (label: string) => rows().find(row => row.textContent?.startsWith(label))!;
-    const status = () => byLabel("Zed")?.getAttribute("data-agent-status");
-    const binding = [{ agentId: "a-zed", projectId: "project-z", status: "active" }];
-    const preference = { orderedIds: [], excludedPmStatusAgentIds: [], updatedAt: null };
-    const request = { ...pending("input"), project: { id: "project-z" } } as AttentionItem;
-    beforeEach(() => {
-      fixture.agents = roster;
-      fixture.pmWorkspaces.mockResolvedValue(binding);
-      fixture.liveRuns.mockResolvedValue([{ id: "run-1", agentId: "shared-worker", projectId: "project-z", status: "running" }]);
-    });
-    async function settle() { await flush(); await flush(); await flush(); }
 
-    it("gives Owner input priority over work and honors stored exclusions", async () => {
-      fixture.attention.mockResolvedValue(feed([request]));
-      await renderSidebar(); await settle();
-      expect(status()).toBe("needs_input");
-      expect(byLabel("Zed").textContent).toContain("pending");
-      fixture.preferences.mockResolvedValue({ ...preference, excludedPmStatusAgentIds: ["a-zed"] });
-      await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.sidebarPreferences.projectOrder("company", "reviewer") }); });
-      await settle();
-      expect(status()).toBeNull();
-    });
-
-    it("never infers status from agent status, unlisted agents' runs, open tasks or chat-only state", async () => {
-      // a-amy's agent record says running, but it has no live run; the worker run is outside every project.
-      fixture.liveRuns.mockResolvedValue([{ id: "run-1", agentId: "a-worker", status: "running" }]);
-      fixture.chats = [{ id: "chat-zed", isUnreadForMe: false, conversationAgentId: "a-zed", conversationState: "active" }];
-      await renderSidebar(); await settle();
-      expect(section()?.querySelector("[data-agent-status]")).toBeNull();
-      expect(fixture.openWork).not.toHaveBeenCalled();
-      expect(rows().some(row => row.className.includes("ring-(--dashboard-run-accent)"))).toBe(false);
-    });
-
-    it("shows an unbound listed agent working only while its own run is live", async () => {
-      fixture.liveRuns.mockResolvedValue([{ id: "run-1", agentId: "a-amy", status: "running" }]);
-      await renderSidebar(); await settle();
-      expect(byLabel("amy").getAttribute("data-agent-status")).toBe("working");
-      expect(byLabel("amy").textContent).toContain("working");
-      expect(status()).toBeNull();
-      fixture.liveRuns.mockResolvedValue([]);
-      await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.liveRuns("company") }); }); await settle();
-      expect(byLabel("amy").getAttribute("data-agent-status")).toBeNull();
-    });
-
-    it("lets PM pending and working outrank waiting for task", async () => {
-      fixture.chats = [{ id: "chat-zed", isUnreadForMe: false, conversationAgentId: "a-zed", hasLiveChildTasks: true }];
-      fixture.attention.mockResolvedValue(feed([request]));
-      await renderSidebar(); await settle();
-      expect(status()).toBe("needs_input");
-      fixture.attention.mockResolvedValue(feed([]));
-      await act(async () => { await client.invalidateQueries({ queryKey: coordinatorAttentionQueryKey("company") }); }); await settle();
-      expect(status()).toBe("working");
-      // A queued project run is not work, so the chat shows it is waiting for its task.
-      fixture.liveRuns.mockResolvedValue([{ id: "run-1", agentId: "shared-worker", projectId: "project-z", status: "queued" }]);
-      await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.liveRuns("company") }); }); await settle();
-      expect(status()).toBe("waiting_for_task");
-    });
-
-    it("keeps unread and selected state on a working row without the legacy ring", async () => {
-      fixture.pathname = "/COO/chats/zed";
-      fixture.chats = [{ id: "chat-zed", isUnreadForMe: true, conversationAgentId: "a-zed" }];
-      await renderSidebar(); await settle();
-      expect(status()).toBe("working");
-      expect(byLabel("Zed").className).toContain("bg-sidebar-accent text-sidebar-accent-foreground");
-      expect(byLabel("Zed").className).not.toContain("ring-(--dashboard-run-accent)");
-      expect(byLabel("Zed").querySelector('[aria-label="1 unread chat"]')).not.toBeNull();
-    });
-
-    const sources = ["binding", "preference", "attention"] as const;
-    function source(name: typeof sources[number]) {
-      if (name === "binding") return { mock: fixture.pmWorkspaces, value: binding, key: queryKeys.pmWorkspaces("company") };
-      if (name === "preference") return { mock: fixture.preferences, value: preference, key: queryKeys.sidebarPreferences.projectOrder("company", "reviewer") };
-      return { mock: fixture.attention, value: feed([]), key: coordinatorAttentionQueryKey("company") };
-    }
-    it.each(sources)("waits quietly for the first %s snapshot", async name => {
-      const read = source(name);
-      let resolve!: (value: unknown) => void;
-      read.mock.mockReturnValue(new Promise(r => { resolve = r; }));
-      await renderSidebar(); await settle();
-      expect(status()).toBeNull();
-      expect(fixture.pushToast).not.toHaveBeenCalled();
-      await act(async () => resolve(read.value)); await settle();
-      expect(status()).toBe("working");
-    });
-    it.each(sources)("reports a first %s failure without claiming status", async name => {
-      source(name).mock.mockRejectedValue(new Error("unavailable"));
-      await renderSidebar(); await settle();
-      expect(status()).toBeNull();
-      expect(fixture.pushToast).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        dedupeKey: "sidebar-pm-status-" + name + ":company", body: "unavailable", tone: "error",
-      }));
-      await renderSidebar(); await settle();
-      expect(fixture.pushToast).toHaveBeenCalledTimes(1);
-    });
-    it.each(sources)("retains the loaded %s snapshot after a failed refresh", async name => {
-      await renderSidebar(); await settle();
-      expect(status()).toBe("working");
-      const read = source(name); read.mock.mockRejectedValue(new Error("offline"));
-      await act(async () => { await client.invalidateQueries({ queryKey: read.key }); }); await settle();
-      expect(status()).toBe("working");
-      expect(fixture.pushToast).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: "offline" }));
-    });
-
-    it.each([false, true])("shares one page feed and invalidation with delayed bindings=%s", async delayed => {
-      function FullFeedPage() {
-        const { data } = useQuery({ queryKey: coordinatorAttentionQueryKey("company"),
-          queryFn: () => attentionApi.list("company", { all: true }) });
-        return <output>{data?.items.length}</output>;
-      }
-      let resolve!: (value: unknown) => void;
-      if (delayed) fixture.pmWorkspaces.mockReturnValue(new Promise(r => { resolve = r; }));
-      else client.setQueryData(queryKeys.pmWorkspaces("company"), binding);
-      await renderSidebar(<FullFeedPage />); await settle();
-      if (delayed) {
-        expect(fixture.attention).toHaveBeenCalledTimes(1);
-        await act(async () => resolve(binding)); await settle();
-      }
-      expect(fixture.attention).toHaveBeenCalledExactlyOnceWith("company", { all: true });
-      fixture.attention.mockResolvedValue(feed([request]));
-      await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.attention("company") }); }); await settle();
-      expect(fixture.attention).toHaveBeenCalledTimes(2);
-      expect(status()).toBe("needs_input");
-      expect(container.querySelector("output")?.textContent).toBe("1");
-    });
-
-    it("retries only live runs after live-run failure", async () => {
-      fixture.liveRuns.mockRejectedValue(new Error("boom"));
-      await renderSidebar(); await settle();
-      const alert = section()?.querySelector('[role="alert"]');
-      expect(alert?.textContent).toContain("Couldn’t load agent activity");
-      const bindingsReads = fixture.pmWorkspaces.mock.calls.length;
-      const attentionReads = fixture.attention.mock.calls.length;
-      fixture.liveRuns.mockResolvedValue([{ id: "run-1", agentId: "a-zed", status: "running" }]);
-      await act(async () => alert!.querySelector("button")!.click()); await settle();
-      expect(section()?.querySelector('[role="alert"]')).toBeNull();
-      expect(status()).toBe("working");
-      expect(fixture.pmWorkspaces).toHaveBeenCalledTimes(bindingsReads);
-      expect(fixture.attention).toHaveBeenCalledTimes(attentionReads);
-      expect(fixture.openWork).not.toHaveBeenCalled();
-    });
-  });
 
   describe("project main agent status without PM bindings", () => {
     // Project main agents have no project_pm binding and are listed because the person starred them.
@@ -718,22 +567,17 @@ describe("Coordinator agents section", () => {
       ]);
     });
 
-    it("marks the main agent working from its own run, honors exclusions and shares the Owner attention feed", async () => {
-      fixture.preferences.mockResolvedValue({ orderedIds: [], excludedPmStatusAgentIds: ["a-ceo"], updatedAt: null });
+    it("marks the main agent working from its own run, shares the Owner attention feed", async () => {
+      fixture.preferences.mockResolvedValue({ orderedIds: [], updatedAt: null });
       await renderSidebar(); await settle();
       expect(rows().map(row => row.getAttribute("href"))).toEqual(["/chats/all-set", "/chats/momo"]);
       expect(byLabel("All-Set").getAttribute("data-agent-status")).toBe("working");
-      expect(byLabel("momo").getAttribute("data-agent-status")).toBeNull();
-      expect(fixture.preferences).toHaveBeenCalled();
-      expect(fixture.attention).toHaveBeenCalledWith("company", { all: true });
+      expect(byLabel("momo").getAttribute("data-agent-status")).toBe("working");
+      expect(fixture.preferences).not.toHaveBeenCalled();
+      expect(fixture.attention).toHaveBeenCalledWith("company", { all: true, view: "mine" });
     });
 
-    it("claims no status while the exclusion list is unknown and reports the failure", async () => {
-      fixture.preferences.mockRejectedValue(new Error("unavailable"));
-      await renderSidebar(); await settle();
-      expect(section()?.querySelector("[data-agent-status]")).toBeNull();
-      expect(fixture.pushToast).toHaveBeenCalledWith(expect.objectContaining({ dedupeKey: "sidebar-pm-status-preference:company" }));
-    });
+
 
     it("frames a chat waiting for its tasks in violet until they finish, without changing the row", async () => {
       // The main agent ended its own turn; a task it created runs on a shared worker.
@@ -902,8 +746,8 @@ describe("Coordinator collection reads", () => {
   it("keeps a newer resolved count when returning to a cached navigation summary", async () => {
     const key = coordinatorAttentionSummaryQueryKey("company", "reviewer");
     client.setQueryDefaults(key, { staleTime: Infinity });
-    client.setQueryData(key, summary([pending("old")]), { updatedAt: 1 });
-    client.setQueryData(coordinatorAttentionQueryKey("company", "reviewer", "mine"), feed([]), { updatedAt: 2 });
+    client.setQueryData(key, summary([pending("old")]), { updatedAt: Date.now() - 1 });
+    client.setQueryData(coordinatorAttentionQueryKey("company", "reviewer", "mine"), feed([]), { updatedAt: Date.now() });
     await renderSidebar();
     expect(decisionLink().querySelector('[data-slot="badge"]')).toBeNull();
     expect(fixture.summary).not.toHaveBeenCalled();

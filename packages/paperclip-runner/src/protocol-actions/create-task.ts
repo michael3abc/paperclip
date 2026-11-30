@@ -170,7 +170,7 @@ export const createTaskAction = {
           },
           "assigneeAdapterOverrides": {
             "type": "object", "additionalProperties": true,
-            "description": "Issue-scoped model selection. For a project PM, select assigneeAdapterOverrides.workerSelectionId from list_agents.delegation (v2), or omit the selection and assignee to use its saved default. Historical v1 policies require explicit Owner migration before new dispatch. Never change shared worker defaults."
+            "description": "Issue-scoped model selection. For a project main, select assigneeAdapterOverrides.workerSelectionId from list_agents.delegation (v2), or omit the selection and assignee to use its saved default. Historical v1 policies require explicit Owner migration before new dispatch. Never change shared worker defaults."
           },
           "executionPolicy": {
             "type": "object", "additionalProperties": true,

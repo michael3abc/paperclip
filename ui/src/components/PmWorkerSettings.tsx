@@ -44,6 +44,7 @@ function WorkerEditor({ agentId, mainProvider, initial, onSaved }: { agentId: st
   const [base, setBase] = useState(initial);
   const [rows, setRows] = useState<Row[]>(() => initial.policy?.workers.flatMap(worker => worker.selections.map(choice => ({ ...choice, agentId: worker.agentId, harness: worker.harness }))) ?? []);
   const [defaultId, setDefaultId] = useState(initial.policy?.defaultSelectionId ?? "");
+  const [maxConcurrentWorkers, setMaxConcurrentWorkers] = useState(String(initial.policy?.maxConcurrentWorkers ?? ""));
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [saved, setSaved] = useState(false);
   const change = (id: string, patch: Partial<Row>) => { setRows(values => values.map(row => row.id === id ? { ...row, ...patch } : row)); setSaved(false); };
   const workers: PmWorkerPolicy["workers"] = [];
@@ -52,7 +53,7 @@ function WorkerEditor({ agentId, mainProvider, initial, onSaved }: { agentId: st
     if (!worker) { worker = { agentId: workerId, harness, selections: [] }; workers.push(worker); }
     worker.selections.push(choice);
   }
-  const draft: PmWorkerPolicy = { version: 2, defaultSelectionId: defaultId, workers };
+  const draft: PmWorkerPolicy = { version: 2, defaultSelectionId: defaultId, workers, ...(maxConcurrentWorkers === "" ? {} : { maxConcurrentWorkers: Number(maxConcurrentWorkers) }) };
   async function save() {
     setBusy(true); setError(""); setSaved(false);
     try {
@@ -61,7 +62,7 @@ function WorkerEditor({ agentId, mainProvider, initial, onSaved }: { agentId: st
       const current = await agentsApi.workerPolicy(agentId);
       if (current.revision !== receipt.revision || current.documentHash !== receipt.documentHash) throw new Error("Worker settings changed after saving. Reload to review the current version.");
       setBase(current); setRows(current.policy?.workers.flatMap(worker => worker.selections.map(choice => ({ ...choice, agentId: worker.agentId, harness: worker.harness }))) ?? []);
-      setDefaultId(current.policy?.defaultSelectionId ?? ""); setSaved(true); await onSaved();
+      setDefaultId(current.policy?.defaultSelectionId ?? ""); setMaxConcurrentWorkers(String(current.policy?.maxConcurrentWorkers ?? "")); setSaved(true); await onSaved();
     } catch (error) { setError(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   }
@@ -71,9 +72,14 @@ function WorkerEditor({ agentId, mainProvider, initial, onSaved }: { agentId: st
     return model && (row.thinking === null || model.thinking.includes(row.thinking))
       && worker?.permissions.includes(row.permission) && model.speeds.includes(row.speed);
   });
-  return <section className="space-y-4" aria-label="PM worker settings">
-    <h2 className="text-lg font-medium">Workers</h2>
+  return <section className="space-y-4" aria-label="Worker 選用">
+    <h2 className="text-lg font-medium">Worker 選用</h2>
     <fieldset disabled={busy} className="space-y-4">
+      <label className="grid gap-2">最多同時 worker 數
+        <Input aria-label="最多同時 worker 數" type="number" min={1} max={100} step={1} placeholder="不限"
+          value={maxConcurrentWorkers} onChange={event => { setMaxConcurrentWorkers(event.target.value); setSaved(false); }} />
+        <span className="text-sm text-muted-foreground">留空表示不限；達上限的 worker 任務會排隊。</span>
+      </label>
       {rows.map((row, index) => {
         const catalog = base.catalog.find(worker => worker.agentId === row.agentId);
         const model = catalog?.models.find(model => modelKey(model.id, model.aiConnection) === modelKey(row.model, row.aiConnection ?? catalog.defaultAiConnection));
@@ -118,10 +124,10 @@ function WorkerEditor({ agentId, mainProvider, initial, onSaved }: { agentId: st
     {saved && <p role="status">Worker settings and {base.documentPath} saved.</p>}
     <div className="flex items-center justify-between gap-3">
       <Button variant="outline" disabled={busy} onClick={async () => {
-        try { const current = await agentsApi.workerPolicy(agentId); setBase(current); setRows(current.policy?.workers.flatMap(worker => worker.selections.map(choice => ({ ...choice, agentId: worker.agentId, harness: worker.harness }))) ?? []); setDefaultId(current.policy?.defaultSelectionId ?? ""); setError(""); setSaved(false); }
+        try { const current = await agentsApi.workerPolicy(agentId); setBase(current); setRows(current.policy?.workers.flatMap(worker => worker.selections.map(choice => ({ ...choice, agentId: worker.agentId, harness: worker.harness }))) ?? []); setDefaultId(current.policy?.defaultSelectionId ?? ""); setMaxConcurrentWorkers(String(current.policy?.maxConcurrentWorkers ?? "")); setError(""); setSaved(false); }
         catch (error) { setError(String(error)); }
       }}>Discard and reload</Button>
-      <Button disabled={busy || !rows.length || !defaultId || !validRows} onClick={() => void save()}>{busy ? "Saving…" : "Save workers"}</Button>
+      <Button disabled={busy || !rows.length || !defaultId || !validRows || !pmWorkerPolicySchema.safeParse(draft).success} onClick={() => void save()}>{busy ? "Saving…" : "Save workers"}</Button>
     </div>
   </section>;
 }

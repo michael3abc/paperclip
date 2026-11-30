@@ -786,7 +786,7 @@
       "planning",
       "skill_test"
     ],
-    "description": "Create a typed, durable decision request on the active task. With company delegation enabled, worker requests go to the task's project PM and PM requests go to the company delegate. Do not find the delegate in the worker catalog or create an execution task for escalation. Omit resolverPolicy for ordinary decisions; the server preserves human-only gates.",
+    "description": "Create a typed, durable decision request on the active task. With company delegation enabled, worker requests go to the task's project main and main requests go to the company delegate. Do not find the delegate in the worker catalog or create an execution task for escalation. Omit resolverPolicy for ordinary decisions; the server preserves human-only gates.",
     "effect": "write",
     "inputSchema": {
       "additionalProperties": false,
@@ -4124,7 +4124,7 @@
         },
         "assigneeAdapterOverrides": {
           "additionalProperties": true,
-          "description": "Issue-scoped model selection. For a project PM, select assigneeAdapterOverrides.workerSelectionId from list_agents.delegation (v2), or omit the selection and assignee to use its saved default. Historical v1 policies require explicit Owner migration before new dispatch. Never change shared worker defaults.",
+          "description": "Issue-scoped model selection. For a project main, select assigneeAdapterOverrides.workerSelectionId from list_agents.delegation (v2), or omit the selection and assignee to use its saved default. Historical v1 policies require explicit Owner migration before new dispatch. Never change shared worker defaults.",
           "type": "object"
         },
         "assigneeUserId": {
