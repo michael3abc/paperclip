@@ -8,6 +8,7 @@ import { useIssueProgress } from "@/hooks/useIssueProgress";
 import { queryKeys } from "@/lib/queryKeys";
 import { TaskProgressDock } from "./TaskProgressDock";
 import { TaskProgressPanel } from "./TaskProgressPanel";
+import { progressEta, progressNumber } from "./progress-display";
 
 const mocks = vi.hoisted(() => ({ getProgress: vi.fn() }));
 vi.mock("@/api/issues", () => ({ issuesApi: { getProgress: mocks.getProgress } }));
@@ -101,5 +102,16 @@ describe("progress surfaces", () => {
     mocks.getProgress.mockResolvedValue({ ...response([]), exists: false });
     await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.issues.documents("issue") }); }); await advance();
     expect(container.textContent).toContain("No progress tracks declared");
+  });
+});
+
+describe("progress display values", () => {
+  it("rounds fractional tqdm epochs and names days and the date for multi-day ETAs", () => {
+    expect(progressNumber(2.0000000000000835)).toBe("2"); expect(progressNumber(1.9966307277628867)).toBe("2");
+    expect(progressNumber(0.125)).toMatch(/^0[.,]13$/); expect(progressNumber(12000)).toBe("12000"); expect(progressNumber(null)).toBe("—");
+    const later = progressEta(new Date(at + (24 * 60 + 33) * 60000).toISOString(), at)!;
+    expect(later.startsWith("1d 0h 33m (")).toBe(true);
+    expect(later).toContain(new Date(at + (24 * 60 + 33) * 60000).toLocaleString([], { month: "numeric", day: "numeric" }).split(/[ ,]/)[0]);
+    expect(progressEta(new Date(at + 80 * 60000).toISOString(), at)).toBe(`1h 20m (${new Date(at + 80 * 60000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`);
   });
 });

@@ -2,12 +2,13 @@ import { parseProgressDocument, type IssueProgressResponse, type ProgressTrack, 
 import { listCompanyHosts, type RegistryHost } from "./host-registry.js";
 import { hostCircuitBreaker, type HostCircuitBreaker } from "./host-circuit-breaker.js";
 import { isIdleTaskDrainActive, trackIdleWork } from "./task-admission.js";
-import { parseProgressSource } from "./issue-progress-parsers.js";
+import { parseProgressSource, type ParsedProgress } from "./issue-progress-parsers.js";
 import { ProgressReadError, progressPathAllowed, readLocalProgressSource, readRemoteProgressSource, type ProgressSource, type ProgressTransport } from "./issue-progress-source.js";
 
 interface SourceObservation { source: ProgressSource; observedAt: number }
 interface Point { current: number; at: number; mtimeMs: number }
 interface Rate { source: string; previous?: Point; latest: Point }
+interface Carried { source: string; size: number; mtimeMs: number; data: ParsedProgress }
 interface Document { body?: string; latestRevisionId: string | null; updatedAt: Date | string }
 interface Dependencies {
   hosts?: (companyId: string) => Promise<RegistryHost[]>;
@@ -32,6 +33,7 @@ export function createIssueProgressService(deps: Dependencies = {}) {
   const cache = new Map<string, { expires: number; value: SourceObservation }>();
   const pending = new Map<string, Promise<SourceObservation>>();
   const rates = new Map<string, Rate>();
+  const carried = new Map<string, Carried>();
   const perHost = new Map<string, number>();
   const waiting = new Set<() => void>();
   let active = 0;
@@ -121,17 +123,31 @@ export function createIssueProgressService(deps: Dependencies = {}) {
           if (!host) throw new ProgressReadError("host_not_available");
           const observation = await read(issue.companyId, host, track.watch.path);
           const { source, observedAt } = observation;
-          const data = parseProgressSource(source.body, track.watch, source.mtimeMs, source.size);
+          let data = parseProgressSource(source.body, track.watch, source.mtimeMs, source.size);
           value.observedAt = new Date(observedAt).toISOString();
           value.sourceUpdatedAt = new Date(source.mtimeMs).toISOString();
+          const rateKey = `${issue.id}:${track.id}`;
+          const sourceKey = JSON.stringify([issue.companyId, host.id, host.sshAlias, source.path, track.watch]);
+          const kept = carried.get(rateKey);
+          const growing = kept?.source === sourceKey && source.size >= kept.size && source.mtimeMs >= kept.mtimeMs;
+          if (!data.error) {
+            // Parser ETA is anchored to the file time. When the matched line is unchanged and
+            // only other bars wrote to the file, keep the anchor from when it was first seen.
+            if (growing && kept!.data.current === data.current && kept!.data.total === data.total && kept!.data.etaAt != null && data.etaAt != null) data = { ...data, etaAt: kept!.data.etaAt };
+            boundedSet(carried, rateKey, { source: sourceKey, size: source.size, mtimeMs: source.mtimeMs, data });
+          } else if (data.error.code === "parse_no_match" && growing) {
+            // A fast inner bar (evaluation inside training) can push the slow outer bar's
+            // last line out of the bounded tail. While the same file keeps growing, its
+            // last observation still describes the job; a shorter file starts over.
+            boundedSet(carried, rateKey, { ...kept!, size: source.size, mtimeMs: source.mtimeMs });
+            data = kept!.data;
+          } else carried.delete(rateKey);
           if (data.error) value.error = data.error;
           else {
             for (const field of ["current", "total", "state", "next", "note"] as const) {
               if (data[field] !== undefined) Object.assign(value, { [field]: data[field] });
             }
             if (data.etaAt != null) { value.etaAt = data.etaAt; value.etaSource = "parser"; }
-            const rateKey = `${issue.id}:${track.id}`;
-            const sourceKey = JSON.stringify([issue.companyId, host.id, host.sshAlias, source.path, track.watch]);
             let rate = rates.get(rateKey);
             if (value.current !== null) {
               const point = { current: value.current, at: observedAt, mtimeMs: source.mtimeMs };

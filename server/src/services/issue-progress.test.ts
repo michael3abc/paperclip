@@ -88,6 +88,25 @@ describe("progress inspection", () => {
     const changed = { ...baseTrack, watch: { ...baseTrack.watch, match: "train" } };
     expect((await svc.inspect(issue, doc([changed]))).tracks[0]!.live.etaSource).toBeNull();
   });
+  it("keeps a slow outer bar's last observation while a fast inner bar pushes it out of the growing tail", async () => {
+    let now = at; let file = { body: "train 2.00/3 ep:  67%|##| 2/3 [50:00:00<24:00:00, 9s/it]\neval:sel:  10%|#| 85/848 [08:00<70:00, 6s/it]", size: 1000, mtimeMs: at };
+    const svc = service(async () => ({ path: "/tmp/train.log", ...file }), { now: () => now });
+    const tracks = [{ ...baseTrack, watch: { ...baseTrack.watch, match: "train" } }, { ...baseTrack, id: "eval", watch: { ...baseTrack.watch, match: "eval" } }];
+    const first = (await svc.inspect(issue, doc(tracks))).tracks.map(x => x.live);
+    expect(first[0]).toMatchObject({ current: 2, total: 3, etaSource: "parser", error: null }); expect(first[1]).toMatchObject({ current: 85, total: 848 });
+    // The unchanged outer line keeps the ETA from when it was seen; later inner-bar writes advance only the file time.
+    now += 10001; file = { body: `${file.body}\neval:sel:  20%|#| 170/848 [16:00<62:00, 6s/it]`, size: 2000, mtimeMs: now };
+    expect((await svc.inspect(issue, doc(tracks))).tracks[0]!.live).toMatchObject({ current: 2, etaAt: first[0]!.etaAt, error: null });
+    now += 10001; file = { body: "eval:sel:  80%|#| 680/848 [68:00<17:00, 6s/it]", size: 90000, mtimeMs: now };
+    const scrolled = (await svc.inspect(issue, doc(tracks))).tracks.map(x => x.live);
+    expect(scrolled[0]).toMatchObject({ current: 2, total: 3, etaAt: first[0]!.etaAt, etaSource: "parser", error: null, stale: false });
+    expect(scrolled[0]!.sourceUpdatedAt).toBe(new Date(now).toISOString()); expect(scrolled[1]).toMatchObject({ current: 680, total: 848 });
+    // A shorter file is a rotation or restart: the old outer bar no longer describes it.
+    now += 10001; file = { body: "eval:sel:   1%|#| 5/848 [00:30<70:00, 6s/it]", size: 500, mtimeMs: now };
+    expect((await svc.inspect(issue, doc(tracks))).tracks[0]!.live.error?.code).toBe("parse_no_match");
+    now += 10001; file = { body: "eval:sel:   2%|#| 9/848 [00:50<70:00, 6s/it]", size: 900, mtimeMs: now };
+    expect((await svc.inspect(issue, doc(tracks))).tracks[0]!.live.error?.code).toBe("parse_no_match");
+  });
   it("counts only connection failures in the progress-specific breaker and keeps failures isolated", async () => {
     const breaker = createHostCircuitBreaker({ now: () => at });
     const svc = service(async (_host, path) => { throw new ProgressReadError(path.endsWith("missing") ? "not_found" : "read_failed", !path.endsWith("missing")); }, { breaker });

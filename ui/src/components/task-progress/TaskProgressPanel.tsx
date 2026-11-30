@@ -1,6 +1,6 @@
 import type { IssueProgressResponse } from "@paperclipai/shared";
 import { useIssueProgress } from "@/hooks/useIssueProgress";
-import { minutesSince, progressErrors, progressEta, useProgressClock } from "./progress-display";
+import { minutesSince, progressErrors, progressEta, progressNumber, useProgressClock } from "./progress-display";
 
 export function TaskProgressTracks({ tracks, now }: { tracks: IssueProgressResponse["tracks"]; now: number }) {
   return <div className="space-y-3">
@@ -20,7 +20,7 @@ export function TaskProgressTracks({ tracks, now }: { tracks: IssueProgressRespo
           <span className="block h-full rounded-full bg-(--status-task-done)" style={{ width: `${live.percent ?? 0}%` }} />
         </div>
         <div className="flex flex-wrap justify-between gap-2 text-xs tabular-nums">
-          <span>{live.current ?? "—"}/{live.total ?? "—"} {track.unit}{live.percent !== null ? ` · ${Math.round(live.percent)}%` : ""}</span>
+          <span>{progressNumber(live.current)}/{progressNumber(live.total)} {track.unit}{live.percent !== null ? ` · ${Math.round(live.percent)}%` : ""}</span>
           {eta && <span title={`ETA source: ${live.etaSource}`}>ETA {eta}</span>}
         </div>
         {live.next && <p className="break-words text-sm"><span className="text-muted-foreground">Next: </span>{live.next}</p>}
