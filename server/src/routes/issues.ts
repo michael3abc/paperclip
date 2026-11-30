@@ -20111,13 +20111,25 @@ export function issueRoutes(
       if (resolved.ambiguous) throw conflict("Agent reference is ambiguous");
       if (!resolved.agent) throw notFound("Agent not found");
       const agent = resolved.agent;
+      const projectId = mainAgentProjectId(agent);
       const existing = await svc.getConversation(companyId, agent.id, req.actor.userId);
       if (existing && !(await assertIssueReadAllowed(req, res, existing))) return;
+      if (method === "post" && projectId && existing?.projectId && existing.projectId !== projectId) {
+        throw conflict("Chat belongs to a different project; reconcile the agent binding before sending work");
+      }
       if (existing || method === "get") {
+        if (existing && method === "post" && projectId && !existing.projectId) {
+          const updated = await svc.update(existing.id, { projectId });
+          await logActivity(db, { companyId, actorType: "user", actorId: req.actor.userId,
+            action: "issue.updated", entityType: "issue", entityId: existing.id,
+            details: { projectId, source: "project_agent_chat" } });
+          res.json(updated ? (await withConversationReadState(db, companyId, req.actor.userId, [updated]))[0] : null); return;
+        }
         res.json(existing ? (await withConversationReadState(db, companyId, req.actor.userId, [existing]))[0] : null); return;
       }
       const issue = await svc.create(companyId, {
         title: `Chat with ${agent.name}`, generateConversationTitle: true, assigneeAgentId: agent.id,
+        ...(projectId ? { projectId } : {}),
         conversationAgentId: agent.id, conversationUserId: req.actor.userId,
         conversationState: "waiting", status: "in_review", createdByUserId: req.actor.userId,
       });

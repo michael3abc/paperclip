@@ -13,7 +13,9 @@ trust, human approval and review requirements.
 
 ## Concurrency
 
-The main's own 同時執行數 edits heartbeat.maxConcurrentRuns. It is independent of
+The main's own 同時執行數 appears on Harness / Runtime and edits
+heartbeat.maxConcurrentRuns, including when Identity and run-policy sections
+are hidden. It is independent of
 pmDelegation.maxConcurrentWorkers, an optional integer from 1 through 100. An
 omitted worker cap is unlimited. The cap counts distinct running tasks created by
 that main, assigned to a worker, and carrying workerSelectionId. Queued tasks do
@@ -28,6 +30,11 @@ bridgeWorkerHostCapacity remain independent limits. No timer or polling loop is
 added.
 
 ## Removed project PM contract
+
+Opening a project main's Chat binds the new conversation to its configured
+project. POST also binds an existing unbound Chat and rejects a different
+project with 409; GET remains read-only. This uses the main configuration,
+without restoring the retired project_pm binding.
 
 project_pm workspace bindings, PM homes/worker slots, pmInstructionLayout,
 coordination-only provider policies, PM intake and independent PM decision

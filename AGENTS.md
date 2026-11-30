@@ -10,6 +10,11 @@ host policy paths. Cleanup applies to the tip only, not Git history. See
 
 Guidance for human and AI contributors working in this repository.
 
+Main settings: keep the main's concurrency control on Harness / Runtime even
+when Identity is hidden. Project main Chat POSTs create or adopt only their
+configured project's conversation; Chat GETs stay read-only. See
+`docs/agents/main-agents.md`.
+
 Execution is liveness-first (Owner 2026-11-13):
 `/home/michael/services/docs/agents/liveness-first.md` overrides conflicting
 fail-closed rules here. Unknown outcomes abandon, release gates and resend with

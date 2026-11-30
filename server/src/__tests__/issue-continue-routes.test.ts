@@ -260,7 +260,11 @@ suite("issue comment wakes and continue for project PM children", () => {
       await drainHeartbeatRunsToQuiescence(db, heartbeat);
       const run = (await heartbeat.getRun(res.body.runId))!;
       expect(run.contextSnapshot).toMatchObject({ issueId: childId, wakeCommentId: note.body.id, wakeReason: "pm_continue", source: "issue.continue" });
-      expect((run.contextSnapshot as Record<string, any>).paperclipPmWorkspace).toMatchObject({ role: "worker", cwd: f.workerRoot });
+      expect(execute).toHaveBeenCalledWith(expect.objectContaining({
+        context: expect.objectContaining({
+          paperclipWorkspace: expect.objectContaining({ cwd: f.workerRoot, projectId: f.projectId }),
+        }),
+      }));
 
       const [logged] = await db.select().from(activityLog).where(and(eq(activityLog.entityId, childId), eq(activityLog.action, "issue.continued")));
       expect(logged).toMatchObject({ actorType: "agent", actorId: f.pmId });

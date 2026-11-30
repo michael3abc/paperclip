@@ -1987,11 +1987,6 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
                 />
               </Field>
               {workspaceField}
-              {isBridgeMain && <Field label="同時執行數" hint={help.maxConcurrentRuns}>
-                <DraftNumberInput aria-label="同時執行數"
-                  value={eff("heartbeat", "maxConcurrentRuns", Number(heartbeat.maxConcurrentRuns ?? AGENT_DEFAULT_MAX_CONCURRENT_RUNS))}
-                  onCommit={(v) => mark("heartbeat", "maxConcurrentRuns", v)} immediate className={inputClass} />
-              </Field>}
             </div>
             {isLocal && !props.hidePromptTemplate && (
               <>
@@ -2443,6 +2438,11 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
                 </>
               )}
               {renderAdapterFields("configuration")}
+              {!isCreate && isBridgeMain && <Field label="同時執行數" hint={help.maxConcurrentRuns}>
+                <DraftNumberInput aria-label="同時執行數"
+                  value={eff("heartbeat", "maxConcurrentRuns", Number(heartbeat.maxConcurrentRuns ?? AGENT_DEFAULT_MAX_CONCURRENT_RUNS))}
+                  onCommit={(v) => mark("heartbeat", "maxConcurrentRuns", v)} immediate className={inputClass} />
+              </Field>}
               {hasConfigurationAdvancedFields && (
               <CollapsibleSection
                 title="Advanced"

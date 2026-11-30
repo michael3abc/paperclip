@@ -330,6 +330,7 @@ async function renderForm(
     content?: "configuration" | "secrets";
     environmentVariablesPlacement?: "configuration" | "secrets";
     hideInlineSave?: boolean;
+    hiddenSections?: ("identity" | "run-policy")[];
     onDirtyChange?: (dirty: boolean) => void;
     onSaveActionChange?: (save: (() => void) | null) => void;
     onCancelActionChange?: (cancel: (() => void) | null) => void;
@@ -356,6 +357,7 @@ async function renderForm(
         content={options.content}
         environmentVariablesPlacement={options.environmentVariablesPlacement}
         hideInlineSave={options.hideInlineSave}
+        hiddenSections={options.hiddenSections}
         onDirtyChange={options.onDirtyChange}
         onSaveActionChange={options.onSaveActionChange}
         onCancelActionChange={options.onCancelActionChange}
@@ -1262,7 +1264,8 @@ describe("AgentConfigForm environment selector", () => {
           thinking: null, permission: "default", speed: "standard" }] }] };
     const runtimeConfig = { heartbeat: { maxConcurrentRuns: 4 }, pmDelegation: policy };
     const result = await renderForm([], { adapterType: "ccpocket_bridge",
-      adapterConfig: { role: "main", provider: "claude" }, runtimeConfig });
+      adapterConfig: { role: "main", provider: "claude" }, runtimeConfig },
+      { content: "configuration", hiddenSections: ["identity", "run-policy"] });
     roots.push(result.root);
     const input = result.container.querySelector<HTMLInputElement>('[aria-label="同時執行數"]')!;
     expect(input).not.toBeNull();
