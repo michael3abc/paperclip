@@ -4453,6 +4453,30 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       },
     );
 
+    it("lets a CC Pocket native-plan card be accepted while its source run waits for it", async () => {
+      // Fork (HOM-411): the source run stays alive until the plan is decided, so it
+      // cannot reach workspace_finalize first; gating on it deadlocked the card.
+      const { companyId, executionWorkspaceId, issueId, goalId, interactionId, sourceRunId } =
+        await seedAcceptGateFixture({ sourceRunStatus: "running" });
+      await db.insert(workspaceOperations).values({
+        companyId, executionWorkspaceId, heartbeatRunId: sourceRunId,
+        phase: "workspace_config_freshness", status: "succeeded",
+      });
+      expect((await interactionsSvc.listForIssue(issueId))[0].acceptanceBlocker).toBe("workspace_sync_pending");
+      await db.update(issueThreadInteractions).set({
+        idempotencyKey: `native-plan:${sourceRunId}:toolu_plan`, continuationPolicy: "none",
+      }).where(eq(issueThreadInteractions.id, interactionId));
+      expect((await interactionsSvc.listForIssue(issueId))[0].acceptanceBlocker).toBeUndefined();
+      expect((await interactionsSvc.getById(interactionId))?.acceptanceBlocker).toBeUndefined();
+      const accepted = await interactionsSvc.acceptInteraction(
+        acceptIssueScope(issueId, companyId, goalId),
+        interactionId,
+        {},
+        { userId: "local-board" },
+      );
+      expect(accepted.interaction).toMatchObject({ id: interactionId, status: "accepted" });
+    });
+
     it("allows request_confirmation accept when the source run finalized but a foreign run is mid-flight", async () => {
       const { companyId, executionWorkspaceId, issueId, goalId, interactionId, sourceRunId, foreignRunId } =
         await seedAcceptGateFixture();

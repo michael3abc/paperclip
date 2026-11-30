@@ -428,6 +428,9 @@ export function getMergeConfirmationPullRequestReferences(
   return extractGitHubPullRequestReferences(trustedTextValues);
 }
 
+// CC Pocket adapter native-plan cards (ccpocket native-plan.mjs) use this key prefix.
+const NATIVE_PLAN_IDEMPOTENCY_PREFIX = "native-plan:";
+
 const ISSUE_THREAD_INTERACTION_IDEMPOTENCY_CONSTRAINT =
   "issue_thread_interactions_company_issue_idempotency_uq";
 
@@ -2478,6 +2481,15 @@ export function issueThreadInteractionService(
     return alias?.interaction ?? null;
   }
 
+  // Fork (HOM-411): a CC Pocket native-plan card is answered inside its still-running
+  // source run (ExitPlanMode waits for it), so that run cannot sync its workspace
+  // until the card is decided. Waiting for that sync would deadlock the card.
+  function decidedInsideSourceRun(interaction: { kind: string; idempotencyKey?: string | null }) {
+    return interaction.kind === "request_confirmation"
+      && typeof interaction.idempotencyKey === "string"
+      && interaction.idempotencyKey.startsWith(NATIVE_PLAN_IDEMPOTENCY_PREFIX);
+  }
+
   // Readiness is a projection, not durable interaction state. Use the same
   // source-run predicate as accept so another run cannot hold a ready card back.
   async function withAcceptanceReadiness(
@@ -2488,6 +2500,7 @@ export function issueThreadInteractionService(
     const guarded = interactions.filter((interaction) =>
       interaction.status === "pending"
       && interaction.sourceRunId
+      && !decidedInsideSourceRun(interaction)
       && (interaction.kind === "request_checkbox_confirmation"
         || (interaction.kind === "request_confirmation"
           // Tool reviews resolve through their own route while the originating
@@ -5507,7 +5520,7 @@ export function issueThreadInteractionService(
           await assertIssueWorkspaceFinalizedForAccept({
             db,
             issue,
-            sourceRunId: current.sourceRunId,
+            sourceRunId: decidedInsideSourceRun(current) ? null : current.sourceRunId,
           });
           const accepted = await acceptRequestConfirmation({
             issue,
