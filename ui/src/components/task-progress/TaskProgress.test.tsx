@@ -68,14 +68,35 @@ describe("progress query", () => {
 });
 
 describe("progress surfaces", () => {
-  it("renders all states, percentage, ETA, source, next, note, stale and understandable errors", async () => {
+  it("renders unfinished states, percentage, ETA, source, next, note, stale and understandable errors", async () => {
     await render(<TaskProgressPanel issueRef="issue" />);
-    expect(container.textContent).toContain("Stage 2"); expect(container.textContent).toContain("done"); expect(container.textContent).toContain("failed");
+    expect(container.textContent).toContain("Stage 2"); expect(container.textContent).toContain("running"); expect(container.textContent).toContain("failed");
+    expect(container.textContent).not.toContain("Job 1"); expect(container.textContent).toContain("1 finished track hidden.");
     expect(container.textContent).toContain("12/40"); expect(container.textContent).toContain("30%"); expect(container.textContent).toContain("ETA 1h 20m");
     expect(container.textContent).toContain("Scene 13"); expect(container.textContent).toContain("loss 0.41"); expect(container.textContent).toContain("local");
     expect(container.textContent).toContain("No updates for 16 minutes"); expect(container.querySelector('[role="alert"]')?.textContent).toContain("Source path is not allowed");
-    expect(container.querySelectorAll('[role="progressbar"]')).toHaveLength(3);
+    expect(container.querySelectorAll('[role="progressbar"]')).toHaveLength(2);
     expect(container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("30");
+  });
+  it("hides finished tracks: declared done and a waiting round at its total; keeps failed, waiting and running at 100%", async () => {
+    const data = response(["running", "queued", "queued", "failed", "done", "paused"]);
+    for (const index of [0, 1, 5]) data.tracks[index]!.live = { ...data.tracks[index]!.live, current: 40, percent: 100 };
+    mocks.getProgress.mockResolvedValue(data);
+    await render(<TaskProgressPanel issueRef="issue" />);
+    const labels = Array.from(container.querySelectorAll("section")).map(section => section.getAttribute("aria-label"));
+    expect(labels).toEqual(["Job 0", "Job 2", "Job 3"]);
+    expect(container.textContent).toContain("3 finished tracks hidden.");
+    await act(async () => root.unmount()); root = createRoot(container);
+    await render(<TaskProgressDock issueRef="issue" />);
+    expect(container.textContent).toContain("2 active · Job 0 100%");
+  });
+  it("hides the live-work panel when every track is finished and does not repeat the hidden count there", async () => {
+    mocks.getProgress.mockResolvedValue(response(["done"]));
+    await render(<TaskProgressPanel issueRef="issue" hideEmpty />);
+    expect(container.querySelector('[data-testid="progress-panel"]')).toBeNull();
+    mocks.getProgress.mockResolvedValue(response(["running", "done"]));
+    await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.issues.documents("issue") }); }); await advance();
+    expect(container.querySelectorAll("section")).toHaveLength(1); expect(container.textContent).not.toContain("hidden");
   });
   it("keeps the dock collapsed, opens Progress, expands active tracks and hides terminal tracks", async () => {
     const open = vi.fn(); await render(<TaskProgressDock issueRef="issue" onOpenProgress={open} />);

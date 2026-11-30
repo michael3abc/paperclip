@@ -2,12 +2,12 @@ import { useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useIssueProgress } from "@/hooks/useIssueProgress";
 import { TaskProgressTracks } from "./TaskProgressPanel";
-import { progressEta, useProgressClock } from "./progress-display";
+import { progressEta, progressFinished, useProgressClock } from "./progress-display";
 
 export function TaskProgressDock({ issueRef, onOpenProgress }: { issueRef: string; onOpenProgress?: () => void }) {
   const query = useIssueProgress(issueRef);
   const [expanded, setExpanded] = useState(false);
-  const tracks = query.data?.tracks.filter(track => ["running", "queued", "paused"].includes(track.live.state)) ?? [];
+  const tracks = query.data?.tracks.filter(track => ["running", "queued", "paused"].includes(track.live.state) && !progressFinished(track.live)) ?? [];
   const now = useProgressClock(tracks.length > 0);
   if (!tracks.length) return query.isError ? <p role="alert" className="text-xs text-destructive">Could not load progress.</p> : null;
   const first = tracks.find(track => track.live.state === "running") ?? tracks[0]!;

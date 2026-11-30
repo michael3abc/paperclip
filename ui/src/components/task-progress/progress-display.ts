@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ProgressErrorCode } from "@paperclipai/shared";
+import type { ProgressErrorCode, ProgressLive } from "@paperclipai/shared";
 import { usePageVisibility } from "@/lib/page-visibility";
 
 export const progressErrors: Record<ProgressErrorCode, string> = {
@@ -40,6 +40,16 @@ export function progressEta(etaAt: string | null, now: number): string | null {
 /** tqdm reports fractional epochs such as 2.0000000000000835; show at most two decimals. */
 export function progressNumber(value: number | null): string {
   return value === null ? "—" : value.toLocaleString([], { maximumFractionDigits: 2, useGrouping: false });
+}
+/**
+ * Finished tracks are not shown (Owner 2026-11-30): a track declared done, or a waiting
+ * source whose last round reached its total, such as an evaluation at 848/848 queued for
+ * the next round. Failed tracks stay visible; a running source stays visible even at 100%.
+ */
+export function progressFinished(live: Pick<ProgressLive, "state" | "current" | "total">): boolean {
+  if (live.state === "done") return true;
+  return (live.state === "queued" || live.state === "paused") && live.total !== null && live.total > 0
+    && live.current !== null && live.current >= live.total;
 }
 export function minutesSince(at: string | null, now: number) {
   return at ? Math.max(0, Math.floor((now - Date.parse(at)) / 60000)) : null;

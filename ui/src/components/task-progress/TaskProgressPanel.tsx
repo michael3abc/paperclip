@@ -1,6 +1,6 @@
 import type { IssueProgressResponse } from "@paperclipai/shared";
 import { useIssueProgress } from "@/hooks/useIssueProgress";
-import { minutesSince, progressErrors, progressEta, progressNumber, useProgressClock } from "./progress-display";
+import { minutesSince, progressErrors, progressEta, progressFinished, progressNumber, useProgressClock } from "./progress-display";
 
 export function TaskProgressTracks({ tracks, now }: { tracks: IssueProgressResponse["tracks"]; now: number }) {
   return <div className="space-y-3">
@@ -38,16 +38,19 @@ export function TaskProgressTracks({ tracks, now }: { tracks: IssueProgressRespo
 /** The same card is used in the Progress tab and above main-agent live work. */
 export function TaskProgressPanel({ issueRef, hideEmpty = false }: { issueRef: string; hideEmpty?: boolean }) {
   const query = useIssueProgress(issueRef);
-  const now = useProgressClock(Boolean(query.data?.tracks.length));
+  const tracks = query.data?.tracks.filter(track => !progressFinished(track.live)) ?? [];
+  const now = useProgressClock(tracks.length > 0);
   if (query.isPending) return hideEmpty ? null : <p className="text-sm text-muted-foreground">Loading progress…</p>;
   if (query.isError && !query.data) return <p role="alert" className="text-sm text-destructive">Could not load progress. {query.error.message}</p>;
   const data = query.data;
-  if (!data || (!data.tracks.length && hideEmpty && !data.invalidLines)) return null;
+  if (!data || (!tracks.length && hideEmpty && !data.invalidLines)) return null;
+  const finished = data.tracks.length - tracks.length;
   return <div className="space-y-3" data-testid="progress-panel">
     <h3 className="text-sm font-medium">{data.title ?? "Progress"}</h3>
     {query.isError && <p role="alert" className="text-xs text-destructive">Could not refresh progress.</p>}
     {data.invalidLines > 0 && <p role="status" className="text-xs text-muted-foreground">Skipped {data.invalidLines} invalid progress records.</p>}
     {!data.tracks.length && <p className="text-sm text-muted-foreground">No progress tracks declared.</p>}
-    <TaskProgressTracks tracks={data.tracks} now={now} />
+    {finished > 0 && !hideEmpty && <p className="text-xs text-muted-foreground">{finished} finished {finished === 1 ? "track" : "tracks"} hidden.</p>}
+    <TaskProgressTracks tracks={tracks} now={now} />
   </div>;
 }
