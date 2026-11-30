@@ -6,6 +6,9 @@ import { ToolbarSearch } from "@/components/ToolbarSearch";
 import { NativeSelect } from "@/components/ui/select";
 import { Button } from "@/components/ui/button";
 
+/** In-progress (working) tasks stay above the rest in every sort order (Owner 2026-11-30). */
+const workingFirst = (status: string) => status === "in_progress" ? 0 : 1;
+
 /** The task list is source-conversation scoped, independent of reassignment. */
 export function CoordinatorConversationTasksPanel({ conversationIssueId }: { conversationIssueId: string }) {
   const tasks = useCoordinatorChatTaskHandoffs(conversationIssueId);
@@ -17,7 +20,8 @@ export function CoordinatorConversationTasksPanel({ conversationIssueId }: { con
   const visible = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
     return tasks.handoffs.filter(task => (!status || task.status === status) && (!needle || `${task.identifier ?? ""} ${task.title}`.toLocaleLowerCase().includes(needle)))
-      .sort((a, b) => sort === "title" ? a.title.localeCompare(b.title) : (sort === "oldest" ? 1 : -1) * (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()));
+      .sort((a, b) => workingFirst(a.status) - workingFirst(b.status)
+        || (sort === "title" ? a.title.localeCompare(b.title) : (sort === "oldest" ? 1 : -1) * (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())));
   }, [tasks.handoffs, query, status, sort]);
   return <section className="space-y-4" aria-label="Tasks from this conversation">
     <div className="space-y-1"><h2 className="text-lg font-medium">Tasks</h2><p className="text-sm text-muted-foreground">Created from this conversation.</p></div>

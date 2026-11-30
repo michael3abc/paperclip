@@ -106,6 +106,7 @@ The lower conversation Task list also shows each task's harness/model/source. Pr
 latest run's invocation/usage evidence through the authorized handoff page; never the creator run.
 Label unstarted assignment settings Configured and unavailable historical fields unknown. Do not
 expose adapter configs, credentials or transcripts, fetch each card separately, or poll for identity.
+In-progress tasks stay above the rest of that list in every sort order (Owner 2026-11-30, HOM-411).
 
 Project main-agent chats (`ccpocket_bridge` with `adapterConfig.role === "main"`) show a quiet
 `Effort · Model` pill on the right of the composer (`MainAgentModelPicker`). It edits the agent's saved
