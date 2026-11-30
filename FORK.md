@@ -40,6 +40,18 @@ cache keys include company and source, without local fallback. See doc/DEVELOPIN
 Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `629281b1e8a4bae014d682a99aa6cd790508414d` (2026-11-29 integration). Previous sync base: `c72c4687083db82348baa03a7d57cb6963245f44`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
 
+## 2026-12-01 upstream merge (HOM-835; not deployed)
+
+Merge upstream `3621d7204d` (+21 commits since `629281b1e8`) into
+`fc98082e51`. Retain cooperative directories, session-only exclusion, agy_local,
+host login and liveness-first workspace release; include project-move binding
+reconciliation, native resume continuation, plugin-owner retirement and startup
+stages. No DB, migration, lockfile or package manifest changes. Tuesday integration
+only; no release or restart. Active-run project moves keep the binding until
+admission reconciliation; only explicit workspace edits use the holder gate.
+Decisions and verification:
+[sync-decisions](/HOM/issues/HOM-835#document-sync-decisions).
+
 ## 2026-11-29 upstream merge (HOM-800)
 
 Add five upstream commits through `629281b1e8` on HOM-783 `c5b2886ee2`,

@@ -41,6 +41,7 @@ import { assertNoCaseHandoffMutation, cancelCaseHandoffsForIssue, completeTermin
 import { measureRunPhase } from "./execution-preparation-timing.js";
 import { automaticReadRecoveryCleanupCondition, directHumanCommentCondition, humanCreatedIssueCondition, pendingUserRequestCondition, pendingUserRequestRowCondition, touchedByUserCondition, userParticipationActivityCondition } from "./issue-participation.js";
 import { resolveProjectDefaultWorkspaceId } from "./project-default-workspace.js";
+import { deriveProjectDefaultWorkspaceBinding, hasActiveTaskWorkspaceRunHolder } from "./project-move-workspace-reconciliation.js";
 import { type AuthorizationActor, canActorReadIssuePrivacy, executionWorkspaceReadSqlCondition, projectReadSqlCondition } from "./authorization.js";
 import { assertExecutionWorkspaceRecordAccess, assertTaskWorkspaceSourceProjectAccess } from "./task-workspace-access.js";
 import { resolveCooperativeTaskWorkspace } from "./cooperative-task-workspace.js";
@@ -11089,32 +11090,19 @@ export function issueService(db: Db) {
             ) as Record<string, unknown> | null;
         }
         if (!executionWorkspaceId && !projectWorkspaceId && executionWorkspaceSettings?.sessionOnly !== true && issueData.projectId && workspaceIntent?.selection.kind !== "task_directory") {
-          const project = await tx
-            .select({
-              executionWorkspacePolicy: projects.executionWorkspacePolicy,
-            })
-            .from(projects)
-            .where(
-              and(
-                eq(projects.id, issueData.projectId),
-                eq(projects.companyId, companyId),
-              ),
-            )
-            .then((rows) => rows[0] ?? null);
-          const projectPolicy = parseProjectExecutionWorkspacePolicy(
-            project?.executionWorkspacePolicy,
-          );
-          projectWorkspaceId = await resolveProjectDefaultWorkspaceId(tx, {
-            companyId, projectId: issueData.projectId, policy: projectPolicy,
+          const derived = await deriveProjectDefaultWorkspaceBinding(tx, {
+            companyId,
+            projectId: issueData.projectId,
+            assigneeAgentId: issueData.assigneeAgentId,
+            assigneeAdapterOverrides: issueData.assigneeAdapterOverrides,
+            executionPolicy: issueData.executionPolicy,
+            isolatedWorkspacesEnabled,
+            existingExecutionWorkspaceSettings: executionWorkspaceSettings,
+            resolveSourceWorkspaceStrategy: (input, reader) =>
+              executionWorkspaceService(db).resolveSourceWorkspaceStrategy(input, reader),
           });
-          if (projectWorkspaceId && isolatedWorkspacesEnabled) {
-            const sourceStrategy = await executionWorkspaceService(db).resolveSourceWorkspaceStrategy({ companyId,
-              assigneeAgentId: issueData.assigneeAgentId, assigneeAdapterOverrides: issueData.assigneeAdapterOverrides,
-              executionWorkspaceSettings, executionWorkspacePolicy: projectPolicy, sourceWorkspaceId: projectWorkspaceId,
-              typedSelection: false, projectId: issueData.projectId, executionPolicy: issueData.executionPolicy }, tx);
-            if (sourceStrategy === "git_worktree") workspaceIntent = { version: 1, source: "project",
-              selection: { kind: "configured_source", projectWorkspaceId, mode: "managed_isolated" } };
-          }
+          projectWorkspaceId = derived.projectWorkspaceId;
+          if (derived.workspaceSelection) workspaceIntent = derived.workspaceSelection;
         }
         if (projectWorkspaceId && workspaceSelectionActor) {
           const [readableSource] = await tx.select({ id: projectWorkspaces.id, projectId: projectWorkspaces.projectId, executionWorkspacePolicy: projects.executionWorkspacePolicy }).from(projectWorkspaces)
@@ -12265,8 +12253,21 @@ export function issueService(db: Db) {
           }
           Object.assign(patch, transition.patch);
         }
-        if ((issueData.assigneeAgentId !== undefined && issueData.assigneeAgentId !== null) || issueData.projectId !== undefined ||
-          issueData.executionWorkspaceSettings?.sessionOnly !== undefined) {
+        const explicitWorkspaceFieldsChanged =
+          issueData.executionWorkspaceId !== undefined ||
+          issueData.projectWorkspaceId !== undefined ||
+          issueData.executionWorkspacePreference !== undefined ||
+          issueData.executionWorkspaceSettings !== undefined;
+        const automaticProjectMove = patch.projectId !== undefined &&
+          patch.projectId !== receiptExisting.projectId && !explicitWorkspaceFieldsChanged;
+        // A project move is allowed while the task is running. Keep all binding
+        // fields intact until the existing admission reconciliation can apply it.
+        const deferProjectMoveBinding = automaticProjectMove && await hasActiveTaskWorkspaceRunHolder(tx, {
+          companyId: receiptExisting.companyId, issueId: receiptExisting.id,
+          executionRunId: receiptExisting.executionRunId,
+        });
+        if (!deferProjectMoveBinding && ((issueData.assigneeAgentId !== undefined && issueData.assigneeAgentId !== null) || issueData.projectId !== undefined ||
+          issueData.executionWorkspaceSettings?.sessionOnly !== undefined)) {
           Object.assign(patch, await resolveCooperativeTaskWorkspace(tx as unknown as Db, {
             companyId: receiptExisting.companyId, projectId: patch.projectId ?? receiptExisting.projectId,
             conversationAgentId: receiptExisting.conversationAgentId,
@@ -12276,10 +12277,10 @@ export function issueService(db: Db) {
             executionWorkspaceSettings: patch.executionWorkspaceSettings !== undefined ? patch.executionWorkspaceSettings : receiptExisting.executionWorkspaceSettings,
           }));
         }
-        if (patch.executionWorkspaceId !== undefined || patch.projectWorkspaceId !== undefined ||
-            issueData.executionWorkspacePreference !== undefined || issueData.executionWorkspaceSettings !== undefined) {
+        if (explicitWorkspaceFieldsChanged || patch.executionWorkspaceId !== undefined || patch.projectWorkspaceId !== undefined) {
           Object.assign(patch, await executionWorkspaceService(db).prepareTaskWorkspaceUpdate({
             companyId: receiptExisting.companyId, issueId: receiptExisting.id, patch,
+            source: automaticProjectMove ? "project_move" : undefined,
           }, tx));
         }
         if (expectedExecutionPolicy !== undefined && !isDeepStrictEqual(
@@ -12319,6 +12320,30 @@ export function issueService(db: Db) {
           } else if (issueData.visibility === "private") {
             patch.privacyRootIssueId = receiptExisting.id;
           }
+        }
+        const effectiveNextProjectId = patch.projectId !== undefined ? patch.projectId : receiptExisting.projectId;
+        if (effectiveNextProjectId !== receiptExisting.projectId && !explicitWorkspaceFieldsChanged) {
+          Object.assign(
+            patch,
+            await executionWorkspaceService(db).reconcileProjectWorkspaceForProjectMove(
+              {
+                companyId: receiptExisting.companyId,
+                task: receiptExisting,
+                nextProjectId: effectiveNextProjectId ?? null,
+                assigneeAgentId: nextAssigneeAgentId,
+                assigneeAdapterOverrides:
+                  issueData.assigneeAdapterOverrides !== undefined
+                    ? issueData.assigneeAdapterOverrides
+                    : receiptExisting.assigneeAdapterOverrides,
+                executionPolicy:
+                  issueData.executionPolicy !== undefined
+                    ? issueData.executionPolicy
+                    : receiptExisting.executionPolicy,
+                isolatedWorkspacesEnabled,
+              },
+              tx,
+            ),
+          );
         }
         if (actorAgentId && actorRunId) {
           // Recheck under a run lock: a request admitted before Stop must not
@@ -12510,7 +12535,7 @@ export function issueService(db: Db) {
           await completeTerminalCaseHandoffsForIssue(tx, { companyId: updated.companyId, issueId: updated.id,
             publications: activityPublications });
         }
-        if (workspaceSelectionActor && updated.workspaceBindingRevision !== receiptExisting.workspaceBindingRevision) {
+        if (explicitWorkspaceFieldsChanged && workspaceSelectionActor && updated.workspaceBindingRevision !== receiptExisting.workspaceBindingRevision) {
           await executionWorkspaceService(db).assertTaskWorkspaceUpdateAccess({
             task: updated, actor: workspaceSelectionActor,
           }, tx);
