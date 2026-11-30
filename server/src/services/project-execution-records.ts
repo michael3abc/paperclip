@@ -22,14 +22,11 @@ export async function projectSessionRecords(db: Db, companyId: string, projectId
       eq(agentInstructionWorkingCopies.companyId, heartbeatRuns.companyId), eq(agentInstructionWorkingCopies.agentId, heartbeatRuns.agentId)))
     .where(and(eq(issues.companyId, companyId), eq(issues.projectId, projectId), isNull(issues.hiddenAt), readable))
     .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).offset(offset).limit(51);
-  const pms = await db.select({ id: agents.id, name: agents.name }).from(agents).where(and(eq(agents.companyId, companyId),
-    sql`${agents.runtimeConfig}->'workspaceBinding'->>'mode' = 'project_pm'`,
-    sql`${agents.runtimeConfig}->'workspaceBinding'->>'projectId' = ${projectId}`));
   const decisions = await authorizationService(db).decideReads(actor, rows.slice(0, 50).map(row => ({ type: "issue" as const, companyId, issueId: row.issueId, projectId })));
   return { records: rows.slice(0, 50).filter((_row, index) => decisions[index]?.allowed).map(({ errorCode, providerWorkStarted, recoveryKind, processStoppedAt, ...row }) => ({ ...row,
     diagnostics: projectRunDiagnostics({ errorCode, providerWorkStarted, recoveryKind, processStoppedAt }),
     startedAt: row.startedAt?.toISOString() ?? null, finishedAt: row.finishedAt?.toISOString() ?? null })),
-    nextOffset: rows.length > 50 ? offset + 50 : null, pms };
+    nextOffset: rows.length > 50 ? offset + 50 : null };
 }
 
 /** Non-file deliverables supplement the existing native artifact projection. */

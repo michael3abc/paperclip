@@ -1,4 +1,3 @@
-import { currentPmCoordinationScope } from "../pm-coordination-policy.js";
 import { currentControllerProcess } from "../controller-process-identity.js";
 import { isConfirmedStoppedUnavailablePluginCheckpoint } from "../environment-task-runtime.js";
 import { remoteExecutionHasStopped } from "../remote-execution-termination.js";
@@ -11174,12 +11173,6 @@ async function executePaperclipNativeSessionAttempt(
       "paperclip_runner_provider_unsupported: ACPX candidate requires exact host qualification authorization",
     );
   }
-  const pm = await currentPmCoordinationScope(input.db, input.execution.binding);
-  const pinnedPm = "runtimeContext" in input.execution && input.execution.runtimeContext.toolPolicy;
-  if (Boolean(pm) !== Boolean(pinnedPm) || (pm && ((input.execution.provider.kind !== "codex" && (input.execution.provider.kind !== "acpx"
-    || input.execution.provider.agent !== "claude")) || input.runnerExecutionTarget?.kind === "remote"))) {
-    throw new Error("PM coordination policy requires a fresh qualified local Claude ACP or Codex session");
-  }
   const preparationSpans = input.preparationSpans ?? [];
   const preparationStarts = nativeRunPreparationStarts(
     preparationSpans,
@@ -16820,12 +16813,6 @@ async function createRunnerdBackendWithinSessionClaim(
   sessionScopeId: string,
   retainedTransition?: VerifiedWarmTransitionBinding,
 ): Promise<ManagedRunnerdBackend> {
-  const pm = await currentPmCoordinationScope(input.db, input.execution.binding);
-  const pinnedPm = "runtimeContext" in input.execution && input.execution.runtimeContext.toolPolicy;
-  if (Boolean(pm) !== Boolean(pinnedPm) || (pm && ((input.execution.provider.kind !== "codex" && (input.execution.provider.kind !== "acpx"
-    || input.execution.provider.agent !== "claude")) || input.runnerExecutionTarget?.kind === "remote"))) {
-    throw new Error("PM coordination policy requires a fresh qualified local Claude ACP or Codex session");
-  }
   const timeController = createRunPreparationTiming(input.execution.binding.runId, "native.controller");
   if ("runtimeContext" in input.execution) {
     await rehydratePinnedInstructionAsset(input.db, input.execution.binding, input.execution.runtimeContext).catch(() => undefined);
@@ -16875,7 +16862,7 @@ async function createRunnerdBackendWithinSessionClaim(
   if (nativeReview && !await getNativeReviewAssignment(input.db, {
     ...input.execution.binding, contextSnapshot: nativeReview,
   })) throw new Error("native_review_assignment_no_longer_available");
-  const executionReview = !nativeReview && "runtimeContext" in input.execution && input.execution.runtimeContext.toolPolicy
+  const executionReview = !nativeReview
     ? await prepareNativeExecutionReview(input.db, input.execution.binding) : null;
   // Native harnesses send dynamic tool calls over authenticated PRP. Keep
   // the assigned gateway on the control plane instead of asking the sandbox to

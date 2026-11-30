@@ -6,7 +6,7 @@ import type { Db } from "@paperclipai/db";
 import { agents, projectWorkspaces, issues } from "@paperclipai/db";
 import { sessionBridgeChatBinding, sessionBridgeChatService } from "../services/session-bridge-chat.js";
 import { mainAgentDispatchScope } from "../services/main-agent-workers.js";
-import { pmDispatchDiagnostics } from "../services/pm-dispatch-diagnostics.js";
+import { mainDispatchDiagnostics } from "../services/main-dispatch-diagnostics.js";
 import { sessionBridgeWorkerCardProof } from "../services/session-bridge-worker-cards.js";
 import { getAssignedMcpGateway } from "../services/native-runtime/assigned-mcp-tools.js";
 import { ToolGatewayHttpError } from "../services/tool-gateway.js";
@@ -111,7 +111,7 @@ export function sessionBridgeRoutes(db: Db) {
     if (!scope || !req.actor.keyScope.projectIds.includes(scope.projectId)) throw forbidden("No authorized worker policy in this project");
     const sources = await db.select({ id: projectWorkspaces.id, name: projectWorkspaces.name, sourceType: projectWorkspaces.sourceType, metadata: projectWorkspaces.metadata })
       .from(projectWorkspaces).where(and(eq(projectWorkspaces.companyId, identity.companyId), eq(projectWorkspaces.projectId, scope.projectId)));
-    res.json({ projectId: scope.projectId, ...await pmDispatchDiagnostics(db, scope),
+    res.json({ projectId: scope.projectId, ...await mainDispatchDiagnostics(db, scope),
       sources: sources.map(s => ({ id: s.id, name: s.name, sourceType: s.sourceType, usage: s.metadata?.usage ?? null })) });
   });
 

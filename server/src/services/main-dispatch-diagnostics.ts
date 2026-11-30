@@ -8,10 +8,10 @@ import { workerPolicyLayout } from "./main-agent-workers.js";
 import { pmWorkerModels } from "./pm-worker-catalog.js";
 import { isPmWorkerAgent, workerSelectionOverrides, validateWorkerChoices, workerPermissionChoices } from "./pm-worker-options.js";
 import { HttpError } from "../errors.js";
-import type { PmCoordinationScope } from "./pm-coordination-policy.js";
+import type { MainAgentDispatchScope } from "./main-agent-workers.js";
 
 /** On-demand metadata projection; no credentials, global config, or permission changes. */
-export async function pmDispatchDiagnostics(db: Db, scope: PmCoordinationScope) {
+export async function mainDispatchDiagnostics(db: Db, scope: MainAgentDispatchScope) {
   const policy = scope.delegation;
   const result = { revision: pmWorkerPolicyRevision(policy), version: policy?.version ?? null,
     defaultSelectionId: policy?.version === 2 ? policy.defaultSelectionId : null,

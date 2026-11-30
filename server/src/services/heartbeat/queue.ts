@@ -56,8 +56,6 @@ import {
   isInteractionResolutionWakePayload,
 } from "./run-preparation.js";
 import { resolveExecutionWorkspaceReuseRequestForIssue } from "./workspaces.js";
-import { loadProjectPmRoleCapacity, persistClaimedProjectPmWorkspace } from "./project-pm-capacity.js";
-import { readProjectPmBinding } from "../agent-workspace-binding.js";
 import {
   CHAT_COMPLETION_WAKE_REASON,
   isCompletedOnboardingHandoffWake,
@@ -212,7 +210,7 @@ import { readContinuationAttempt } from "../recovery/index.js";
 import { allowsIssueInteractionWake, AI_CONNECTION_POOL_WAIT_RETRY_REASON, allowsDependencyBlockedWake, extractWakeCommentIds, wakeChatConversationsConflict } from "../../modules/run-dispatch/index.js";
 import { releaseProviderLimitWaits } from "./provider-limit-wait.js";
 import { dispatchForAgent, outsideAgentDispatch } from "../agent-start-lock.js";
-import { AgentRunSlotsFull, assertAgentRunSlotFree } from "./run-slot-admission.js";
+import { AgentRunSlotsFull, MainWorkerSlotsFull, assertAgentRunSlotFree } from "./run-slot-admission.js";
 import {
   evaluateAgentInvokability,
   shouldCancelRunsForNonInvokableAgent,
@@ -1046,7 +1044,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     companyAgents?: AgentOrgRow[],
     deferredPostCommitEffects?: WakeQueuePostCommitEffect[],
     deferredCancellations?: Array<() => Promise<void>>,
-    slots?: { full: boolean },
+    slots?: { full: boolean; mainWorkerFull?: boolean },
   ) {
     if (run.status !== "queued") return run;
     // Every start path ends here (dispatch passes, executeRun of a queued run,
@@ -1868,6 +1866,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             .catch((error) => {
               if (isExternalChatWaitAuthorizationContention(error) || error instanceof RunAdmissionClosedDuringClaim)
                 return { kind: "stale" as const, run: null };
+              if (error instanceof MainWorkerSlotsFull) {
+                if (slots) slots.mainWorkerFull = true;
+                return { kind: "stale" as const, run: null };
+              }
               if (error instanceof AgentRunSlotsFull) {
                 if (slots) slots.full = true;
                 return { kind: "stale" as const, run: null };
@@ -1958,6 +1960,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           });
         }).catch((error: unknown) => {
           if (error instanceof RunAdmissionClosedDuringClaim) return null;
+          if (error instanceof MainWorkerSlotsFull) {
+            if (slots) slots.mainWorkerFull = true;
+            return null;
+          }
           if (error instanceof AgentRunSlotsFull) {
             if (slots) slots.full = true;
             return null;
@@ -2712,13 +2718,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const companyAgents = await listCompanyAgentOrgRows(agent.companyId);
       const dispatcher = await queuedRunDispatcherForAgent(agent, queuedRuns, dependencyReadiness, issueById);
 
-      const projectPmBinding = readProjectPmBinding(parseObject(agent.runtimeConfig));
-      const projectPmCapacity = projectPmBinding
-        ? await loadProjectPmRoleCapacity(db, { agent, binding: projectPmBinding, queuedRuns })
-        : null;
       const bridgeCapacity = await loadBridgeWorkerCapacity(db, agent, queuedRuns);
       const claimedRuns: Array<typeof heartbeatRuns.$inferSelect> = [];
-      const slots = { full: false };
+      const slots: { full: boolean; mainWorkerFull?: boolean } = { full: false };
       let claimAttempts = 0;
       const triedThisPass: string[] = [];
       for (let candidate = dispatcher.next(); candidate; candidate = dispatcher.next()) {
@@ -2740,11 +2742,6 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           await start.release();
           continue;
         }
-        // A project PM run whose role is full stays queued; runs of the other
-        // role behind it may still start. Out-of-bounds runs (no role) are
-        // claimed so executeRun cancels them terminally.
-        const projectPmRole = projectPmCapacity?.roleOf(queuedRun) ?? null;
-        if (projectPmCapacity && projectPmRole && !projectPmCapacity.hasRoom(projectPmRole)) { await start.release(); continue; }
         const bridgeRoute = bridgeCapacity?.routeOf(queuedRun);
         if (bridgeRoute && !bridgeCapacity!.hasRoom(bridgeRoute)) { await start.release(); continue; }
         let claimed: typeof heartbeatRuns.$inferSelect | null;
@@ -2765,14 +2762,6 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           backOffClaim(candidate, dispatcher.personRun(candidate), taskStamp);
           continue;
         }
-        if (claimed && projectPmCapacity && claimed.status === "running") {
-          if (projectPmRole) projectPmCapacity.take(projectPmRole);
-          claimed = await persistClaimedProjectPmWorkspace(
-            db,
-            claimed,
-            projectPmRole ? await projectPmCapacity.claimContext(claimed, projectPmRole) : null,
-          );
-        }
         if (claimed && bridgeRoute && claimed.status === "running") {
           bridgeCapacity!.take(bridgeRoute);
           const contextSnapshot = { ...claimed.contextSnapshot, bridgeWorkerRoute: bridgeRoute };
@@ -2782,6 +2771,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         if (!claimed) {
           await start.release();
           if (slots.full) break;
+          if (slots.mainWorkerFull) { slots.mainWorkerFull = false; continue; }
           noteDeclinedAgedClaim(candidate, "claim_declined");
           backOffClaim(candidate, dispatcher.personRun(candidate), taskStamp);
           continue;
@@ -2879,8 +2869,6 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     const contextSnapshot: Record<string, unknown> = {
       ...(opts.contextSnapshot ?? {}),
     };
-    // Paperclip assigns a project PM run's role at claim; never adopt a caller's.
-    delete contextSnapshot.paperclipPmWorkspace;
     const reason = opts.reason ?? null;
     if (reason === MAIN_BLOCKER_REASON && !opts.mainBlockerRequest)
       throw conflict("Original-main blocker wake requires its server receipt");

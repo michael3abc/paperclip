@@ -19,7 +19,7 @@ and Git history; it does not certify the absence of private endpoints.
 | Area | What the fork adds | Read | Needs outside this repo |
 | --- | --- | --- | --- |
 | Native sessions | Agents run as resident Claude Code / Codex sessions; Chat input steers the live turn; native questions appear as Chat cards | `docs/agents/session-bridge.md`, `docs/fork/bridge-run-lifecycle.md` | CC Pocket Bridge and adapter |
-| Project main and PM agents | One main agent per project, zero-slot PMs, shared Claude/Codex workers with a per-project worker table, main continuation of worker tasks, delegated decisions, `@agent` mentions that create subtasks | `docs/agents/pm-agents.md`, `docs/agents/decisions-and-review.md`, `docs/fork/pm-and-main-agents.md` | CC Pocket for native mains and Bridge workers; mention subtasks and decision routing are server-only |
+| Project main agents | One main agent per project, shared workers with an optional per-main concurrency cap, main continuation of worker tasks, delegated decisions, `@agent` mentions that create subtasks | `docs/agents/main-agents.md`, `docs/agents/decisions-and-review.md`, `docs/fork/main-agents.md` | CC Pocket for native mains and Bridge workers; mention subtasks and decision routing are server-only |
 | Liveness-first execution | One failure classifier, unlimited transient retry with backoff, 30-minute inactivity timeout, per-host circuit breaker, workspace = directory, `paperclip ops liveness-reset` | `docs/agents/execution-semantics.md`, `docs/agents/workspace-admission.md`, `docs/fork/retry-and-recovery.md` | None |
 | Worktree API | Main agents create, merge and retire Git worktrees from observed Git state | `docs/agents/worktree-observed-state.md` | CC Pocket adapter (shared `@paperclipai/adapter-utils` peer) |
 | Agent Chat and sidebar UI | TODO tab, project main status in the sidebar, live work and worker cards, chat pins, `/plan`, orange `pending` for Owner decisions, touch-keyboard Return | `docs/agents/ui-features.md`, `docs/fork/sidebar-and-live-panels.md` | TODO content comes from the CC Pocket adapter; the rest is UI-only |
@@ -165,7 +165,7 @@ upgrade and release-tool reconciliation remain part of the Sunday deployment.
 
 Upstream tip `1355f93546b44017bdf71212c437ae7a57f8b5e7`; 62 upstream commits
 since `8282d386`. Keep upstream wake-queue admission ownership while preserving
-fork liveness-first, Bridge steering, PM policy and saved-input receipts.
+fork liveness-first, Bridge steering, main worker policy and saved-input receipts.
 Decisions and verification: [sync-decisions](/HOM/issues/HOM-415#document-sync-decisions).
 Thursday integration only; no deployment or restart.
 
@@ -558,7 +558,7 @@ The first-parent inventory below includes retained consolidation history; it is 
 Multi-host shared worker consolidation adds opt-in per-host Bridge worker capacity,
 host-scoped discovery, and immutable task routes. The feature branch is ready
 for review; it is not deployed. Existing fixed workers
-and Bridge task/session identities remain unchanged (docs/agents/pm-agents.md).
+and Bridge task/session identities remain unchanged (docs/agents/main-agents.md).
 
 Develop on `michael/<topic>` with exclusive use of the project development checkout; create an additional worktree only for parallel work or an independent version. Merge into `michael/main` before building.
 Run only related tests, with commit/baseline-bound selection; never fall back to a full suite.
@@ -572,7 +572,7 @@ Liveness-first (`/home/michael/services/docs/agents/liveness-first.md`) supersed
 - `docs/fork/workspace-git-admission.md` — Git workspace registration, shared worktree admission, fixed directories, placement
 - `docs/fork/bridge-run-lifecycle.md` — Bridge stop settlement/proof, interrupt handoff, resident authority, chat preemption
 - `docs/fork/retry-and-recovery.md` — Retry/recovery authority, creator/original-main notices, supersession rules
-- `docs/fork/pm-and-main-agents.md` — PM and main-agent features: follow-through, instructions, workers, dispatch, permissions
+- `docs/fork/main-agents.md` — Main-agent workers, concurrency, dispatch and removal of legacy PM contracts
 - `docs/fork/sidebar-and-live-panels.md` — Sidebar status, live work panels, worker/subagent cards, mobile task panel
 - `docs/fork/artifacts-and-mobile.md` — Artifacts page filters/folders/preview and mobile PDF return
 - `docs/fork/session-bridge-and-dashboard.md` — Session bridge, host subscription dashboard, Compass pricing, capability inventory

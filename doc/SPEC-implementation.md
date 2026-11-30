@@ -331,104 +331,26 @@ Invariants:
 - no cycles in reporting tree
 - `terminated` agents cannot be resumed
 
-Project PM workspace bindings default to `workerSlots: 0`: one coordination/review
-run, no implementation runs. A child assigned directly to that PM outside its
-execution-policy review/approval stage is rejected before adapter execution.
-Previously claimed worker roles cannot bypass a current zero-slot policy. Positive
-slots (1–4) must be explicitly configured to allow a dual-purpose agent.
+Project mains are ccpocket_bridge agents with role=main and a project binding.
+They implement work themselves and dispatch company/project-scoped tasks using
+Owner-managed runtimeConfig.pmDelegation v2. The worker-policy API atomically
+saves policy and the managed Worker 選用 table in PROJECT.md using revision/hash
+preconditions. Shared worker defaults and existing task selections are preserved.
+Each stable workerSelectionId pins harness, model, thinking, permission, speed
+and optional connection; descriptive purpose never grants authority. Unavailable
+or legacy selections are rejected. The worker's own limit and Bridge host capacity
+remain independent of optional maxConcurrentWorkers (1–100, absent = unlimited).
+Main heartbeat.maxConcurrentRuns continues to control its own runs.
 
-Zero-slot PMs also have a server-derived coordination tool policy, pinned in the
-native runtime context and ACP session compatibility digest. It is enforced for
-chat, work and review under the qualified local Claude ACP/SDK path (including
-approve-all) or the isolated Codex Runner path. Codex PM launches use `codex-pm-v1`,
-read-only permissions, disabled shell/host integrations, and an exact dynamic-tool
-catalog hook. Before opening or resuming the provider thread, Runner admits only
-the controller-generated session hook's exact hash in the disposable provider home
-and verifies trusted readback. Missing/changed hooks or uncertain trust fail startup;
-ordinary workers and user/global hook trust are unchanged. This does not authorize
-implementation, native subagents, credential operations or general approvals. Unsupported/preconfigured/remote paths and incompatible retained
-sessions fail closed. Native tools are Read/Grep/Glob within declared read roots;
-PreToolUse rejects other native tools and non-Paperclip MCP names. User/project
-tool settings cannot override the policy. External MCP/connector operations have
-no approved PM grants in this version and are neither advertised nor callable.
-This is a platform tool/API boundary, not host filesystem or network isolation.
+Project-PM bindings, zero-slot roles, provider coordination policies, PM intake,
+independent decision authority, PM homes and instruction layouts are removed.
+Old configuration fails explicitly; retired APIs return 404. There is no fallback,
+conversion, migration or deployment. See docs/agents/main-agents.md for queue
+admission, release notifications and upgrade behavior.
 
-The authenticated bridge and HTTP middleware enforce current company, project,
-agent, running task and review scope. PMs can discover their workers/models,
-dispatch, maintain plans/documents, comment, request Owner decisions and resolve
-their assigned native review. Task attachments use the existing bounded,
-integrity-checked attachment readers. PMs cannot configure agents, grant rights,
-change budgets, approve general approvals or invoke generic execution endpoints.
-Workspace selections must belong to the same project. PM HTTP task reads return
-the task's core payload rather than enriching it with cross-project ancestry;
-native child and source-plan views also retain the project boundary.
-Review runs may only read and accept/reject their assigned review, including when
-using generic HTTP. Acceptance supports an optional `reason`, persisted as
-`acceptanceReason`; PM acceptance and rejection require an evidence-linked reason.
-
-`create_task` accepts existing issue model overrides, execution policy and workspace
-selection fields. PM dispatch requires configured worker options and initialPlan;
-chat creates an independent same-project task, while ordinary work creates a child.
-The server preserves source Owner gates and adds PM review before any wake. The
-Owner-owned `runtimeConfig.pmDelegation` version 2 stores `defaultSelectionId`
-and `workers:[{agentId,harness,selections}]`. Each selection has a stable UUID plus
-`model`, nullable `thinking` (automatic), explicitly chosen `permission` and
-`speed` (`standard` or supported `fast`). `assigneeAdapterOverrides.workerSelectionId`
-chooses an option; omission selects the unique default. The server snapshots exact
-adapter parameters onto the new issue without changing shared worker defaults or
-previous tasks. Missing, legacy or invalid settings block new dispatch. Existing
-legacy task reassignment still validates its original exact selection.
-
-The PM's Runtime settings read/write `/agents/:id/worker-policy`. These operations
-and the project session/work-product read APIs are registered in OpenAPI, using
-the shared policy validator and existing route authorization contracts.
-PUT takes `{policy,baseRevision,baseHash}` and requires existing agent/configuration
-and instruction-file authorization and a board actor. It returns policy revision
-and document hash.
-Catalog entries use existing shared workers and harness model capabilities; unsupported
-models, thinking, permission or speed combinations are rejected, never substituted.
-CLI permissions are explicit `default`/`full-access`; ACP permissions are explicit
-`deny-all`/`approve-reads`/`approve-all`. None remove Paperclip policy, isolation or
-review gates. Each option also accepts optional `purpose` text (up to 500
-characters), displayed to the right of Speed. It describes intended use and never
-changes provider parameters, policy or authority. The JSON preview follows form
-edits immediately; it is persisted only by an explicit successful Save workers.
-Legacy migration/history diagnostics remain available through the API, without
-the long prose or historical Markdown dump above the form. Save/load errors remain
-visible; ambiguous legacy values are never silently imported.
-
-The file-store transaction saves configuration history and durable files together.
-Only `<!-- paperclip:worker-policy:start -->` through
-`<!-- paperclip:worker-policy:end -->` in WORKERS.md is generated as fenced JSON,
-including purpose. JSON strings escape `<` to protect managed markers. Other prose is
-preserved. Revision/hash conflicts fail; a filesystem failure rolls back the DB,
-and any partially materialized mismatch blocks dispatch pending an explicit repaired
-save. Generic agent patches cannot change pmDelegation; file edits cannot change
-its managed section. Markdown never grants authority.
-
-Project `?tab=sessions` uses GET `/projects/:id/sessions?offset=0` (50 runs/page,
-`nextOffset`), filtering by recorded issue/project/company and issue visibility.
-It includes shared workers' session IDs and run/issue links for both Runner and direct-adapter runs; runtimeMode=legacy does not imply CC Pocket plugin history. Artifacts use
-the existing project-filtered native artifact API (documents, attachments and artifact
-work products); workspace-only files are not indexed. Source errors are distinct
-from empty results. GET `/projects/:id/work-products?offset=0` supplements the artifact cards with other registered delivery types and formal execution-policy review decisions, preserving review/status, using the same issue/project visibility and 50-row pagination. CC Pocket history remains separately labelled and its old
-worker editor/action is retired in favor of a link to the explicitly mapped PM.
-There is no project-list fallback, task replay or automatic production migration. PMs cannot override trust, environment, network or runtime grants.
-Reassignment revalidates the target worker against the task's saved model choice.
-Bundle reads and saves use the current-hash receipts described in
-[agent-files.md](agent-files.md). This adds no database schema or separate service.
-
-Worker agent identity is company-scoped, not project-scoped. Projects may share one
-`claude_local` and one `codex_local` agent, with independent concurrency limits
-(for example 20 each). Each issue retains its project, parent, reviewer, model/effort
-overrides, task session and execution workspace. Concurrent implementation tasks
-use separate Git worktrees; revision resumes the same task/session/worktree.
-Missing Git source or unavailable models must fail explicitly. Never change a
-shared worker's global model/cwd for one task or inherit worker overrides in PM review.
-`runtimeConfig.requireTaskWorktree=true` makes that worker reject non-task,
-project-less and non-isolated/Git execution configurations before preparing its
-workspace. Project policy supplies an isolated Git worktree with issue overrides
-disabled; unavailable sources do not fall back to the agent home.
+Project session/work-product APIs retain company/project and issue-read scope.
+Both native and direct-adapter session records remain available; plugin history
+stays separately labelled. Delivery and review gates retain their existing owners.
 
 Agent configuration also has a versioned YAML representation in the Advanced
 tab, including instruction text, skills, tools, channels, permissions, secrets,
@@ -2973,31 +2895,19 @@ artifacts, permissions, or runs. Local-trusted development uses the existing sha
 `local-board` identity, explicitly identified in Settings. Anonymous and agent actors
 cannot read or update this personal choice.
 
-The Coordinator sidebar's Agents section lists the person's company-scoped
-primary agent (regardless of role) alongside agents with role `ceo` or `pm`,
-with the primary agent first and the rest alphabetically, excluding terminated agents, process service accounts and
-agents the person has left. Paused PMs remain visible. There is no worker expansion
-control. All three sidebar entries share project PM status through
-useProjectPmSidebarStatus and SidebarNavItem. A readable running project task or
-bound PM's own live run shows blue working; pending Owner-addressed interaction,
-approval or decision for the project shows orange needs input with priority. Shared
-workers attribute work by project binding, never by the worker's identity. A listed
-unbound agent (a project main agent, whose native subagents run inside its own run)
-shows blue working only while its own readable run is working; it gets no project
-attribution or needs input, and excluded and chat-only rows get no status. Own-run
-status waits for the bindings and the viewer's exclusion list, never the full feed. The old Coordinator task-tree/active-chat
-outline is superseded; row order, selection, unread and recents stay unchanged.
+The Coordinator sidebar lists the person's primary agent and starred agents,
+with the primary first, excluding terminated agents, process accounts and agents
+the person has left. Row order, selection, unread and recents retain their existing
+contracts. All sidebar variants use useAgentSidebarStatus for own-run working and
+Owner-addressed pending requests; pending takes priority. Shared-worker project
+attribution, PM workspace reads and PM exclusion preferences are removed. The
+complete status feed shares coordinatorAttentionQueryKey, while navigation counts
+keep their summary key. Existing caller-owned live polling is unchanged.
 
-Binding, viewer-preference and complete attention snapshots must all be known before
-claiming status, including blue. Initial loading stays quiet, first errors show no
-status and toast by company/source/failure timestamp, and failed refetches retain
-loaded snapshots. The preference error contract remains unchanged. A bound PM status
-read is the explicit exception to upstream #18323's count-only navigation rule:
-use the same coordinatorAttentionQueryKey complete all=true feed as Needs You/task
-attention pages, 60-second cadence and attention-prefix invalidation. Without PM
-bindings, navigation starts no full-feed read. Summary counts remain a distinct key;
-live-run queries and shared polling remain with each caller. This presentation does
-not change agent records, dispatch, authorization or task access.
+Project mains preserve pmDelegation v2 in PROJECT.md. Their own
+heartbeat.maxConcurrentRuns is independent of optional maxConcurrentWorkers
+(1–100; absent means unlimited). At capacity, worker runs remain queued and are
+released by transactional queue notifications. See docs/agents/main-agents.md.
 
 `GET /api/workspace-preferences/me` reads only the caller's choice.
 `PUT /api/companies/{companyId}/workspace-preferences/me` updates it with authorized

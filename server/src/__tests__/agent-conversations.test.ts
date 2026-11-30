@@ -172,8 +172,8 @@ import {
     it("binds project agent Chat before dispatch, repairs only unbound opens, and keeps GET read-only", async () => {
       const projectId = randomUUID(), pmId = randomUUID();
       await db.insert(projects).values({ id: projectId, companyId, name: "PM Chat" });
-      await db.insert(agents).values({ id: pmId, companyId, name: "PM Chat", role: "engineer", status: "idle", adapterType: "process",
-        runtimeConfig: { workspaceBinding: { mode: "project_pm", projectId, agentHome: "/tmp/pm-chat", workerRoot: "/tmp/worker-chat", workerSlots: 2, workerIsolation: "shared" } } });
+      await db.insert(agents).values({ id: pmId, companyId, name: "Main Chat", role: "engineer", status: "idle", adapterType: "ccpocket_bridge",
+        adapterConfig: { role: "main", projectId }, runtimeConfig: {} });
       const app = express(); app.use(express.json());
       app.use(actorMiddleware(db, { deploymentMode: "local_trusted" }));
       app.use("/api", issueRoutes(db, { wakeup: async () => { throw new Error("Opening a Chat must not wake a provider"); } } as never));

@@ -1142,7 +1142,6 @@ describe("Codex ACPX runtime adapter", () => {
         PATH: "/verified/bin",
         PAPERCLIP_ACPX_ISOLATED_CONTEXT: "1",
         PAPERCLIP_ACPX_TASK_TOOL_BRIDGE_URL: "",
-        PAPERCLIP_PM_TOOL_POLICY: "",
       });
       expect(runtime.ensureSession).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1153,16 +1152,14 @@ describe("Codex ACPX runtime adapter", () => {
     },
   );
 
-  it.each(["runner-owned", "unowned", "absent", "PM"])(
+  it.each(["runner-owned", "unowned", "absent"])(
     "pins Claude completion authority to the %s task bridge",
     async (binding) => {
       const options = openOptions(fakeCommand());
       options.profile = resolveQualifiedAcpxProfile("claude", "claude-sonnet-5");
-      options.launchEnvironment = { PAPERCLIP_ACPX_TASK_TOOL_BRIDGE_URL: "http://untrusted.invalid/mcp", PAPERCLIP_PM_TOOL_POLICY: "untrusted inherited policy" };
-      if (binding === "PM") options.toolPolicy = { kind: "project_pm", version: 2, readRoots: ["/workspace"] };
       options.mcpServers = binding === "absent" ? [] : [{
         name: "paperclip", url: "http://127.0.0.1:3210/mcp",
-        bearerToken: "bridge-secret", runnerOwned: binding === "runner-owned" || binding === "PM",
+        bearerToken: "bridge-secret", runnerOwned: binding === "runner-owned",
       }];
       let runtimeOptions: AcpRuntimeOptions | undefined;
       await openQualifiedAcpxRuntime(options, {
@@ -1174,9 +1171,10 @@ describe("Codex ACPX runtime adapter", () => {
         },
       });
       expect(spawnedAgentEnvironment(runtimeOptions, options.command)).toEqual({
+        CODEX_HOME: "/runtime/agent-home",
+        OPENAI_API_KEY: "credential-secret",
         PAPERCLIP_ACPX_ISOLATED_CONTEXT: "1",
-        PAPERCLIP_ACPX_TASK_TOOL_BRIDGE_URL: binding === "runner-owned" || binding === "PM" ? "http://127.0.0.1:3210/mcp" : "",
-        PAPERCLIP_PM_TOOL_POLICY: options.toolPolicy ? JSON.stringify(options.toolPolicy) : "",
+        PAPERCLIP_ACPX_TASK_TOOL_BRIDGE_URL: binding === "runner-owned" ? "http://127.0.0.1:3210/mcp" : "",
         ...(binding === "absent" ? {} : { PAPERCLIP_ACPX_MCP_BEARER_0: "bridge-secret" }),
 
       });

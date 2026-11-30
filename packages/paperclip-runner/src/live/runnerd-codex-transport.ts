@@ -6387,7 +6387,7 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
         apiKey:
           this.options.environment?.CODEX_API_KEY ??
           this.options.environment?.OPENAI_API_KEY,
-        nativeMcp: runtimeContext?.toolPolicy ? null : nativeMcpLaunchBinding(this.options.environment),
+        nativeMcp: nativeMcpLaunchBinding(this.options.environment),
       });
     }
     this.#assertStartupOpen();
@@ -7315,8 +7315,6 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
         runAttachTemplate.runtimeLaunchArgs =
           createRunnerdCodexAppServerArgs({
             args: this.options.codexArgs,
-            coordinationOnly: Boolean(runtimeContext?.toolPolicy),
-            coordinationToolNames: [...(this.options.resumeDynamicTools ?? []), ...codexSemanticToolSpecs()].map(tool => String(tool.name)),
             disableWebSearch: this.options.disableCodexWebSearch,
             environment: this.options.environment,
             codexHome,
@@ -7521,7 +7519,7 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
         await prepareIsolatedCodexRecoveryHome({
           ...auth,
           observability: this.options.observability,
-          nativeMcp: runtimeContext?.toolPolicy ? null : nativeMcpLaunchBinding(this.options.environment),
+          nativeMcp: nativeMcpLaunchBinding(this.options.environment),
         });
       } else {
         await releaseMaterializedNativeRuntimeSkills(resolve(localCodexHome, "skills"));
@@ -7530,7 +7528,7 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
           ...auth,
           context: sourceRuntimeContext,
           observability: this.options.observability,
-          nativeMcp: runtimeContext?.toolPolicy ? null : nativeMcpLaunchBinding(this.options.environment),
+          nativeMcp: nativeMcpLaunchBinding(this.options.environment),
         });
       }
     }

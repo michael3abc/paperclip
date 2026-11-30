@@ -47,13 +47,9 @@ export function sidebarPreferenceRoutes(db: Db) {
       const userId = requireBoardUserId(req, res);
       if (!userId) return;
 
-      const { orderedIds, excludedPmStatusAgentIds } = req.body as {
-        orderedIds?: string[];
-        excludedPmStatusAgentIds?: string[];
-      };
+      const { orderedIds } = req.body as { orderedIds: string[] };
       const result = await svc.upsertCompanyPreference(companyId, userId, {
         orderedIds,
-        excludedPmStatusAgentIds,
       });
       const actor = getActorInfo(req);
       const audit = {
@@ -71,13 +67,6 @@ export function sidebarPreferenceRoutes(db: Db) {
           ...audit,
           action: "sidebar_preferences.project_order_updated",
           details: { userId, orderedIds: result.orderedIds },
-        });
-      }
-      if (excludedPmStatusAgentIds !== undefined) {
-        await logActivity(db, {
-          ...audit,
-          action: "sidebar_preferences.pm_status_exclusions_updated",
-          details: { userId, excludedPmStatusAgentIds: result.excludedPmStatusAgentIds },
         });
       }
       res.json(result);

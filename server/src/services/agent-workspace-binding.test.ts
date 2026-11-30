@@ -8,6 +8,19 @@ import { appliedFixedWorkspaceStrategies, bridgeFixedBindingConflict, assertFixe
 
 describe("fixed workspace binding", () => {
   const binding = { mode: "fixed" as const, cwd: "/projects/example" };
+  it("rejects retired bindings and instruction layouts without falling back", () => {
+    const legacy = { workspaceBinding: { mode: "project_pm", projectId: "11111111-1111-4111-8111-111111111111", workerRoot: "/project" } };
+    expect(() => agentRuntimeConfigSchema.parse(legacy)).toThrow();
+    expect(() => readWorkspaceBinding(legacy)).toThrowError(expect.objectContaining({
+      status: 422, details: { code: "legacy_pm_removed" },
+    }));
+    expect(() => agentRuntimeConfigSchema.parse({ pmInstructionLayout: "compact-v1" })).toThrow("no longer supported");
+    for (const runtime of [{ pmInstructionLayout: "compact-v1" }, { workspaceBinding: binding, pmInstructionLayout: "split-v1" }]) {
+      expect(() => readWorkspaceBinding(runtime)).toThrowError(expect.objectContaining({
+        status: 422, details: { code: "legacy_pm_removed" },
+      }));
+    }
+  });
   it("validates typed API data while retaining other runtime settings", () => {
     expect(agentRuntimeConfigSchema.parse({ workspaceBinding: binding, heartbeat: { enabled: false } }).workspaceBinding).toEqual(binding);
     for (const value of [{ mode: "copy", cwd: "/project" }, { mode: "fixed", cwd: "relative" }, { mode: "fixed", cwd: "" }, { ...binding, cwd: "/project\0x" }, { ...binding, clone: true }, null]) {
@@ -75,8 +88,8 @@ describe("fixed workspace binding", () => {
     expect(bridgeFixedBindingConflict({ ...agent, runtimeConfig: null })).toMatchObject({ reason: "missing" });
     expect(bridgeFixedBindingConflict({ ...agent, runtimeConfig: { workspaceBinding: { ...binding, cwd: "/projects/other" } } }))
       .toMatchObject({ reason: "cwd_mismatch" });
-    // Project PMs keep their own role rules; workers without a session cwd and other adapters are not fixed sessions.
-    expect(bridgeFixedBindingConflict({ ...agent, runtimeConfig: { workspaceBinding: { mode: "project_pm" } } })).toBeNull();
+    // Retired bindings do not satisfy the fixed-session requirement.
+    expect(bridgeFixedBindingConflict({ ...agent, runtimeConfig: { workspaceBinding: { mode: "project_pm" } } })?.reason).toBe("missing");
     expect(bridgeFixedBindingConflict({ adapterType: "ccpocket_bridge", adapterConfig: {}, runtimeConfig: {} })).toBeNull();
     expect(bridgeFixedBindingConflict({ adapterType: "ccpocket_bridge", adapterConfig: { cwd: "  " }, runtimeConfig: {} })).toBeNull();
     expect(bridgeFixedBindingConflict({ adapterType: "codex_local", adapterConfig: { cwd: "/projects/example" }, runtimeConfig: {} })).toBeNull();

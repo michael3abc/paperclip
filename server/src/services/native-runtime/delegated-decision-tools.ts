@@ -9,7 +9,7 @@ export const DELEGATED_DECISION_TOOLS = [
   { name: "list_delegated_requests", description: "List pending decisions explicitly assigned to you. Do this on a delegated-decision wake; several requests may share a wake. Read each request before deciding.", inputSchema: z.toJSONSchema(z.object({}).strict()) },
   { name: "get_delegated_request", description: "Read the exact delegated request, source task, current revision and decision authority. This does not claim or reassign the worker's task.", inputSchema: z.toJSONSchema(getSchema) },
   { name: "resolve_delegated_request", description: "Answer or decide one assigned request at its observed revision. Include a reason. Use action=answer and response.answers for questions, accept/reject for plans and approvals. This resumes the original request; it grants no general administrator rights.", inputSchema: z.toJSONSchema(resolveDelegatedRequestSchema) },
-  { name: "escalate_delegated_request", description: "Escalate an undecidable request once: project PM to the company delegate, delegate to the human Owner. Reserved or uncertain matters stay pending for the human. Never create a replacement task or imply approval.", inputSchema: z.toJSONSchema(escalateDelegatedRequestSchema) },
+  { name: "escalate_delegated_request", description: "Escalate an undecidable request once: project main to the company delegate, delegate to the human Owner. Reserved or uncertain matters stay pending for the human. Never create a replacement task or imply approval.", inputSchema: z.toJSONSchema(escalateDelegatedRequestSchema) },
 ];
 
 export async function executeDelegatedDecisionTool(input: {

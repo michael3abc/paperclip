@@ -83,28 +83,10 @@ before any message can dispatch. Opening an old unbound Chat with POST repairs
 only its missing project; GET is read-only and a conflicting project is rejected.
 This does not move the Agent home or change worker host/path constraints.
 
-The CC Pocket `project_pm` binding separates a local Agent home from its worker
-root. An operator may set `workerHostId` for a remote worker host while the PM
-continues locally. The project's primary workspace must be `remote_managed`
-with the exact `cwd` and matching `metadata.hostId`. The host ID is included in
-the claim context and cannot be substituted by an issue. Only `ccpocket_bridge`
-may execute these remote workers; it checks canonical paths and Bridge access
-on the configured host before starting or resuming the native session. Remote
-workers currently use shared isolation. This is a dispatch boundary, not an OS
-sandbox. Agent home, inbox, memory and existing worker/native identities remain
-independent of the remote project path. Controller-local run setup, such as
-Git context discovery and GitHub launcher staging, runs from the local Agent
-home because the remote worker root does not exist on the controller.
-
-With a worker host, an operator may also set `pmHome`, a canonical absolute
-POSIX directory on that host. PM turns then run natively in `pmHome` on the
-worker host; `agentHome` stays the local controller home and still owns
-controller-local setup. The server checks only the path's shape and that
-`workerHostId` is set. The `ccpocket_bridge` adapter creates the directory
-under its remote state root, verifies its owner and canonical path, and fails a
-PM turn whose selected model is on another host. Memory and instructions stay
-in Paperclip and reach the PM through the run-scoped API. Changing `pmHome`
-changes the run-config fingerprint.
+Project mains and shared workers use the contracts in
+[Main agents](agents/main-agents.md). The main's own run limit and its optional
+concurrent-worker limit are independent. Retired project_pm bindings and PM homes
+are rejected; they are not converted into main configuration.
 
 For a persistent project agent, set **Workspace** beside **Reports to** in Harness /
 Runtime → Agent identity, then save. On narrow screens Workspace appears below

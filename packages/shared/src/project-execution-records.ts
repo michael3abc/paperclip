@@ -19,7 +19,7 @@ export interface ProjectSessionRecord {
 export interface ProjectSessionRecords {
   records: ProjectSessionRecord[];
   nextOffset: number | null;
-  pms: { id: string; name: string }[];
+
 }
 export interface ProjectWorkProductRecords {
   records: { id: string; issueId: string; identifier: string | null; title: string; type: string;

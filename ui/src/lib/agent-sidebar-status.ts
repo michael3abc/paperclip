@@ -1,12 +1,11 @@
-import type { AttentionItem, AttentionSourceKind, Issue, PmWorkspaceListing } from "@paperclipai/shared";
+import type { AttentionItem, AttentionSourceKind, Issue } from "@paperclipai/shared";
 import type { LiveRunForIssue } from "../api/heartbeats";
 
 /**
- * Sidebar status for a project PM row.
+ * Sidebar status for an agent row.
  *
  * - `needs_input`: a request is waiting on the human Owner personally (label: `pending`).
- * - `working`: a task of the PM's project (subtasks included) is executing, or
- *   an opted-in agent (`selfRunAgentIds`) is executing its own run.
+ * - `working`: an agent is executing its own run.
  * - `working` also covers an agent whose chat started native subagents (Claude
  *   Agent tool, background tasks) that are still running after its own run ended
  *   (see `deriveChatRunningSubagentAgentIds`).
@@ -43,7 +42,6 @@ const INPUT_REQUEST_KINDS: ReadonlySet<AttentionSourceKind> = new Set([
 ]);
 
 type LiveRunLike = Pick<LiveRunForIssue, "agentId" | "status" | "projectId" | "execution">;
-type PmWorkspaceLike = Pick<PmWorkspaceListing, "agentId" | "projectId" | "status">;
 type AttentionItemLike = Pick<AttentionItem, "sourceKind" | "project"> &
   Partial<Pick<AttentionItem, "shelf" | "archivedAt" | "dismissal" | "snoozedUntil" | "subject" | "expiresAt" | "resolverAudience">>;
 
@@ -74,82 +72,21 @@ export function isOwnerInputRequest(item: AttentionItemLike, now: number): boole
   return true;
 }
 
-export interface ProjectPmSidebarStatusInput {
+export function deriveAgentSidebarStatus({ liveRuns, attentionItems, selfRunAgentIds, now = Date.now() }: {
   liveRuns: readonly LiveRunLike[] | null | undefined;
-  pmWorkspaces: readonly PmWorkspaceLike[] | null | undefined;
   attentionItems: readonly AttentionItemLike[] | null | undefined;
-  /**
-   * Agents the viewer chose not to see a status on (their stored sidebar
-   * preference). Absent or empty means every PM-bound agent shows its status.
-   */
-  excludedAgentIds?: readonly string[] | null;
-  /**
-   * Agents that are not project PMs but whose own readable working run marks
-   * them `working` (the Coordinator lists project main agents, which do their
-   * work in their own runs). Only `run.agentId` counts here: no project
-   * attribution for working; Owner requests are attributed by their creator. PM-bound and excluded agents are ignored.
-   */
   selfRunAgentIds?: readonly string[] | null;
   now?: number;
-}
-
-/**
- * Zero-slot project PMs run no implementation themselves; their project's work
- * executes on shared workers. So status is attributed by project, through the
- * PM workspace bindings, instead of by `run.agentId`. Agents that are not a
- * project PM, and PMs the viewer excluded in their sidebar preference, never
- * appear in the result, except that an agent listed in `selfRunAgentIds` (and
- * not excluded) is `working` while its own run executes.
- */
-export function deriveProjectPmSidebarStatus({
-  liveRuns,
-  pmWorkspaces,
-  attentionItems,
-  excludedAgentIds,
-  selfRunAgentIds,
-  now = Date.now(),
-}: ProjectPmSidebarStatusInput): Map<string, AgentSidebarStatus> {
+}): Map<string, AgentSidebarStatus> {
   const result = new Map<string, AgentSidebarStatus>();
-  if (!pmWorkspaces?.length && !selfRunAgentIds?.length) return result;
-  const excluded = new Set(excludedAgentIds ?? []);
-
-  const pmIdsByProject = new Map<string, Set<string>>();
-  const pmIds = new Set<string>();
-  // Every bound agent, terminated or excluded included, stays on the PM rules.
-  const boundIds = new Set((pmWorkspaces ?? []).map(workspace => workspace.agentId));
-  const selfIds = new Set((selfRunAgentIds ?? []).filter(id => !boundIds.has(id) && !excluded.has(id)));
-  for (const workspace of pmWorkspaces ?? []) {
-    if (workspace.status === "terminated" || !workspace.projectId) continue;
-    // An excluded agent never joins either lookup, so none of the run or
-    // attention paths below can reach it.
-    if (excluded.has(workspace.agentId)) continue;
-    pmIds.add(workspace.agentId);
-    let ids = pmIdsByProject.get(workspace.projectId);
-    if (!ids) {
-      ids = new Set();
-      pmIdsByProject.set(workspace.projectId, ids);
-    }
-    ids.add(workspace.agentId);
-  }
-
-  for (const run of liveRuns ?? []) {
-    if (!isWorkingLiveRun(run)) continue;
-    // Work of the project's tasks, wherever it executes, plus the PM's own runs.
-    if (pmIds.has(run.agentId) || selfIds.has(run.agentId)) result.set(run.agentId, "working");
-    const projectPms = run.projectId ? pmIdsByProject.get(run.projectId) : undefined;
-    if (projectPms) for (const agentId of projectPms) result.set(agentId, "working");
-  }
-
+  const selfIds = new Set(selfRunAgentIds ?? []);
+  for (const run of liveRuns ?? []) if (selfIds.has(run.agentId) && isWorkingLiveRun(run)) result.set(run.agentId, "working");
   for (const item of attentionItems ?? []) {
     if (!isOwnerInputRequest(item, now)) continue;
     const metadata = item.subject?.metadata;
     const originId = metadata?.createdByAgentId ?? metadata?.requestedByAgentId ?? metadata?.originAgentId;
     if (typeof originId === "string" && selfIds.has(originId)) result.set(originId, "needs_input");
-    const projectId = item.project?.id;
-    const projectPms = projectId ? pmIdsByProject.get(projectId) : undefined;
-    if (projectPms) for (const agentId of projectPms) result.set(agentId, "needs_input");
   }
-
   return result;
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatPmWorkerPolicyJson, pmWorkerPolicySchema, updatePmWorkerDocument, pmWorkerManagedBlock, renderPmWorkerPolicy, type PmWorkerPolicy } from "@paperclipai/shared";
-import { assertPmWorkerSelection } from "./pm-coordination-policy.js";
+import { assertMainWorkerSelection } from "./main-worker-dispatch.js";
 import { agentHost, bridgeWorkerModelPrefix, bridgeWorkerProvider, isPmWorkerAgent, projectSourceHost, workerModelChoices, workerPermissionChoices, workerSelectionOverrides, validateWorkerChoices } from "./pm-worker-options.js";
 import { sameHostCatalog } from "./pm-worker-policy.js";
 
@@ -16,7 +16,7 @@ describe("PM worker choices", () => {
       connectionId: workerId, grantId: choiceId };
     const selection = { id: choiceId, model: "gemini-4-argon-high", thinking: "high", permission: "full-access" as const, speed: "standard" as const, aiConnection };
     const agyPolicy = pmWorkerPolicySchema.parse({ ...policy, workers: [{ agentId: workerId, harness: "agy_local", selections: [selection] }] });
-    const result = assertPmWorkerSelection({ ...scope, delegation: agyPolicy }, workerId, { workerSelectionId: choiceId });
+    const result = assertMainWorkerSelection({ ...scope, delegation: agyPolicy }, workerId, { workerSelectionId: choiceId });
     expect(result).toMatchObject({ workerSelectionId: choiceId, aiConnection, adapterConfig: {
       model: selection.model, effort: "high", mode: "accept-edits", sandbox: false, dangerouslySkipPermissions: true, subscriptionOnly: true,
     } });
@@ -29,13 +29,13 @@ describe("PM worker choices", () => {
     expect(renderPmWorkerPolicy(agyPolicy, "main-v1")).toContain("Antigravity CLI");
   });
   it("resolves an omitted choice and an explicit ID to the same pinned task config", () => {
-    const defaults = assertPmWorkerSelection(scope, undefined, undefined);
-    expect(defaults).toEqual(assertPmWorkerSelection(scope, workerId, { workerSelectionId: choiceId }));
+    const defaults = assertMainWorkerSelection(scope, undefined, undefined);
+    expect(defaults).toEqual(assertMainWorkerSelection(scope, workerId, { workerSelectionId: choiceId }));
     expect(defaults.adapterConfig).toMatchObject({ model: "gpt-6.1-sol", modelReasoningEffort: "high", fastMode: true,
       permissionMode: "approve-reads", dangerouslyBypassApprovalsAndSandbox: false });
-    expect(() => assertPmWorkerSelection(scope, "pm", undefined)).toThrow();
-    expect(() => assertPmWorkerSelection(scope, workerId, { workerSelectionId: "00000000-0000-4000-8000-000000000003" })).toThrow();
-    expect(() => assertPmWorkerSelection(scope, workerId, { workerSelectionId: choiceId, adapterConfig: { env: { ESCALATE: "1" } } })).toThrow();
+    expect(() => assertMainWorkerSelection(scope, "pm", undefined)).toThrow();
+    expect(() => assertMainWorkerSelection(scope, workerId, { workerSelectionId: "00000000-0000-4000-8000-000000000003" })).toThrow();
+    expect(() => assertMainWorkerSelection(scope, workerId, { workerSelectionId: choiceId, adapterConfig: { env: { ESCALATE: "1" } } })).toThrow();
   });
   it("requires a real default and explicit permission", () => {
     expect(pmWorkerPolicySchema.safeParse(policy).success).toBe(true);
@@ -72,7 +72,6 @@ describe("PM worker choices", () => {
     expect(isPmWorkerAgent(plain)).toBe(true);
     for (const config of [{ role: "main" }, { provider: "gemini" }, { defaultWorker: "fast" }, { allowedWorkers: ["a"] }, { isolation: "worktree" }])
       expect(isPmWorkerAgent({ ...plain, adapterConfig: { ...plain.adapterConfig, ...config } })).toBe(false);
-    expect(isPmWorkerAgent({ ...plain, runtimeConfig: { workspaceBinding: { mode: "project_pm" } } })).toBe(false);
     expect(isPmWorkerAgent({ ...plain, runtimeConfig: { workspaceBinding: { mode: "fixed", hostId: "remote-host-a" } } })).toBe(false);
     expect(isPmWorkerAgent({ adapterType: "codex_local", adapterConfig: {} })).toBe(true);
     expect(isPmWorkerAgent({ adapterType: "gemini_local", adapterConfig: { provider: "antigravity" } })).toBe(false);
@@ -92,7 +91,17 @@ describe("PM worker choices", () => {
     expect(pmWorkerManagedBlock(updated)).toBe(renderPmWorkerPolicy(second));
     expect(() => pmWorkerManagedBlock(first + renderPmWorkerPolicy(policy))).toThrow("malformed");
   });
-  it("round trips purpose as JSON without granting authority or breaking managed markers", () => {
+  it("validates concurrent worker caps without changing the omitted default", () => {
+    expect(pmWorkerPolicySchema.parse(policy)).not.toHaveProperty("maxConcurrentWorkers");
+    for (const maxConcurrentWorkers of [1, 100]) {
+      expect(pmWorkerPolicySchema.parse({ ...policy, maxConcurrentWorkers }).maxConcurrentWorkers).toBe(maxConcurrentWorkers);
+    }
+    for (const maxConcurrentWorkers of [0, 101, 1.5, null, "2"]) {
+      expect(pmWorkerPolicySchema.safeParse({ ...policy, maxConcurrentWorkers }).success).toBe(false);
+    }
+  });
+
+  it("round trips purpose JSON and escapes its table projection without granting authority", () => {
     const annotated = structuredClone(policy);
     const purpose = '一般 coding | "review"\n<!-- paperclip:worker-policy:end -->';
     annotated.workers[0]!.selections[0]!.purpose = purpose;
@@ -100,8 +109,8 @@ describe("PM worker choices", () => {
     expect(JSON.parse(formatPmWorkerPolicyJson(parsed))).toEqual(parsed);
     const block = renderPmWorkerPolicy(parsed);
     expect(pmWorkerManagedBlock(block)).toBe(block);
-    expect(JSON.parse(block.split("```json\n")[1]!.split("\n```")[0]!)).toEqual(parsed);
-    expect(block).not.toContain("| Selection ID |");
+    expect(block).toContain("一般 coding &#124; \"review\" ");
+    expect(block).toContain("| 選項 ID |");
     expect(workerSelectionOverrides("codex_local", parsed.workers[0]!.selections[0]!))
       .toEqual(workerSelectionOverrides("codex_local", policy.workers[0]!.selections[0]!));
     annotated.workers[0]!.selections[0]!.purpose = "x".repeat(501);

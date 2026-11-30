@@ -102,7 +102,7 @@ import type {
   resolveExecutionWorkspaceReuseRequestForIssue,
 } from "./workspaces.js";
 import type { createHeartbeatLifecycle } from "./run-lifecycle.js";
-import { readPaperclipPmWorkspaceContext, readWorkspaceBinding, assertFixedWorkspacePolicy, isExternalWorkspaceTask, isFixedMainReview, appliedFixedWorkspaceStrategies } from "../agent-workspace-binding.js";
+import { readWorkspaceBinding, assertFixedWorkspacePolicy, isExternalWorkspaceTask, isFixedMainReview, appliedFixedWorkspaceStrategies } from "../agent-workspace-binding.js";
 import type {
   ParsedExecutionWorkspaceMode,
   ExecutionWorkspaceEnvironmentResolution,
@@ -242,13 +242,11 @@ async function prepareHeartbeatWorkspaceLocked(db: Db, input: HeartbeatWorkspace
   const providerApiPlacement = resolveProviderApiPlacement(input);
   const fresh = input.task.freshWorkspace?.mode === "fresh_isolated_workspace";
   const timeWorkspace = createHeartbeatPreparationTiming(run.id);
-  const fixedBinding = readWorkspaceBinding(agent.runtimeConfig, input.task.context);
+  const fixedBinding = readWorkspaceBinding(agent.runtimeConfig);
   // A shared CC Pocket worker on another Bridge host works in that host's copy of the task's source.
   const remoteWorkerHost = remoteBridgeWorkerHost(agent);
-  const pmCoordination = fixedBinding !== null && (agent.runtimeConfig?.workspaceBinding as { mode?: string } | undefined)?.mode === "project_pm"
-    && readPaperclipPmWorkspaceContext(input.task.context.paperclipPmWorkspace)?.role === "pm";
   const reviewHome = isFixedMainReview(agent, input.task.issueRef);
-  const preserveTaskWorkspace = pmCoordination || reviewHome;
+  const preserveTaskWorkspace = reviewHome;
   const {
     issueRef,
     issueId,
@@ -289,7 +287,6 @@ async function prepareHeartbeatWorkspaceLocked(db: Db, input: HeartbeatWorkspace
     && issueExecutionWorkspaceSettings?.sessionOnly === true
     && !input.reuse.persistedNativeExecutionInput?.binding.executionWorkspaceId);
   const sessionOnly = !managedWorkspace && (issueExecutionWorkspaceSettings?.sessionOnly === true
-    || Boolean(context.paperclipPmWorkspace)
     || (isMainAgent(agent) && (!issueRef || issueRef.conversationAgentId === agent.id)));
   if (sessionOnly) { context.sessionOnly = true; delete context.sharedCheckoutClaim; }
   const mainProjectId = mainAgentProjectId(agent);
@@ -348,7 +345,7 @@ async function prepareHeartbeatWorkspaceLocked(db: Db, input: HeartbeatWorkspace
     (effectiveExecutionWorkspaceMode === "shared_workspace" && resolveEffectiveWorkspaceStrategyType(requestedExecutionWorkspaceMode, mergedConfig) !== "project_primary")
   )) warnWorkspace("shared_worker_requires_project_workspace", "the shared worker prefers a project checkout or isolated worktree; using the resolved directory.");
   if (!managedWorkspace && !explicitSessionOnly && remoteWorkerHost && (fresh || useIsolatedTaskDirectory || !issueId || !issueRef?.projectWorkspaceId ||
-    effectiveExecutionWorkspaceMode !== "shared_workspace" || input.task.context.paperclipPmWorkspace ||
+    effectiveExecutionWorkspaceMode !== "shared_workspace" ||
     resolveEffectiveWorkspaceStrategyType(requestedExecutionWorkspaceMode, mergedConfig) !== "project_primary")) {
     warnWorkspace("remote_worker_requires_shared_source", `the worker on Bridge host ${remoteWorkerHost} uses the task's shared project source on that host.`);
   }
@@ -1113,7 +1110,7 @@ async function prepareHeartbeatWorkspaceLocked(db: Db, input: HeartbeatWorkspace
   // adapter, project or shared/isolated presentation mode. Remote storage and
   // plugin-owned workspaces keep their native writer/lease authority below.
   const hostPathAdmission = Boolean(issueId && !sessionOnly && !remoteAuthority && !pluginTaskWorkspace
-    && !pluginPrepared && !controllerOnly && !pmCoordination && !providerApiPlacement
+    && !pluginPrepared && !controllerOnly && !providerApiPlacement
     && hostProvisionDriver !== "sandbox");
   const claimHost = managedMarker?.hostId ?? remoteWorkerHost ?? fixedBinding?.hostId ?? null;
   const claimExecutionDirectory = async (cwd: string, preparingWorktree = false, recordedRecovery = false) => {

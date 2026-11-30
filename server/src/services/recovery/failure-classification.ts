@@ -87,6 +87,8 @@ export const TRANSIENT_RUN_FAILURE_CODES: ReadonlySet<string> = new Set<string>(
 
 export const DETERMINISTIC_RUN_FAILURE_CODES: ReadonlySet<string> = new Set<string>([
   "project_access_denied",
+  "legacy_pm_removed",
+  "native_runtime_context_invalid",
   "native_provider_model_rejected",
   "provider_tool_definition_invalid",
   "native_sandbox_disk_full",

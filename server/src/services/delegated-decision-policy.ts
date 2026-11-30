@@ -2,12 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { agents, companies, companyMemberships, heartbeatRuns, issues, projects, principalPermissionGrants, type Db } from "@paperclipai/db";
 import {
-  DECISION_DELEGATION_PERMISSION, delegatedDecisionScopeSchema, PROJECT_PM_DECISION_PERMISSION, projectPmDecisionScopeSchema,
+  DECISION_DELEGATION_PERMISSION, delegatedDecisionScopeSchema,
   type DecisionDelegationScope, type DelegatedDecisionContext,
   type HumanReservedDecisionReason, isUuidLike,
 } from "@paperclipai/shared";
 import { conflict, forbidden } from "../errors.js";
-import { pmCoordinationScope } from "./pm-coordination-policy.js";
 import { mainAgentProjectId } from "./main-agent-workers.js";
 import { persistActivity, publishActivity } from "./activity-log.js";
 
@@ -90,7 +89,7 @@ export async function saveDecisionDelegation(db: Db, input: {
     if ((oldScope?.revision ?? null) !== input.baseRevision) throw conflict("Decision delegation changed; reload its current revision");
     if (previous?.grantedByUserId && previous.grantedByUserId !== input.ownerUserId) throw forbidden("Only the granting Owner may change this delegation");
     const [agent] = await tx.select().from(agents).where(and(eq(agents.id, input.agentId), eq(agents.companyId, input.companyId))).limit(1);
-    if (!agent || agent.status === "terminated" || pmCoordinationScope(agent)) throw forbidden("The delegate must be a company agent outside the project PM role");
+    if (!agent || agent.status === "terminated") throw forbidden("The delegate must be a company agent available for delegation");
     const scope: DecisionDelegationScope = { version: 1, revision: randomUUID(),
       activatedAt: new Date().toISOString(), enabled: input.enabled, allowSelfApproval: input.allowSelfApproval, scopes: input.scopes };
     const values = { principalType: "agent", principalId: input.agentId, scope, grantedByUserId: input.ownerUserId, updatedAt: new Date() };
@@ -108,63 +107,9 @@ export async function saveDecisionDelegation(db: Db, input: {
 }
 
 
-export async function readProjectPmDecisionAuthority(db: Db, companyId: string, options: { includeDisabled?: boolean; lock?: boolean } = {}) {
-  const query = db.select().from(principalPermissionGrants).where(and(eq(principalPermissionGrants.companyId, companyId),
-    eq(principalPermissionGrants.permissionKey, PROJECT_PM_DECISION_PERMISSION)));
-  const rows = await (options.lock ? query.for("share") : query);
-  if (!rows.length) return null;
-  if (rows.length !== 1) throw conflict("Ambiguous project PM decision authority");
-  const row = rows[0]!, parsed = projectPmDecisionScopeSchema.safeParse(row.scope);
-  if (!parsed.success || row.principalType !== "user" || row.principalId !== row.grantedByUserId || !row.grantedByUserId)
-    throw forbidden("Invalid Owner project PM authority");
-  if (!options.includeDisabled && (!parsed.data.enabled || Date.parse(parsed.data.activatedAt) > Date.now())) return null;
-  await assertDecisionDelegationOwner(db, companyId, row.grantedByUserId);
-  return { id: row.id, companyId, agentId: null, ownerUserId: row.grantedByUserId, scope: parsed.data };
-}
-
-export async function saveProjectPmDecisionAuthority(db: Db, input: {
-  companyId: string; ownerUserId: string; baseRevision: string | null; enabled: boolean;
-  allowSelfApproval: boolean; projectIds: string[]; scopes: Array<"task_decisions" | "ordinary_operations" | "external_writes" | "general_approvals">; reason: string;
-}) {
-  let publication: Parameters<typeof publishActivity>[0] | undefined;
-  const result = await db.transaction(async tx => {
-    const database = tx as unknown as Db;
-    await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, input.companyId)).for("update");
-    await assertDecisionDelegationOwner(database, input.companyId, input.ownerUserId);
-    const previous = await readProjectPmDecisionAuthority(database, input.companyId, { includeDisabled: true });
-    if ((previous?.scope.revision ?? null) !== input.baseRevision) throw conflict("Project PM authority revision changed");
-    if (previous && previous.ownerUserId !== input.ownerUserId) throw forbidden("Only the granting Owner may change this authority");
-    const companyProjects = await tx.select({ id: projects.id }).from(projects).where(eq(projects.companyId, input.companyId));
-    const companyAgents = await tx.select().from(agents).where(eq(agents.companyId, input.companyId));
-    for (const projectId of input.projectIds) {
-      if (!companyProjects.some(p => p.id === projectId) || companyAgents.filter(a => pmCoordinationScope(a)?.projectId === projectId).length !== 1)
-        throw forbidden("Each authorized project requires exactly one current company PM");
-    }
-    const scope = projectPmDecisionScopeSchema.parse({ version: 1, revision: randomUUID(), activatedAt: new Date().toISOString(),
-      enabled: input.enabled, allowSelfApproval: input.allowSelfApproval, projectIds: input.projectIds, scopes: input.scopes });
-    const values = { principalType: "user", principalId: input.ownerUserId, scope, grantedByUserId: input.ownerUserId, updatedAt: new Date() };
-    const [saved] = previous
-      ? await tx.update(principalPermissionGrants).set(values).where(eq(principalPermissionGrants.id, previous.id)).returning()
-      : await tx.insert(principalPermissionGrants).values({ ...values, companyId: input.companyId, permissionKey: PROJECT_PM_DECISION_PERMISSION }).returning();
-    const activity = await persistActivity(database, { companyId: input.companyId, actorType: "user", actorId: input.ownerUserId,
-      action: "project_pm_authority.updated", entityType: "company", entityId: input.companyId,
-      details: { grantId: saved!.id, previousRevision: input.baseRevision, scope, reason: input.reason } });
-    publication = activity.publication;
-    return saved!;
-  });
-  if (publication) publishActivity(publication);
-  return result;
-}
-
 export async function readDecisionAuthority(db: Db, companyId: string, context: DelegatedDecisionContext, options: { lock?: boolean } = {}) {
-  if (context.authority !== "project_pm") return readDecisionDelegation(db, companyId, options);
-  const grant = await readProjectPmDecisionAuthority(db, companyId, options);
-  if (!grant || !context.projectId || !grant.scope.projectIds.includes(context.projectId) || context.delegateAgentId !== null) return null;
-  if (context.sourceIssueId) {
-    const [issue] = await db.select({ projectId: issues.projectId }).from(issues).where(and(eq(issues.id, context.sourceIssueId), eq(issues.companyId, companyId))).limit(1);
-    if (issue?.projectId !== context.projectId) return null;
-  }
-  return { ...grant, scope: { ...grant.scope, scopes: grant.scope.scopes as DecisionDelegationScope["scopes"] } };
+  if ("authority" in context) throw forbidden("Retired project PM decision authority", { code: "legacy_pm_removed" });
+  return readDecisionDelegation(db, companyId, options);
 }
 
 /** Facts here come from the persisted request/issue, never an agent-supplied risk rating. */

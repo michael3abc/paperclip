@@ -21,29 +21,22 @@ vi.mock("../api/sidebarPreferences", () => ({
 
 const COMPANY = "company-1";
 const USER = "user-1";
-const EXCLUDED = ["agent-excluded-1", "agent-excluded-2"];
 const projects = [{ id: "project-1" }, { id: "project-2" }, { id: "project-3" }] as Project[];
 const key = queryKeys.sidebarPreferences.projectOrder(COMPANY, USER);
 
 function stored(overrides: Partial<CompanySidebarPreference> = {}): CompanySidebarPreference {
   return {
     orderedIds: ["project-1", "project-2", "project-3"],
-    excludedPmStatusAgentIds: EXCLUDED,
     updatedAt: "2026-11-08T00:00:00.000Z" as unknown as CompanySidebarPreference["updatedAt"],
     ...overrides,
   };
 }
 
-describe("useProjectOrder and the stored PM status exclusions", () => {
+describe("useProjectOrder", () => {
   let root: Root;
   let host: HTMLDivElement;
   let client: QueryClient;
   let persistOrder: (ids: string[]) => void;
-  // Every value the exclusion list took in the cache, in order, so a transient
-  // clear between the optimistic write and the server answer cannot go unseen.
-  let observedExclusions: unknown[];
-  let unsubscribe: () => void;
-
   function Harness() {
     persistOrder = useProjectOrder({ projects, companyId: COMPANY, userId: USER }).persistOrder;
     return null;
@@ -74,112 +67,59 @@ describe("useProjectOrder and the stored PM status exclusions", () => {
     document.body.append(host);
     root = createRoot(host);
     client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-    observedExclusions = [];
-    unsubscribe = client.getQueryCache().subscribe((event) => {
-      if (event.type === "updated" && JSON.stringify(event.query.queryKey) === JSON.stringify(key)) {
-        observedExclusions.push((event.query.state.data as Partial<CompanySidebarPreference> | undefined)?.excludedPmStatusAgentIds);
-      }
-    });
+    client.setQueryData(queryKeys.auth.session, { user: { id: USER } });
     mockSidebarPreferencesApi.getProjectOrder.mockReset().mockResolvedValue(stored());
     mockSidebarPreferencesApi.updateProjectOrder.mockReset();
   });
 
   afterEach(() => {
-    unsubscribe();
     act(() => root.unmount());
     client.clear();
     host.remove();
   });
 
-  it("keeps the exclusion list in the cache while an order-only update is in flight", async () => {
-    let answer: (value: CompanySidebarPreference) => void = () => {};
+  it("optimistically updates order and replaces the cache with the server answer", async () => {
+    let answer!: (value: CompanySidebarPreference) => void;
     mockSidebarPreferencesApi.updateProjectOrder.mockReturnValue(
-      new Promise<CompanySidebarPreference>((resolve) => {
-        answer = resolve;
-      }),
+      new Promise<CompanySidebarPreference>((resolve) => { answer = resolve; }),
     );
     await mount();
-    expect(cached()?.excludedPmStatusAgentIds).toEqual(EXCLUDED);
-    observedExclusions.length = 0;
-
-    await act(async () => {
-      persistOrder(["project-3", "project-1", "project-2"]);
-    });
-
-    // Optimistic order, untouched exclusions, and a legacy order-only payload.
-    expect(cached()).toMatchObject({
-      orderedIds: ["project-3", "project-1", "project-2"],
-      excludedPmStatusAgentIds: EXCLUDED,
-    });
-    expect(mockSidebarPreferencesApi.updateProjectOrder).toHaveBeenCalledWith(COMPANY, {
-      orderedIds: ["project-3", "project-1", "project-2"],
-    });
-
-    // The server answers with the full stored row; it becomes the cache entry.
-    await act(async () => {
-      answer(stored({ orderedIds: ["project-3", "project-1", "project-2"] }));
-    });
+    const orderedIds = ["project-3", "project-1", "project-2"];
+    await act(async () => { persistOrder(orderedIds); });
+    expect(cached()?.orderedIds).toEqual(orderedIds);
+    expect(mockSidebarPreferencesApi.updateProjectOrder).toHaveBeenCalledWith(COMPANY, { orderedIds });
+    const response = stored({ orderedIds, updatedAt: null });
+    await act(async () => { answer(response); });
     await flush();
-    expect(cached()).toMatchObject({
-      orderedIds: ["project-3", "project-1", "project-2"],
-      excludedPmStatusAgentIds: EXCLUDED,
-    });
-    expect(observedExclusions.length).toBeGreaterThan(0);
-    for (const value of observedExclusions) expect(value).toEqual(EXCLUDED);
+    expect(cached()).toEqual(response);
   });
 
-  it("keeps the exclusion list when the order update fails; there is no rollback to clear it", async () => {
+  it("keeps the optimistic order when the server refuses an update", async () => {
     mockSidebarPreferencesApi.updateProjectOrder.mockRejectedValue(new Error("write refused"));
     await mount();
-    observedExclusions.length = 0;
-
-    await act(async () => {
-      persistOrder(["project-2", "project-3", "project-1"]);
-    });
+    const orderedIds = ["project-2", "project-3", "project-1"];
+    await act(async () => { persistOrder(orderedIds); });
     await flush();
-
     expect(mockSidebarPreferencesApi.updateProjectOrder).toHaveBeenCalledTimes(1);
-    expect(cached()?.excludedPmStatusAgentIds).toEqual(EXCLUDED);
-    expect(observedExclusions.length).toBeGreaterThan(0);
-    for (const value of observedExclusions) expect(value).toEqual(EXCLUDED);
+    expect(cached()?.orderedIds).toEqual(orderedIds);
   });
 
-  it("keeps an empty stored list empty rather than inventing exclusions", async () => {
-    mockSidebarPreferencesApi.getProjectOrder.mockResolvedValue(stored({ excludedPmStatusAgentIds: [] }));
-    mockSidebarPreferencesApi.updateProjectOrder.mockResolvedValue(stored({ excludedPmStatusAgentIds: [] }));
+  it("filters unknown projects and appends projects missing from the requested order", async () => {
+    mockSidebarPreferencesApi.updateProjectOrder.mockReturnValue(new Promise(() => {}));
     await mount();
-
-    await act(async () => {
-      persistOrder(["project-2", "project-1", "project-3"]);
+    await act(async () => { persistOrder(["unknown", "project-2"]); });
+    expect(mockSidebarPreferencesApi.updateProjectOrder).toHaveBeenCalledWith(COMPANY, {
+      orderedIds: ["project-2", "project-1", "project-3"],
     });
-    await flush();
-
-    expect(cached()?.excludedPmStatusAgentIds).toEqual([]);
   });
 
-  it("writes no exclusion list into a cache that never loaded, so readers treat it as unknown", async () => {
+  it("updates an unloaded cache without adding retired PM fields", async () => {
     mockSidebarPreferencesApi.getProjectOrder.mockReturnValue(new Promise(() => {}));
-    let answer: (value: CompanySidebarPreference) => void = () => {};
-    mockSidebarPreferencesApi.updateProjectOrder.mockReturnValue(
-      new Promise<CompanySidebarPreference>((resolve) => {
-        answer = resolve;
-      }),
-    );
+    mockSidebarPreferencesApi.updateProjectOrder.mockReturnValue(new Promise(() => {}));
     await mount();
     expect(cached()).toBeUndefined();
-
-    await act(async () => {
-      persistOrder(["project-2", "project-1", "project-3"]);
-    });
-
-    // Not an empty list: the field is absent, which the sidebar reads as "not known".
-    expect(cached()?.orderedIds).toEqual(["project-2", "project-1", "project-3"]);
-    expect(Array.isArray(cached()?.excludedPmStatusAgentIds)).toBe(false);
-
-    await act(async () => {
-      answer(stored({ orderedIds: ["project-2", "project-1", "project-3"] }));
-    });
-    await flush();
-    expect(cached()?.excludedPmStatusAgentIds).toEqual(EXCLUDED);
+    const orderedIds = ["project-2", "project-1", "project-3"];
+    await act(async () => { persistOrder(orderedIds); });
+    expect(cached()).toEqual({ orderedIds, updatedAt: null });
   });
 });

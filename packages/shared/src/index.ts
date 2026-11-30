@@ -1019,14 +1019,7 @@ export type {
   AgentProjectAccess,
   AgentRuntimeConfig,
   AgentFixedWorkspaceBinding,
-  AgentProjectPmWorkspaceBinding,
   AgentWorkspaceBinding,
-  ProjectPmRole,
-  ProjectPmWorkerIsolation,
-  PaperclipPmWorkspaceContext,
-  PmWorkspaceListing,
-  PmIntakeResult,
-  PmIntakeLookup,
   IssueContinueResult,
   AgentPublicIdentity,
   AgentInstructionsBundleMode,
@@ -2098,15 +2091,6 @@ export {
   agentRuntimeConfigSchema,
   agentWorkspaceBindingSchema,
   agentFixedWorkspaceBindingSchema,
-  agentProjectPmWorkspaceBindingSchema,
-  createPmIntakeSchema,
-  pmIntakeDedupeIdSchema,
-  type CreatePmIntake,
-  PM_INTAKE_SOURCES,
-  PROJECT_PM_WORKER_ISOLATIONS,
-  PROJECT_PM_MIN_WORKER_SLOTS,
-  PROJECT_PM_MAX_WORKER_SLOTS,
-  PROJECT_PM_DEFAULT_WORKER_SLOTS,
   builtInAgentEmptyMutationSchema,
   builtInAgentProvisionSchema,
   builtInAgentResetSchema,
@@ -3207,7 +3191,6 @@ export { readProviderFailure, type ProviderFailure } from "./provider-failure.ge
 export type { BoardBootstrap, BoardBootstrapSession } from "./types/board-bootstrap.js";
 export { readBoardBootstrap } from "./board-bootstrap.js";
 export * from "./push.js";
-export { pmInstructionLayout, requiredPmBundleFiles, type PmInstructionLayoutVersion } from "./pm-instruction-layout.js";
 export { pmWorkerPolicySchema, savePmWorkerPolicySchema, formatPmWorkerPolicyJson, renderPmWorkerPolicy, pmWorkerManagedBlock, updatePmWorkerDocument,
   PM_WORKER_HARNESSES, pmWorkerHarnessLabel, type PmWorkerHarness,
   type PmWorkerPolicy, type PmWorkerSelection, type PmWorkerCatalogEntry, type PmWorkerPolicyView, type SavePmWorkerPolicy, type PmWorkerDocumentLayout } from "./pm-worker-policy.js";

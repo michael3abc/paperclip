@@ -7,6 +7,7 @@ import * as runnerCheckpoint from "./native-runner-checkpoint.js";
 import * as harnessStorage from "./native-harness-backup-storage.js";
 import * as stagedAttachmentRecovery from "./native-staged-attachment-recovery.js";
 import * as controllerRecovery from "./native-controller-recovery.js";
+import * as executionReview from "./native-execution-review.js";
 import * as nativeSshCommandRunner from "./native-ssh-command-runner.js";
 import * as ownerProof from "../owner-proof.js";
 import { isSettledRemoteWarmControlState } from "./remote-warm-session-recovery.js";
@@ -556,6 +557,8 @@ beforeEach(() => {
   // The real selector/bootstrap proof is exercised with Postgres by the durable
   // discovery and diskless admission suites, not by this backend unit boundary.
   vi.spyOn(controllerRecovery, "resolveNativeControllerRecovery").mockResolvedValue({ kind: "no_prior_execution" });
+  // Review authorization has owned Postgres coverage in native-execution-review.test.ts.
+  vi.spyOn(executionReview, "prepareNativeExecutionReview").mockResolvedValue(null);
   state.drainMaintenance.mockReset().mockResolvedValue(undefined);
   usageRecorder.capture.mockReset().mockImplementation(async receipt => receipt);
   usageRecorder.create.mockReset().mockResolvedValue({ capture: usageRecorder.capture,
@@ -18023,6 +18026,15 @@ describe("runnerd provider runtime wiring", () => {
       process.env.PAPERCLIP_RUNNER_STATE_DIR = previousStateDirectory;
     }
     await rm(isolatedStateDirectory, { recursive: true, force: true });
+  });
+
+  it("binds execution review authority without a retired PM runtime policy", async () => {
+    const assignment = { stageId: "11111111-1111-4111-8111-111111111111", statusVersion: 2,
+      stateHash: "a".repeat(64), policyHash: "b".repeat(64) };
+    vi.mocked(executionReview.prepareNativeExecutionReview).mockResolvedValue(assignment);
+    await createRunnerdBackend({ db: leaseDb(execution), execution, runnerInstanceId: "runner-execution-review" });
+    expect(executionReview.prepareNativeExecutionReview).toHaveBeenCalledWith(expect.anything(), execution.binding);
+    expect(state.toolAuthorityDefinitions).toHaveBeenLastCalledWith(expect.objectContaining({ executionReview: assignment }));
   });
 
   function cursorCloudExecution(suffix: string): NativeExecutionInput {

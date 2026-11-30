@@ -49,8 +49,7 @@ import { hasUnverifiedNativeWorkspaceFinalizationOwner } from "../services/nativ
 import { monitorPoliciesEqual, applyActorMonitorScheduledBy, assertCanManageIssueMonitor, summarizeIssueMonitor } from "../services/issue-monitors.js";
 import type { IssuePrivacyConstraints, WithdrawIssueThreadInteraction } from "@paperclipai/shared";
 import { canActorReadHeartbeatRun } from "../services/heartbeat-run-privacy.js";
-import { currentPmCoordinationScope } from "../services/pm-coordination-policy.js";
-import { assertMainContinuation, assertPmContinuation, issueContinuationService, resolveMainContinuationWorkerSelection } from "../services/issue-continuations.js";
+import { assertMainContinuation, issueContinuationService, resolveMainContinuationWorkerSelection } from "../services/issue-continuations.js";
 import { mainAgentProjectId } from "../services/main-agent-workers.js";
 import { supersedePendingIssueAutomaticRetry } from "../services/automatic-retry-authority.js";
 import {
@@ -79,7 +78,6 @@ import { hasQueuedInteractionResponse } from "../services/queued-interaction-res
 import { deliverConversationComments, heldConversationComments, isConversation } from "../services/agent-conversations.js";
 import { assertOnboardingFirstTaskDependenciesAllowed } from "../services/onboarding-first-task-admission.js";
 import { resolveChatTaskAssignment } from "../services/chat-task-assignment.js";
-import { readProjectPmBinding } from "../services/agent-workspace-binding.js";
 import { issueRecoveryActionReadModel } from "../services/issue-recovery-actions.js";
 import { inspectWorkspaceSource } from "../services/workspace-source-inspection.js";
 import { getExecutionBlocker } from "../services/execution-blocker.js";
@@ -10007,9 +10005,7 @@ export function issueRoutes(
     // Saved cards are structural conversation data. Include their local
     // projection before first paint, independently of slow recovery, workspace
     // and related-task enrichment. This never refreshes external providers.
-    const coordinationOnly = req.actor.type === "agent" && req.actor.agentId && req.actor.companyId
-      ? await currentPmCoordinationScope(db, { agentId: req.actor.agentId, companyId: req.actor.companyId }) : null;
-    if (req.query.view === "core" || coordinationOnly) {
+    if (req.query.view === "core") {
       const core = await readIssueCore(issue, timing.time);
       await recordAgentChildTaskRead(db, req, issue);
       res.setHeader("Server-Timing", timing.header());
@@ -10173,7 +10169,6 @@ export function issueRoutes(
         issue.id,
         {
           agentId: req.body.agentId,
-          checkIntervalSec: req.body.checkIntervalSec,
           instructions: req.body.instructions,
           actor: {
             agentId: actor.agentId,
@@ -20116,25 +20111,13 @@ export function issueRoutes(
       if (resolved.ambiguous) throw conflict("Agent reference is ambiguous");
       if (!resolved.agent) throw notFound("Agent not found");
       const agent = resolved.agent;
-      const pmBinding = readProjectPmBinding(agent.runtimeConfig);
       const existing = await svc.getConversation(companyId, agent.id, req.actor.userId);
       if (existing && !(await assertIssueReadAllowed(req, res, existing))) return;
-      if (method === "post" && pmBinding && existing?.projectId && existing.projectId !== pmBinding.projectId) {
-        throw conflict("Chat belongs to a different project; reconcile the agent binding before sending work");
-      }
       if (existing || method === "get") {
-        if (existing && method === "post" && pmBinding && !existing.projectId) {
-          const updated = await svc.update(existing.id, { projectId: pmBinding.projectId });
-          await logActivity(db, { companyId, actorType: "user", actorId: req.actor.userId,
-            action: "issue.updated", entityType: "issue", entityId: existing.id,
-            details: { projectId: pmBinding.projectId, source: "project_agent_chat" } });
-          res.json(updated ? (await withConversationReadState(db, companyId, req.actor.userId, [updated]))[0] : null); return;
-        }
         res.json(existing ? (await withConversationReadState(db, companyId, req.actor.userId, [existing]))[0] : null); return;
       }
       const issue = await svc.create(companyId, {
         title: `Chat with ${agent.name}`, generateConversationTitle: true, assigneeAgentId: agent.id,
-        ...(pmBinding ? { projectId: pmBinding.projectId } : {}),
         conversationAgentId: agent.id, conversationUserId: req.actor.userId,
         conversationState: "waiting", status: "in_review", createdByUserId: req.actor.userId,
       });
@@ -20170,9 +20153,7 @@ export function issueRoutes(
       );
       if (!issue) return;
       const body = req.body as import("@paperclipai/shared").ContinueIssue;
-      const pm = req.actor.type === "agent" && req.actor.agentId && req.actor.companyId
-        ? await currentPmCoordinationScope(db, { agentId: req.actor.agentId, companyId: req.actor.companyId }) : null;
-      const [mainAgent] = req.actor.type === "agent" && !pm && req.actor.agentId
+      const [mainAgent] = req.actor.type === "agent" && req.actor.agentId
         ? await db.select().from(agents).where(and(eq(agents.id, req.actor.agentId), eq(agents.companyId, issue.companyId))) : [];
       // The main-handoff path continues a worker's task. A main continuing its own
       // task is an ordinary assignee continuation (Owner 2026-11-15, HOM-327).
@@ -20183,8 +20164,7 @@ export function issueRoutes(
         const runId = requireAgentRunId(req, res);
         if (!runId) return;
         const actorAgentId = req.actor.agentId;
-        if (pm) await assertPmContinuation(db, pm, issue.id, body, runId);
-        if (!actorAgentId || (!pm && !main && actorAgentId !== issue.assigneeAgentId)) {
+        if (!actorAgentId || (!main && actorAgentId !== issue.assigneeAgentId)) {
           res.status(403).json({
             error: "Only the issue's assignee agent or a board user can continue this issue",
             details: { issueId: issue.id, assigneeAgentId: issue.assigneeAgentId, actorAgentId: actorAgentId ?? null },
@@ -20299,7 +20279,7 @@ export function issueRoutes(
       }
       // Same gate as a comment with `resume: true`: low-trust actors, subtree
       // pause holds, unresolved blockers and non-resumable statuses are refused.
-      if (!(await assertExplicitResumeIntentAllowed(req, res, issue, { resumeIntent: true, authorizedPmId: pm?.agentId ?? main?.id }))) {
+      if (!(await assertExplicitResumeIntentAllowed(req, res, issue, { resumeIntent: true, authorizedPmId: main?.id }))) {
         await continuation.settle(receiptId, { status: issue.status as IssueContinueResult["status"], runId: null, outcome: "blocked", reason: "Current resume admission refused this operation" });
         return;
       }

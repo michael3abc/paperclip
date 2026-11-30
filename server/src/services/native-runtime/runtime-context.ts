@@ -9,7 +9,6 @@ import { boundRunIssueIdSql } from "../run-task-binding.js";
 import { isBrowserUseConnection } from "../browser-use-client.js";
 import { restConnectorFor } from "../connectors/rest-registry.js";
 import { createHash, randomUUID } from "node:crypto";
-import { pmCoordinationScope } from "../pm-coordination-policy.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { and, desc, eq } from "drizzle-orm";
@@ -397,10 +396,7 @@ export async function resolveNativeRuntimeMcpSnapshot(input: { db: Db; agent: Pi
 }
 
 export async function buildNativeRuntimeContext(input: { db: Db; agent: RuntimeAgent; runId: string; runtimeConfig: Record<string, unknown>; runtimeSkillEntries: PaperclipSkillEntry[]; instructionWorkingCopy?: { rootPath: string; entryPath: string; kind?: "agent_files" } }): Promise<NativeRuntimeContextSnapshot> {
-  const pm = pmCoordinationScope({ ...input.agent, runtimeConfig: input.agent.runtimeConfig ?? null });
   const preconfigured = input.runtimeConfig.homeMode === "preconfigured";
-  if (pm && preconfigured) throw new Error("PM coordination requires an isolated native runtime context");
-  if (pm && input.instructionWorkingCopy?.kind !== "agent_files") throw new Error("PM coordination requires a registered agent-directory working copy for controlled bundle reads and saves");
   const emptyMcpDigest = sha256("preconfigured");
   const [instructions, skills, mcp] = await Promise.all([
     measureRunPhase("runtime_context.instructions", () => materializeInstructionBundle(input.db, input.agent, input.instructionWorkingCopy?.kind === "agent_files")),
@@ -412,12 +408,6 @@ export async function buildNativeRuntimeContext(input: { db: Db; agent: RuntimeA
     instructions: { ...instructions, ...(input.instructionWorkingCopy ? { workingCopy: input.instructionWorkingCopy } : {}) },
     skills,
     mcp,
-    ...(pm ? { toolPolicy: { kind: "project_pm" as const, version: 2 as const,
-      ...(pm.instructionLayout === "compact-v1" ? { instructionLayout: "compact-v1" as const } : {}),
-      // Source reads use read_project_file/search_project_files, which check
-      // current project ownership, including nested projects and symlink aliases.
-      // A provider-native recursive reader cannot enforce those dynamic bounds.
-      readRoots: [...new Set([instructions.bundle.rootPath, ...(input.instructionWorkingCopy ? [input.instructionWorkingCopy.rootPath] : [])])] } } : {}),
     ...(input.runtimeConfig.paperclipConnectionInstructions ? {
       connectionInstructions: input.runtimeConfig.paperclipConnectionInstructions as { text: string; digest: string },
     } : {}),

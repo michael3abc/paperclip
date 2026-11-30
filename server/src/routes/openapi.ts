@@ -160,7 +160,6 @@ import {
   createApprovalSchema,
   resolveApprovalSchema,
   updateDecisionDelegationSchema,
-  updateProjectPmDecisionAuthoritySchema,
   requestApprovalRevisionSchema,
   cancelApprovalSchema,
   resubmitApprovalSchema,
@@ -375,9 +374,7 @@ import {
   resolveChatPublicationSchema,
   replaceChatEndpointResourcesSchema,
   updateChatEndpointSchema,
-  // Project PM (PM v2)
   continueIssueSchema,
-  createPmIntakeSchema,
 } from "@paperclipai/shared";
 import { aggregatorAppsSyncSchema, aggregatorAppsRefreshSchema, arcadeDiscoverySetupSchema } from "@paperclipai/shared/aggregator-apps";
 import { composioAppsSyncSchema, composioAppsRefreshSchema, composioAppSetupSchema, composioAppAccountSchema } from "@paperclipai/shared/composio-app-setup";
@@ -1518,8 +1515,6 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "GET /api/issues/{id}/chat-handoffs",
   "GET /api/companies/{companyId}/attention/history",
   "GET /api/companies/{companyId}/attention/run-history",
-  "GET /api/companies/{companyId}/attention/summary",
-  "GET /api/companies/{companyId}/attention/tasks",
   "POST /api/companies/{companyId}/attention/{sourceKind}/{sourceId}/claim",
   "POST /api/companies/{companyId}/attention/{sourceKind}/{sourceId}/close",
   "POST /api/companies/{companyId}/attention/{sourceKind}/{sourceId}/transfer",
@@ -4161,14 +4156,14 @@ registry.registerPath({
 const agentProjectAccessResponse = z.object({ projectIds: z.array(z.string().uuid()), canManage: z.boolean() });
 registry.registerPath({
   method: "get", path: "/api/agents/{id}/worker-policy", tags: ["agents"],
-  summary: "Read a project PM's worker policy, document path/revision and available worker choices",
-  description: "Requires agent configuration read access. Returns documentPath (PROJECT.md for compact-v1, otherwise WORKERS.md), its documentHash, and warnings for out-of-sync policies without migrating or dispatching work. Model choices identify existing installed AI connections and use their routed catalogs.",
+  summary: "Read a project main's worker policy, document path/revision and available worker choices",
+  description: "Requires agent configuration read access. Returns documentPath (PROJECT.md), its documentHash, and warnings for out-of-sync policies without migrating or dispatching work. Model choices identify existing installed AI connections and use their routed catalogs.",
   request: { params: z.object({ id: z.string() }) },
   responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 422: r.unprocessable },
 });
 registry.registerPath({
   method: "put", path: "/api/agents/{id}/worker-policy", tags: ["agents"],
-  summary: "Save a project PM's worker choices and managed instruction block",
+  summary: "Save a project main's worker choices and managed instruction block",
   description: "Requires board access and agent/instruction management authority. Compares the policy revision and document hash; preserves existing tasks, sessions and holds. Worker options may pin an existing explicit AI connection; sharing and installation are checked without creating credentials or grants.",
   request: { params: z.object({ id: z.string() }), body: jsonBody(savePmWorkerPolicySchema) },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict, 422: r.unprocessable },
@@ -5147,7 +5142,7 @@ registry.registerPath({
   tags: ["issues"],
   summary: "Continue an issue with its assignee agent",
   description:
-    "Continues the original task assignee or current formal reviewer. The current project PM must send idempotencyKey, observedStatusVersion and observedRunId and cannot reopen completed/cancelled/backlog tasks. " +
+    "Continues the original task assignee or current formal reviewer under the existing status and permission gates. " +
     "The project's lead main may continue its worker's task from any current run of that main: send commentId (a nonempty comment this main wrote on the task; no onBehalfOfUserId) and idempotencyKey. " +
     "A done task, or one the worker or system cancelled, is reopened and its worker woken; an Owner-cancelled task, a paused/archived project, an Agent Chat issue or a newer human comment on the task refuses. " +
     "While its worker runs, a new main handoff defaults to same-turn steer; deliveryMode=queue and already queued comments retain their delivery boundary. Unknown or rejected delivery never queues or resends the comment. " +
@@ -5187,88 +5182,6 @@ registry.registerPath({
   summary: "Inspect an original continuation receipt without replay",
   request: { params: z.object({ id: z.string(), receiptId: z.string().uuid() }) },
   responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
-});
-
-registry.registerPath({
-  method: "post",
-  path: "/api/agents/{pmAgentId}/pm-intake",
-  tags: ["agents"],
-  summary: "Post an owner receipt into a project PM's inbox",
-  description:
-    "Adds one comment, deduplicated by dedupeId, to the PM's inbox issue and wakes the PM with reason pm_intake. " +
-    "Callable by a board user of the company or an agent in the PM's reportsTo chain. " +
-    "409 pm_inbox_missing when the PM has no inbox; 422 project_pm_inbox_invalid or pm_intake_marker_in_text.",
-  request: {
-    params: z.object({ pmAgentId: z.string() }),
-    body: jsonBody(createPmIntakeSchema),
-  },
-  responses: {
-    201: r.ok(z.object({
-      status: z.literal("created"),
-      commentId: z.string(),
-      issueId: z.string(),
-      runId: z.string().nullable(),
-      dedupeId: z.string(),
-    })),
-    200: r.ok(z.object({
-      status: z.literal("duplicate"),
-      commentId: z.string(),
-      issueId: z.string(),
-      dedupeId: z.string(),
-    })),
-    401: r.unauthorized,
-    403: r.forbidden,
-    404: r.notFound,
-    409: r.conflict,
-    422: r.unprocessable,
-  },
-});
-
-registry.registerPath({
-  method: "get",
-  path: "/api/agents/{pmAgentId}/pm-intake/{dedupeId}",
-  tags: ["agents"],
-  summary: "Look up an owner receipt in a project PM's inbox",
-  request: { params: z.object({ pmAgentId: z.string(), dedupeId: z.string() }) },
-  responses: {
-    200: r.ok(z.object({
-      status: z.literal("found"),
-      commentId: z.string(),
-      issueId: z.string(),
-      createdAt: z.string(),
-    })),
-    401: r.unauthorized,
-    403: r.forbidden,
-    404: { description: "Agent not found, or { status: \"not_found\" } when the receipt is absent" },
-    409: r.conflict,
-    422: r.unprocessable,
-  },
-});
-
-registry.registerPath({
-  method: "get",
-  path: "/api/companies/{companyId}/pm-workspaces",
-  tags: ["agents"],
-  summary: "List project PM agents and their workspace bindings",
-  request: { params: z.object({ companyId: z.string() }) },
-  responses: {
-    200: r.ok(z.array(z.object({
-      agentId: z.string(),
-      agentName: z.string(),
-      status: z.string(),
-      projectId: z.string(),
-      projectName: z.string().nullable(),
-      agentHome: z.string(),
-      workerRoot: z.string(),
-      workerHostId: z.string().optional(),
-      pmHome: z.string().optional(),
-      workerIsolation: z.enum(["shared", "worktree"]),
-      workerSlots: z.number().int(),
-      inboxIssueId: z.string().nullable(),
-    }))),
-    401: r.unauthorized,
-    403: r.forbidden,
-  },
 });
 
 registry.registerPath({
@@ -5755,7 +5668,7 @@ registry.registerPath({
 });
 
 for (const [suffix, summary] of [
-  ["sessions", "List readable task execution sessions and project PMs"],
+  ["sessions", "List readable task execution sessions"],
   ["work-products", "List readable non-file work products and review decisions"],
 ] as const) {
   registry.registerPath({
@@ -6409,19 +6322,6 @@ registry.registerPath({
   summary: "Replace decision delegation at its current revision (granting human Owner only)",
   description: "Applies only to new requests. Replaced grants invalidate outstanding agent decisions; they never approve or replay old work. Agents cannot call this operation.",
   request: { params: z.object({ companyId: z.string() }), body: jsonBody(updateDecisionDelegationSchema) },
-  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 409: r.conflict },
-});
-
-registry.registerPath({
-  method: "get", path: "/api/companies/{companyId}/project-pm-decision-authority", tags: ["approvals"],
-  summary: "Read independent Owner-issued project PM decision authority (human board only)",
-  request: { params: z.object({ companyId: z.string() }) }, responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
-});
-registry.registerPath({
-  method: "put", path: "/api/companies/{companyId}/project-pm-decision-authority", tags: ["approvals"],
-  summary: "Replace bounded project PM decision authority at its revision (granting human Owner only)",
-  description: "New decisions only; independent of company delegate availability. Does not grant execution, expand resources, bypass human gates or replay history.",
-  request: { params: z.object({ companyId: z.string() }), body: jsonBody(updateProjectPmDecisionAuthoritySchema) },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 409: r.conflict },
 });
 
@@ -7902,7 +7802,7 @@ registry.registerPath({
   method: "put",
   path: "/api/companies/{companyId}/sidebar-preferences/me",
   tags: ["sidebar"],
-  summary: "Update your sidebar preferences for the company; only the fields sent change (orderedIds and/or excludedPmStatusAgentIds)",
+  summary: "Update your sidebar preferences for the company; replace the project order (orderedIds)",
   request: {
     params: z.object({ companyId: z.string() }),
     body: jsonBody(upsertCompanySidebarPreferenceSchema),

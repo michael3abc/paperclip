@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { aiConnectionBindingSchema } from "./ai-connections.js";
-import type { PmInstructionLayoutVersion } from "./pm-instruction-layout.js";
 
 /**
  * Shared worker harnesses. `ccpocket_bridge` is admitted only as a plain Bridge shared worker (provider
@@ -33,6 +32,7 @@ export const pmWorkerSelectionSchema = z.object({
 export const pmWorkerPolicySchema = z.object({
   version: z.literal(2),
   defaultSelectionId: z.string().uuid(),
+  maxConcurrentWorkers: z.number().int().min(1).max(100).optional(),
   workers: z.array(z.object({
     agentId: z.string().uuid(),
     harness: z.enum(PM_WORKER_HARNESSES),
@@ -69,7 +69,7 @@ export interface PmWorkerCatalogEntry {
   models: { aiConnection?: PmWorkerSelection["aiConnection"]; id: string; label: string; thinking: string[]; speeds: PmWorkerSelection["speed"][] }[];
 }
 export interface PmWorkerPolicyView {
-  documentPath: "WORKERS.md" | "PROJECT.md";
+  documentPath: "PROJECT.md";
   policy: PmWorkerPolicy | null;
   revision: string | null;
   documentHash: string | null;
@@ -88,30 +88,16 @@ export function formatPmWorkerPolicyJson(policy: PmWorkerPolicy): string {
   })) }, null, 2).replace(/</g, "\\u003c");
 }
 
-/** Worker table layouts: the PM instruction layouts plus the main agent's PROJECT.md table, which lists option IDs. */
-export type PmWorkerDocumentLayout = PmInstructionLayoutVersion | "main-v1";
+/** The main agent's PROJECT.md worker table lists option IDs. */
+export type PmWorkerDocumentLayout = "main-v1";
 
 /** This projection is explanatory; only the Owner-owned policy grants dispatch. */
-export function renderPmWorkerPolicy(policy: PmWorkerPolicy, layout?: PmWorkerDocumentLayout): string {
+export function renderPmWorkerPolicy(policy: PmWorkerPolicy, _layout?: PmWorkerDocumentLayout): string {
   const cell = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\|/g, "&#124;").replace(/[\r\n]+/g, " ");
-  if (layout === "main-v1") {
-    return [PM_WORKERS_START, "## Worker 選用", "Owner 在 Agent 設定維護此表。派 worker 任務時以 assigneeAdapterOverrides.workerSelectionId 指定選項 ID（省略則用預設）；做法見 paperclip skill。",
-      "| 選項 ID | 用途 | Worker | 模型 | 思考程度 | 速度 | 預設 |", "| --- | --- | --- | --- | --- | --- | --- |",
-      ...policy.workers.flatMap(worker => worker.selections.map(choice =>
-        `| ${[choice.id, choice.purpose ?? "", pmWorkerHarnessLabel(worker.harness, choice.model), choice.model, choice.thinking ?? "auto", choice.speed, choice.id === policy.defaultSelectionId ? "是" : ""].map(cell).join(" | ")} |`)),
-      PM_WORKERS_END].join("\n");
-  }
-  if (layout === "compact-v1") {
-    return [PM_WORKERS_START, "## Worker 選用", "平台維護此表；派工時查詢目前選項與可用性。",
-      "| 用途 | Worker | 模型 | 思考程度 | 速度 | 預設 |", "| --- | --- | --- | --- | --- | --- |",
-      ...policy.workers.flatMap(worker => worker.selections.map(choice =>
-        `| ${[choice.purpose ?? "", pmWorkerHarnessLabel(worker.harness, choice.model), choice.model, choice.thinking ?? "auto", choice.speed, choice.id === policy.defaultSelectionId ? "是" : ""].map(cell).join(" | ")} |`)),
-      PM_WORKERS_END].join("\n");
-  }
-  return [PM_WORKERS_START, "## Worker selections (managed by Agent settings)",
-    "Select a listed choice using assigneeAdapterOverrides.workerSelectionId. Omit selection to use the default. These settings apply only to new tasks.",
-    "Only this managed JSON is current. Older model tables outside this section are historical. Purpose describes intended use and does not grant permissions.",
-    "```json", formatPmWorkerPolicyJson(policy), "```",
+  return [PM_WORKERS_START, "## Worker 選用", "Owner 在 Agent 設定維護此表。派 worker 任務時以 assigneeAdapterOverrides.workerSelectionId 指定選項 ID（省略則用預設）；做法見 paperclip skill。",
+    "| 選項 ID | 用途 | Worker | 模型 | 思考程度 | 速度 | 預設 |", "| --- | --- | --- | --- | --- | --- | --- |",
+    ...policy.workers.flatMap(worker => worker.selections.map(choice =>
+      `| ${[choice.id, choice.purpose ?? "", pmWorkerHarnessLabel(worker.harness, choice.model), choice.model, choice.thinking ?? "auto", choice.speed, choice.id === policy.defaultSelectionId ? "是" : ""].map(cell).join(" | ")} |`)),
     PM_WORKERS_END].join("\n");
 }
 

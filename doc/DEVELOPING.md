@@ -24,8 +24,8 @@ fallback. Catalog queries resolve the dispatch owner's host before probing.
 Routing and admission live in `services/bridge-worker-routing.ts` and
 `services/heartbeat/bridge-worker-routing.ts`; heartbeat only coordinates them.
 No schema migration or Bridge restart is required. Verify with the routing unit
-suite, PM worker policy/catalog suites and the assembled heartbeat project-PM
-workspace suite, including concurrent tasks on both remote hosts and per-host queue promotion.
+suite, main worker policy/catalog suites and heartbeat queue tests, including
+concurrent tasks on both remote hosts and per-host queue promotion.
 Use owned PostgreSQL and the release-bound related selector.
 
 ## Durable stop settlement
@@ -3744,16 +3744,13 @@ Networking behavior for this smoke script:
 
 See [execution GitHub identity](execution-github-identity.md) for the operation-time credential contract, continuation rules, runtime rollout, and acceptance-test requirements.
 
-### Project PM sidebar verification
+### Agent sidebar verification
 
-Qualify the active CoordinatorSidebar as well as plain and production SidebarAgents.
-They share useProjectPmSidebarStatus, with known binding, preference and complete
-attention snapshots required before showing status. Test quiet initial loading,
-reported first errors, retained data on refetch errors, shared-worker project
-attribution, orange needs input priority, exclusions and unchanged navigation. The complete
-feed uses coordinatorAttentionQueryKey (not a second sidebar key); test a sidebar
-and page mounted together and attention-prefix invalidation issuing one request.
-The count-only summary remains separate. No PM bindings means no full-feed fetch.
+Qualify CoordinatorSidebar and both SidebarAgents variants. They share
+useAgentSidebarStatus. Test own-run working status, pending Owner requests,
+retained attention data on refetch errors and unchanged navigation. The complete
+feed shares coordinatorAttentionQueryKey and attention-prefix invalidation;
+count-only summaries remain separate. No listed agents means no status feed read.
 
 Focused checks from the repository root:
 
@@ -3766,14 +3763,8 @@ node --test scripts/check-maps.test.mjs scripts/storybook-catalog.test.mjs scrip
 pnpm --dir ui build
 ```
 
-Render coordinator-tasks-design (AllTasks/NeedsAttention/NoResults) with the existing
-owned Storybook server. Its exact GET pm-workspaces default fixture is empty; the
-production fixture does not prove live permissions or status colors. Use component
-tests for deterministic colors and a read-only production dashboard observation
-for actual bindings/preferences/attention/live-runs and every rendered row. Capture
-those responses from the page itself, including its leader-owned live-runs request;
-separate blocked writes, realtime events and empty-state evidence. Do not manufacture
-production tasks or replace a failed observation with a helper-only success.
+Use component tests for deterministic working/pending states. Production
+observations remain read-only; do not create tasks or wake real agents for tests.
 
 ### Agent persona Storybook
 
@@ -4546,38 +4537,24 @@ follow a task/chat/decision notification back through login, update the Service
 Worker, then sign out and switch accounts. Record physical receipt separately
 from provider submission. Never claim end-to-end acceptance before this run.
 
-### PM Retry workspace preparation
+### Main worker settings and dispatch
 
-> Liveness-first: `fixed_workspace_policy_conflict` no longer fails a run (mismatches are
-> logged only), so a PM Retry reuses its task-owned home without the settled pre-provider
-> condition below.
-
-A zero-slot PM retains its task-owned local home when a deliberate Retry follows
-a settled `fixed_workspace_policy_conflict` before any provider execution. The
-continuation resolver verifies current PM identity/home, task ownership, no provider
-receipts or leases for the failed attempt, and cleanup of earlier home users. It
-records `reuse_current_workspace` on the new retry receipt. Explicit fresh-workspace
-requests are preserved; shared workers and unknown or unsettled attempts do not use
-this path. Normal preparation still enforces trust, external-task isolation and
-environment policy. Original failed attempts and issue history remain unchanged.
-
-PM worker options may pin an existing explicit AI connection alongside their model.
+Main worker options may pin an existing explicit AI connection alongside their model.
 Worker catalogs use that connection's routed models, not a global official-provider
 catalog. Only connections already installed for the worker and available to the
 editing Owner may be selected. Saves validate sharing without reading credentials;
 new tasks persist the selected binding with their adapter overrides and normal
-managed-AI preparation rechecks the actual responsible user's access. The PM review
-must not inherit worker overrides. No connection, grant, secret, or shared worker
-configuration is created or changed by a worker-policy save. Keep the managed JSON
+managed-AI preparation rechecks the actual responsible user's access. Main turns must not inherit worker overrides. No connection, grant, secret, or shared worker
+configuration is created or changed by a worker-policy save. Keep the managed PROJECT.md
 projection and unique default consistent, retain old task settings and reject
 unavailable connections/models explicitly. Model choices show their connection;
 identical model IDs on different accounts remain distinct choices.
 
-PM `create_task` dispatch carries `assigneeAdapterOverrides`, `executionPolicy`,
+Main `create_task` dispatch carries `assigneeAdapterOverrides`, `executionPolicy`,
 `workspaceSelection`, `executionWorkspacePreference` and `executionWorkspaceSettings`
 through the live protocol action schema. Keep that schema aligned with the semantic
 action documentation catalog and test the actual exported provider catalog. These
-fields still pass the server's issue validators, PM worker selection, project/workspace
+fields still pass the server's issue validators, main worker selection, project/workspace
 scope and review enforcement; advertising them does not grant additional authority.
 
 > Liveness-first: the selection and shared-checkout rules in the next two paragraphs
@@ -4610,24 +4587,10 @@ allocation keeps its actual `writerRunId` and save reservation; that exact resou
 constraint does not reserve a shared host path. Platform copyback rejects conflicts
 and preserves private rescue instead of replacing collaborators' files.
 
-Read-only source tools share the source without writer ownership. For fixed-version
-review, `read_project_file` accepts a full `commit` SHA and reads a bounded regular
-Git blob without changing HEAD, files or Git index. PM read tools also accept
-one `projectWorkspaceId` or `executionWorkspaceId`, checked against the same company
-and project; task-workspace reads retain issue privacy. Owner-authorized project
-reads include `.env`, dotfiles, credential files and Git configuration. Never copy
-credential values into reports, comments or repository changes. The reader resolves
-registered project/source/task roots once per request. An explicitly selected,
-authorized project source may share its exact canonical root with another project
-in the same company; implicit workerRoot reads do not acquire that grant. Foreign
-nested roots, cross-company same-root registrations and escaping aliases remain
-denied, including search and fixed-commit reads. The reader rechecks the opened
-inode. Definite HTTP 403 and filesystem permission failures settle as
-`runner_bridge_read_forbidden` with source-selection guidance, without private paths.
-Native provider readers cover instruction
-bundles only; project content uses the server-owned tools so a broad home root cannot
-bypass project ownership. A prompt that calls a task read-only cannot reduce its
-actual tool permissions or grant additional filesystem access.
+Legacy PM-only project read tools are removed. Ordinary source readers retain
+their company, project and issue authorization and bounded file/commit reads.
+Never copy credential values into reports, comments or repository changes.
+
 Main-managed trees never enter the terminal/idle reaper. Main explicitly converges,
 merges, reopens or retires them through generation-bound operation receipts; merge
 and removal are separate. Before removal verify current HEAD ancestry, private
@@ -4640,42 +4603,10 @@ PM `list_agents` includes `dispatchReadiness`: policy revision/version, current
 default, managed document synchronization and bounded per-selection readiness.
 It reads current saved metadata on demand, performs no background polling and
 does not claim a provider has started. Private worker configuration remains hidden.
-The Owner may select `runtimeConfig.pmInstructionLayout=compact-v1` for an
-individual coordination PM. Prepare all three files before saving that config:
-`AGENTS.md` and `PROJECT.md` are required reads each run; `MEMORY.md` is optional
-until relevant. The agent may save its own project prose and memory through the
-existing receipt-bearing bundle tools. The entry and generated model table stay
-protected. Worker settings project a short table into `PROJECT.md`, returning
-`documentPath` alongside its hash; full selection IDs and connections remain in
-the policy returned by `list_agents`. The existing split layout uses `WORKERS.md`.
-Changing the layout requires a human configuration revision and a matching saved
-model projection. It participates in native session compatibility. Migration
-backs up files outside the bundle, writes support files before the entry, changes
-the layout with configuration CAS, then removes old files with hash-checked APIs
-while the target is idle and its instruction collection is settled. A version
-conflict stops the migration; it never resumes tasks or changes decision grants.
-Use `GET /api/projects/{id}/sessions` for own-project, issue-authorized execution
-diagnostics. Its additive `diagnostics` projection contains a failure category,
-tri-state provider-start evidence, confirmed/not-started/unknown stop evidence and
-a fixed recovery summary. That summary endpoint does not return raw errors/results/logs.
-For full project context, PMs can read recent/single comments, document revisions,
-recovery and blocker/wake diagnostics, issue execution, and bound heartbeat-run
-metadata/events/logs through their existing GET routes. Underlying issue privacy,
-company access and response redaction still apply. These reads grant no recovery,
-restart, service control or management writes. `search_api` includes this scope and
-points to the available source/decision tools instead of management configuration. A terminal
-run or absent PID alone is not stop proof. PM dispatch errors preserve public
-domain codes, including `PM_PROJECT_WORKSPACE_REQUIRED` and `PM_WORKSPACE_POLICY_CONFLICT`.
-When an API response is externalized, PM asset reads require a response reservation
-bound to the same company/project and retain issue/responsible-user authorization.
-Registered project attachments and other same-project workers' captured results
-are readable. Foreign-project and unbound assets remain denied; the content service
-rechecks captured-run project ownership even when the PM originally made the capture. A PM review can persist
-its own home for run recovery, but must not rebind the implementation task or
-prepare its repositories in that home. This includes configured sibling sources
-when a cached PM home retains project/source metadata: skip their preparation,
-not the worker publication authorization. The original worker worktree remains the
-task workspace across review and subsequent revision.
+The retired compact/split PM layouts, PM bundle/project read tools and PM review
+homes are removed. Main worker settings use the managed PROJECT.md table; main
+turns do not inherit worker overrides. Project session diagnostics retain the
+existing issue privacy and response redaction checks.
 
 Execution-policy review stages and native completion-review interactions have
 different durable identities. Runner advertises `resolve_review` to a zero-slot
@@ -4703,7 +4634,7 @@ catalog filtering is not authorization. The formal delegated approval bridge adm
 only approve/reject with the current assigned delegation revision and a decision
 note; the existing approval service rechecks the grant and reserved human decisions.
 Regression
-coverage is in `native-execution-review.test.ts` and `pm-coordination.test.ts`.
+coverage is in `native-execution-review.test.ts`.
 
 A shutdown transport failure can leave an accepted review result and saved choice
 after heartbeat cleanup releases the issue lock. Workspace repair reuses the same
@@ -4761,23 +4692,13 @@ Roll out capability before activating the grant. Qualify Claude and Codex native
 paths and Dot acceptance/return on isolated tasks, with no real spend or external
 effects. Back up bundles outside their active roots and update through the native
 revision/hash APIs, support files before entry. Preserve current worker model and
-AI-connection selections. Update momo's delegate scope and PM/worker routing
+AI-connection selections. Update momo's delegate scope and main/worker routing
 instructions only after the deployed tools are available. Skipped or unobserved
 checks remain explicitly unverified; previous release waivers do not apply.
 
 
-Independent project PM decisions use GET/PUT
-`/api/companies/:companyId/project-pm-decision-authority`. A human Owner saves a
-revision-checked project list and decision scopes; the grant is stored separately
-from `company:delegate_decisions` and never enables momo or depends on Dot.
-Current zero-slot PM identity and source project are checked again at resolution
-and provider delivery. New ordinary approvals, worker questions/plan Allow and
-PM self-proposals may route to that PM. Explicit human, account/security,
-sensitive export and destructive gates remain human; hiring and budget overrides
-are excluded. Existing worker/model/resource admission still applies. A PM grant
-cannot be issued by Markdown or an agent, and changing it never rebinds old
-requests. A PM escalation reaches the Owner; cross-project coordination may use
-momo separately under its existing authority.
+Project PM decision authority is removed; its former endpoints return 404.
+Project mains retain the ordinary delegated-decision and human approval rules.
 
 Workspace-only PATCHes skip execution-stage transitions. They cannot normalize
 blocked pending-review tasks into `in_review` or clear their review state. Normal
@@ -4796,27 +4717,13 @@ issue stage even without an old executionStage envelope. Require the same active
 run/assignee, pending review stage and policy; never infer authority from a prior
 run or caller payload, and never reopen blocked tasks during binding.
 
-## PM task follow-through and retained Recovery directories
+## Main continuation and retained Recovery directories
 
-The task-watchdogs service owns managed follow-through and its stopped-subtree
-classifier; task-watchdog-followthrough applies PM policy, bounded recovery and
-receipt observation. task-watchdog-work registers only actual persisted deadlines
-with the existing recovery coordinator. issue-recovery-notifications is the shared
-transactional producer boundary, also reached through run-dispatch notifications.
-It appends independent issue_watchdog_events rather than updating shared scheduler
-rows under producer locks. task-watchdog-work drains at most 100 events per
-transaction, locks affected watchdogs in ID order, and atomically saves deadlines
-and deletes consumed events. Startup and resume drain pending events even if the
-notification was lost. Failed consumption rolls back; there is no query replay.
-No new daemon, timer unit or generic Runner heartbeat is required.
+Periodic project-PM follow-through is removed. Historical watchdog rows/events
+remain stored; the scheduler loads only ordinary watchdogs with no checkIntervalSec.
+No new daemon or polling loop is added. Task continuation and queue release retain
+their existing transactional notifications and wake deduplication.
 
-issue-continuations owns operation identity and the original receipt. HTTP and Runner
-call_api use the same admission route; heartbeat queue rechecks persisted authority
-and enforces scoped wake uniqueness. PM watchdog role selection reads the persisted
-relation rather than trusting contextSnapshot. Tests must use owned databases and
-join all scheduler work before teardown; advance fake deadlines separately from real
-PostgreSQL completion. Cover empty/terminal quiet, lost events, restart, drain, repeated
-faults, duplicate operations, current PM scope and formal review finalization.
 Project-main continuation (Owner 2026-11-16, option B) accepts any current run of the
 project's lead main with its own nonempty handoff comment on the task and an
 idempotency key; observed task/run versions are advisory. Done and worker/system-
@@ -4845,13 +4752,6 @@ controller copy-only receipt can be reused under its exact company/task ownershi
 Validate its canonical existing directory, including attempt/workspace layouts;
 never recreate missing files, reinterpret it as today's git_worktree default, or use
 another issue's path. The original configured source still has its access checks.
-PM coordination/review preparation may receive that same saved worker binding.
-The PM home is separate coordination storage, not a replacement workspace: skip
-retiring the borrowed row as well as rebinding the original task. Otherwise a
-PM watchdog can change active to idle between the worker's environment selection
-and directory ownership recheck. Cover this interleaving through assembled
-heartbeat with the canonical attempt/workspace layout and Claude launch guard,
-preserved delivery files, provider execution, and unchanged worker ownership.
 The environment-selection input includes the issue's projectId; narrow the saved
 workspace from null before checking its project and configured-source binding.
 Workspace preparation validates the persisted strategy before restoration for a

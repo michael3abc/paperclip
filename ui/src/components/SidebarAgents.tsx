@@ -30,7 +30,7 @@ import { type AgentSidebarStatus } from "../lib/agent-sidebar-status";
 import { SIDEBAR_SCROLL_RESET_STATE } from "../lib/navigation-scroll";
 import { queryKeys } from "../lib/queryKeys";
 import { cn, agentRouteRef, agentUrl } from "../lib/utils";
-import { useProjectPmSidebarStatus } from "../hooks/useProjectPmSidebarStatus";
+import { useAgentSidebarStatus } from "../hooks/useAgentSidebarStatus";
 import { useAgentOrder } from "../hooks/useAgentOrder";
 import {
   isStarred,
@@ -358,16 +358,17 @@ export function SidebarAgents({ streamlined = false }: { streamlined?: boolean }
 
   const currentUserId = session?.user?.id ?? session?.session?.userId ?? null;
 
-  const pmStatusByAgent = useProjectPmSidebarStatus(selectedCompanyId, currentUserId, liveRuns);
+  const statusAgentIds = useMemo(() => (agents ?? []).filter(agent => agent.status !== "terminated").map(agent => agent.id), [agents]);
+  const statusByAgent = useAgentSidebarStatus(selectedCompanyId, currentUserId, liveRuns, { selfRunAgentIds: statusAgentIds });
   const liveAgentIds = useMemo(() => {
     const ids = new Set<string>();
     for (const [agentId, count] of liveCountByAgent) {
       if (count > 0) ids.add(agentId);
     }
-    // A PM row showing a status is as "active" as one with its own live run.
-    for (const agentId of pmStatusByAgent.keys()) ids.add(agentId);
+    // An agent row showing a status is as "active" as one with its own live run.
+    for (const agentId of statusByAgent.keys()) ids.add(agentId);
     return ids;
-  }, [liveCountByAgent, pmStatusByAgent]);
+  }, [liveCountByAgent, statusByAgent]);
 
   const visibleAgents = useMemo(() => {
     const filtered = (agents ?? []).filter(
@@ -425,11 +426,11 @@ export function SidebarAgents({ streamlined = false }: { streamlined?: boolean }
     const nowForLiveLinger = Date.now();
     const lastSeenLiveAtByAgent = lastSeenLiveAtRef.current;
     return sortedAgents.filter((agent: Agent) => {
-      if ((liveCountByAgent.get(agent.id) ?? 0) > 0 || pmStatusByAgent.has(agent.id)) return true;
+      if ((liveCountByAgent.get(agent.id) ?? 0) > 0 || statusByAgent.has(agent.id)) return true;
       const lastSeenLiveAt = lastSeenLiveAtByAgent.get(agent.id);
       return lastSeenLiveAt !== undefined && nowForLiveLinger - lastSeenLiveAt <= LIVE_AGENT_LINGER_MS;
     });
-  }, [liveCountByAgent, liveLingerVersion, pmStatusByAgent, sortedAgents]);
+  }, [liveCountByAgent, liveLingerVersion, statusByAgent, sortedAgents]);
   const hasActiveAgents = runningAgents.length > 0;
   const displayedAgents = !streamlined
     ? sortedAgents
@@ -480,7 +481,7 @@ export function SidebarAgents({ streamlined = false }: { streamlined?: boolean }
     const now = Date.now();
     let nextExpiryAt: number | null = null;
     for (const agent of sortedAgents) {
-      if ((liveCountByAgent.get(agent.id) ?? 0) > 0 || pmStatusByAgent.has(agent.id)) continue;
+      if ((liveCountByAgent.get(agent.id) ?? 0) > 0 || statusByAgent.has(agent.id)) continue;
       const lastSeenLiveAt = lastSeenLiveAtRef.current.get(agent.id);
       if (lastSeenLiveAt === undefined) continue;
       const expiresAt = lastSeenLiveAt + LIVE_AGENT_LINGER_MS;
@@ -496,7 +497,7 @@ export function SidebarAgents({ streamlined = false }: { streamlined?: boolean }
     return () => {
       window.clearTimeout(timeoutId);
     };
-  }, [streamlined, sortedAgents, liveCountByAgent, liveLingerVersion, pmStatusByAgent]);
+  }, [streamlined, sortedAgents, liveCountByAgent, liveLingerVersion, statusByAgent]);
 
   const persistSortMode = useCallback(
     (value: string) => {
@@ -622,7 +623,7 @@ export function SidebarAgents({ streamlined = false }: { streamlined?: boolean }
       onLeaveAgent={leaveAgent}
       onPauseResume={(targetAgent, action) => pauseResumeAgent.mutate({ agent: targetAgent, action })}
       runCount={liveCountByAgent.get(agent.id) ?? 0}
-      status={pmStatusByAgent.get(agent.id)}
+      status={statusByAgent.get(agent.id)}
       setSidebarOpen={setSidebarOpen}
       builtInStatus={builtInStatusByAgentId.get(agent.id)}
       starred={isStarredRow || isStarred(membershipsQuery.data, "agent", agent.id)}

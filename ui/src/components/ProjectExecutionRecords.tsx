@@ -14,8 +14,7 @@ export function ProjectSessions({ projectId }: { projectId: string }) {
     getNextPageParam: page => page.nextOffset ?? undefined, retry: false });
   return <section className="space-y-4" aria-label="Native project sessions">
     <div className="flex items-center justify-between gap-3"><h2 className="text-lg font-medium">Sessions</h2><Button variant="outline" onClick={() => void query.refetch()}>Refresh</Button></div>
-    <p className="text-sm text-muted-foreground">Paperclip PM and worker runs, including completed, cancelled and failed attempts.</p>
-    {query.data?.pages[0]?.pms.map(pm => <p key={pm.id}><Link className="underline" to={`/agents/${pm.id}/runtime`}>{pm.name} · Worker settings</Link></p>)}
+    <p className="text-sm text-muted-foreground">Paperclip project runs, including completed, cancelled and failed attempts.</p>
     {query.error && <p role="alert" className="text-destructive">{query.error.message}</p>}
     {query.isPending && <p>Loading sessions…</p>}
     {!query.error && query.data && query.data.pages.every(page => !page.records.length) && <p>No recorded native runs in this project.</p>}

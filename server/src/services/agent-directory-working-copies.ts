@@ -11,7 +11,6 @@ import { AGENT_FILES_CONTRACT, AgentFileLimitError, agentFileStore, agentStorage
 import { agentInstructionsBundleMode, deriveBundleState, resolveManagedInstructionsRoot } from "./agent-instructions.js";
 import { instructionGitExcludeProgram, readInstructionBytes, materializeInstructionBytes, excludeRuntimeFromRemoteGit } from "./agent-instruction-files.js";
 import { fileHash } from "./agent-file-store.js";
-import { pmInstructionLayout } from "@paperclipai/shared";
 import { resolveInstructionActor } from "./agent-instruction-authorization.js";
 import { HttpError, conflict, notFound } from "../errors.js";
 import type { AuthorizationActor } from "./authorization.js";
@@ -694,28 +693,6 @@ export function agentDirectoryWorkingCopyService(db: Db, get: (companyId: string
     }));
   }
   return { prepare: (input: Parameters<typeof prepareCopy>[0]) => prepareCopy(input), hasChanges, adopt, canReuse, recoverUnavailable,
-    synchronizePmFile: (row: Copy, relative: string, bytes: Buffer) => serial(row, async current => {
-      const [agent] = await db.select({ runtimeConfig: agents.runtimeConfig }).from(agents)
-        .where(and(eq(agents.id, current.agentId), eq(agents.companyId, current.companyId)));
-      if (current.location !== "local" || current.state !== "prepared" || !await owns(current)
-        || !agent || !pmInstructionLayout(agent.runtimeConfig).files.includes(relative)) throw conflict("PM bundle working copy is not available for this run");
-      const snapshot = baseline(current);
-      const previous = snapshot.entries.get(relative);
-      const local = await readInstructionBytes(current.localRoot, relative);
-      const incomingHash = fileHash(bytes);
-      if (previous?.kind !== "file" || local === null || (fileHash(local) !== previous.hash && fileHash(local) !== incomingHash)) {
-        throw conflict("PM bundle working copy changed outside the controlled save; preserve and inspect it");
-      }
-      await materializeInstructionBytes(current.localRoot, relative, bytes);
-      const entries = new Map(snapshot.entries);
-      entries.set(relative, { ...previous, mode: (await fs.stat(path.join(current.localRoot, relative))).mode, hash: incomingHash });
-      const next = { ...snapshot, entries };
-      const nextHash = directorySnapshotSha256(next);
-      const saved = await patch(current, { baseHash: nextHash,
-        receipt: { ...current.receipt, baseline: serializeDirectorySnapshot(next) } }, eq(copies.baseHash, current.baseHash));
-      if (saved.baseHash !== nextHash) throw conflict("PM working copy baseline changed during synchronization; re-read before continuing");
-      return saved;
-    }, "agent_directory_checkpoint"),
     recoverStoppedRemote: (row: Copy) => serial(row, current => current.receipt?.retainedByRunId ? Promise.resolve(current) : recoverStoppedRemote(current), "agent_directory_collect"),
     checkpointWarm: async (row: Copy, target?: AdapterExecutionTarget | null) => {
       const early = await precapture(row, target);

@@ -50,7 +50,7 @@ describe("liveness-first run failure classification", () => {
       "worktree_unavailable", "workspace_not_allowed", "invalid_config", "model_unavailable",
       "unsupported_provider", "project_pm_out_of_bounds", "worker_workspace_out_of_bounds", "pm_workspace_conflict",
       "chat_generation_mismatch", "session_authority_unsupported", "bridge_auth_missing", "paperclip_auth_missing",
-      "cancelled",
+      "cancelled", "legacy_pm_removed", "native_runtime_context_invalid",
     ]) {
       expect(classifyRunFailure(code), code).toBe("deterministic");
     }
