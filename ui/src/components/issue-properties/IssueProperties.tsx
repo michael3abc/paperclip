@@ -1,3 +1,4 @@
+import { TaskProgressPanel } from "../task-progress/TaskProgressPanel";
 import { companyProjectsQuery } from "@/lib/company-projects-query";
 import { isLockedIssueStub } from "@/components/LockedIssueChip";
 import { IssuePullRequestLinks } from "../IssuePullRequestLinks";
@@ -17,7 +18,6 @@ import {
   deriveOriginatingActor,
   readProviderRateLimits,
   summarizeProviderRateLimits,
-  isArtifactReviewDocumentKey,
   type Issue,
   type IssueLabel,
 } from "@paperclipai/shared";
@@ -31,7 +31,7 @@ import { issuesApi } from "../../api/issues";
 import { useIssuePlanDocument } from "@/hooks/useIssuePlanDocument";
 import { useIssueDocuments } from "@/hooks/useIssueDocuments";
 import { useStreamlinedUiEnabled } from "@/hooks/useStreamlinedUiEnabled";
-import { selectArtifactAttachments } from "@/lib/issue-artifacts";
+import { isGeneralTaskDocumentKey, selectArtifactAttachments } from "@/lib/issue-artifacts";
 import { useCompany } from "../../context/CompanyContext";
 import { useSidebar } from "../../context/SidebarContext";
 import { queryKeys } from "../../lib/queryKeys";
@@ -226,7 +226,7 @@ const ISSUE_PROPERTY_RELATION_PREVIEW_COUNT = 5;
 const STREAMLINED_PANE_TAB_CLASS =
   "task-detail-pane-tab h-7 rounded-md text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-type IssuePaneTab = "properties" | "subtasks" | "references" | "plans" | "artifacts";
+type IssuePaneTab = "progress" | "properties" | "subtasks" | "references" | "plans" | "artifacts";
 
 interface IssuePaneTabDescriptor {
   value: IssuePaneTab;
@@ -319,7 +319,7 @@ export function IssueProperties({
   // Proxy `artifact-review-*` documents surface only through their Work
   // product row, so they must not summon the Plan or Documents surfaces.
   const paneTabStandaloneDocuments = (paneTabDocuments ?? []).filter(
-    (doc) => !isArtifactReviewDocumentKey(doc.key),
+    (doc) => doc.key === "plan" || isGeneralTaskDocumentKey(doc.key),
   );
   const hasPlanTab =
     Boolean(paneTabPlanDocument)
@@ -353,7 +353,7 @@ export function IssueProperties({
   }, [hasPlanTab]);
   useEffect(() => {
     if (!documentDeepLink) return;
-    const targetTab = documentDeepLink.tab;
+    const targetTab = documentDeepLink.documentKey === "progress" ? "progress" : documentDeepLink.tab;
     if (targetTab === "document") return;
     paneTabUserChosenRef.current = true;
     setPaneTab(targetTab);
@@ -2890,14 +2890,22 @@ export function IssueProperties({
     </div>
   );
 
-  // Classic Task Interface ON: the legacy stacked pane, byte-for-byte.
-  if (!taskChatShellEnabled || sidePanelContentOnly) return propertiesBody;
+  // Classic keeps its property body and offers Progress without a composer dock.
+  if (sidePanelContentOnly) return propertiesBody;
+  if (!taskChatShellEnabled) return (
+    <Tabs value={paneTab === "progress" ? "progress" : "properties"} onValueChange={handlePaneTabChange}>
+      <TabsList aria-label="Task panel sections"><TabsTrigger value="properties">Properties</TabsTrigger><TabsTrigger value="progress">Progress</TabsTrigger></TabsList>
+      <TabsContent value="properties">{propertiesBody}</TabsContent>
+      <TabsContent value="progress"><TaskProgressPanel issueRef={issue.id} /></TabsContent>
+    </Tabs>
+  );
 
   const hasSubtasksTab = streamlinedPropertiesEnabled && childIssues.length > 0;
   const hasReferencesTab = streamlinedPropertiesEnabled
     && (panelReferencedTasks.length > 0 || panelMentionedInTasks.length > 0);
   const availablePaneTabs: IssuePaneTabDescriptor[] = [
     { value: "properties", label: "Properties", closable: false },
+    { value: "progress", label: "Progress", closable: true },
     ...(hasSubtasksTab
       ? [{ value: "subtasks" as const, label: "Subtasks", count: childIssues.length, closable: true }]
       : []),
@@ -2918,7 +2926,7 @@ export function IssueProperties({
 
   // Chat-style with nothing to switch between: render one selected tab button
   // so the header uses the same filled-tab treatment as the multi-tab state.
-  if (!hasSubtasksTab && !hasReferencesTab && !hasPlanTab && !hasArtifactsTab) {
+  if (availablePaneTabs.length === 1) {
     return (
       <>
         {paneHeaderSlot
@@ -3111,6 +3119,7 @@ export function IssueProperties({
             paneHeaderSlot,
           )
         : tabStrip}
+      <TabsContent value="progress"><TaskProgressPanel issueRef={issue.id} /></TabsContent>
       <TabsContent value="properties">{propertiesBody}</TabsContent>
       {hasSubtasksTab ? (
         <TabsContent value="subtasks">

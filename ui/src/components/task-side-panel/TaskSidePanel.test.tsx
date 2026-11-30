@@ -117,6 +117,7 @@ vi.mock("@/components/WorkspaceFileBrowser", () => ({
 }));
 
 vi.mock("./TaskAttachmentPanel", () => ({ TaskAttachmentPanel: ({ attachmentId }: { attachmentId: string }) => <div>Text file {attachmentId}</div> }));
+vi.mock("../task-progress/TaskProgressPanel", () => ({ TaskProgressPanel: ({ issueRef }: { issueRef: string }) => <div>Progress content {issueRef}</div> }));
 vi.mock("./TaskTodoPanel", () => ({ TaskTodoPanel: ({ issue }: { issue: { id: string } }) => <div>TODO content {issue.id}</div> }));
 
 const terminalFixture = vi.hoisted(() => ({
@@ -555,6 +556,32 @@ describe("TaskSidePanel", () => {
     await act(async () => options.find((item) => item.textContent?.startsWith("TODO"))?.click());
     expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target")).toBe("todo");
     expect(container.textContent).toContain("TODO content task-1");
+  });
+
+  it("opens Progress from the launcher and keeps the reserved document out of ordinary documents", async () => {
+    fixture.documents = [{ id: "progress-doc", key: "progress", title: "Progress source document", latestRevisionNumber: 1, updatedAt: new Date() }] as never;
+    await render(panel({ streamlinedTabs: true }));
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open a new tab"]')?.click());
+    const options = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]'));
+    expect(options.filter(item => item.textContent?.startsWith("Progress"))).toHaveLength(1);
+    expect(document.body.textContent).not.toContain("Progress source document");
+    await act(async () => options.find(item => item.textContent?.startsWith("Progress"))?.click());
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target")).toBe("progress");
+    expect(container.textContent).toContain("Progress content task-1");
+  });
+
+  it("places conversation progress before main-agent live work in Tasks and opens Progress deep links", async () => {
+    writeTaskSidePanelState("local-board", "company-1", "task-1", {
+      state: { tabs: [taskPanelAgentTasksTab()], activeTabId: "agent-tasks" }, launcherOpen: false,
+      userInteracted: true, autoPlanHandled: true, updatedAt: 1,
+    });
+    await render(panel({ issue: issue({ conversationAgentId: "agent-1" }), streamlinedTabs: true }));
+    // Opening Tasks from the launcher also covers instances without a restored Tasks tab.
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open a new tab"]')?.click());
+    await act(async () => Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).find(item => item.textContent?.startsWith("Tasks"))?.click());
+    expect(container.textContent?.indexOf("Progress content task-1")).toBeLessThan(container.textContent?.indexOf("Live work agent-1") ?? -1);
+    await render(panel({ documentDeepLink: { requestId: 9, documentKey: "progress" }, streamlinedTabs: true }));
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target")).toBe("progress");
   });
 
   describe("host terminals", () => {

@@ -1,5 +1,5 @@
 import type { IssueAttachment, IssueDocumentSummary, IssueWorkProduct } from "@paperclipai/shared";
-import { getAttachmentArtifactWorkProductMetadata, isArtifactReviewDocumentKey, isSystemIssueDocumentKey } from "@paperclipai/shared";
+import { PROGRESS_DOCUMENT_KEY, getAttachmentArtifactWorkProductMetadata, isArtifactReviewDocumentKey, isSystemIssueDocumentKey } from "@paperclipai/shared";
 import { TODO_DOCUMENT_KEY } from "@/lib/todo-document";
 
 /**
@@ -9,7 +9,7 @@ import { TODO_DOCUMENT_KEY } from "@/lib/todo-document";
 export function isGeneralTaskDocumentKey(key: string | null | undefined): boolean {
   if (typeof key !== "string") return false;
   const normalized = key.trim().toLowerCase();
-  return normalized !== "plan" && normalized !== TODO_DOCUMENT_KEY && !isArtifactReviewDocumentKey(key) && !isSystemIssueDocumentKey(key);
+  return normalized !== "plan" && normalized !== TODO_DOCUMENT_KEY && normalized !== PROGRESS_DOCUMENT_KEY && !isArtifactReviewDocumentKey(key) && !isSystemIssueDocumentKey(key);
 }
 
 /**

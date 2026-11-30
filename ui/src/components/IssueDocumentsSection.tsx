@@ -10,7 +10,7 @@ import type {
   Issue,
   IssueDocument,
 } from "@paperclipai/shared";
-import { isArtifactReviewDocumentKey, isSystemIssueDocumentKey } from "@paperclipai/shared";
+import { PROGRESS_DOCUMENT_KEY, isArtifactReviewDocumentKey, isSystemIssueDocumentKey } from "@paperclipai/shared";
 import { useLocation } from "@/lib/router";
 import { ApiError } from "../api/client";
 import { issuesApi } from "../api/issues";
@@ -533,6 +533,7 @@ function AccountIssueDocumentsSection({
     // A keyless row cannot be rendered or edited; skip it instead of failing the whole page.
     return (documents ?? []).filter((doc) =>
       typeof doc?.key === "string"
+      && doc.key !== PROGRESS_DOCUMENT_KEY
       && (!generalDocumentsOnly || isGeneralTaskDocumentKey(doc.key))
       && (!documentSubject.hideSystemDocuments || !isSystemIssueDocumentKey(doc.key)),
     ).sort((a, b) => {

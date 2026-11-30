@@ -208,6 +208,11 @@ include routine agent IDs and the dashboard routine filter; see `doc/PRODUCT.md`
 - Surface failures clearly; do not silently ignore API errors
 - Follow `DESIGN.md` for every UI design decision, including the token-only rule and form footers.
 
+Progress documents use the shared JSONL v1 contract and the company/issue-authorized
+`GET /api/issues/:id/progress`; filesystem/SSH parsing stays server-owned. Preserve
+bounded reads and per-track errors without raw logs. See `docs/api/issues.md` and
+`docs/agents/ui-features.md` (Classic exposes the panel only).
+
 ## 10. Fixing a Bug
 
 When you are asked to fix a bug, attempt to use test-driven development and prove the fix red-green:

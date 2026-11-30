@@ -1,3 +1,5 @@
+import { PROGRESS_DOCUMENT_KEY } from "@paperclipai/shared";
+import { TaskProgressDock } from "./task-progress/TaskProgressDock";
 import {
   hasVisibleRunAnswer,
   LEGACY_WITHHELD_RUN_COMMENT,
@@ -426,6 +428,7 @@ export type TaskChatThreadProps = ComponentProps<typeof IssueChatThread> & {
   initialHistoryPending?: boolean;
   initialHistoryError?: boolean;
   onRetryInitialHistory?: () => void;
+  onOpenProgress?: () => void;
   onOpenSkill?: (skillId: string, name: string) => void;
   onDismissInteraction?: (interaction: IssueThreadInteraction) => Promise<void>;
 };
@@ -1399,7 +1402,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
       });
     }
     for (const document of documents) {
-      if (document.key === "plan") continue;
+      if (document.key === "plan" || document.key === PROGRESS_DOCUMENT_KEY) continue;
       const id = `resource:document:${document.id}`;
       entries.push({
         ms: toMs(document.updatedAt),
@@ -3613,6 +3616,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                         compact={composerTakeover != null || pendingRuntimeRequest != null}
                       />
                     ) : null}
+                    <TaskProgressDock issueRef={issueId ?? ""} onOpenProgress={props.onOpenProgress} />
                     <RunnerGoalWidget control={runnerGoal} />
                     <div
                       className="relative isolate flex flex-col"

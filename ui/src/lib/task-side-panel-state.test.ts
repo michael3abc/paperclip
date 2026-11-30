@@ -10,6 +10,7 @@ import {
   taskPanelSkillTab,
   taskPanelSubtasksTab,
   taskPanelTodoTab,
+  taskPanelProgressTab,
   writeTaskSidePanelState,
   shouldSuppressTaskPanelUntilPlan,
   openSkillPanelState,
@@ -147,4 +148,12 @@ describe("task side-panel persistence", () => {
     expect(readTaskSidePanelState("user-1", "company-1", "task-0", true)).toBeNull();
     expect(readTaskSidePanelState("user-1", "company-1", "task-51", true)).not.toBeNull();
   });
+});
+
+it("persists and restores the Progress tab", () => {
+  writeTaskSidePanelState("account", "company", "progress-task", {
+    state: { tabs: [taskPanelProgressTab()], activeTabId: "progress" },
+    launcherOpen: false, userInteracted: true, autoPlanHandled: true, updatedAt: 1,
+  });
+  expect(readTaskSidePanelState("account", "company", "progress-task", false)?.state.tabs[0]?.payload).toEqual({ kind: "progress" });
 });

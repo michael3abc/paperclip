@@ -4874,6 +4874,16 @@ registry.registerPath({
 
 registry.registerPath({
   method: "get",
+  path: "/api/issues/{id}/progress",
+  tags: ["issues"],
+  summary: "Read declared task progress and bounded live source observations",
+  description: "Accepts UUID or issue identifier. Enforces company membership and issue read authorization; private or unreadable issues return 404. Missing progress documents return exists:false. Source errors are isolated per track; raw logs and SSH diagnostics are never returned. This read does not wake agents or write activity.",
+  request: { params: z.object({ id: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "get",
   path: "/api/issues/{id}/workspace",
   tags: ["issues"],
   summary: "Inspect the task workspace and repository preparation state",

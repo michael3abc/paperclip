@@ -76,3 +76,20 @@ Published as UI-only overlays on b6ae191596-r1.
   roles are untouched. No schema change.
 - Main agent working and pending status now use the shared own-agent contract
   above; retired PM binding and exclusion lookups are removed.
+
+### Task progress panel (HOM-827)
+
+The Progress tab reads the current task/conversation's `progress` JSONL v1
+through the company- and issue-authorized `/api/issues/:id/progress` endpoint.
+Task Chat adds a collapsed progress row above the composer, expandable without
+covering the input on mobile; its Progress action opens the existing side-panel
+host. Agent Chat's Tasks tab shows the same card above live work. Classic tasks
+expose only the Progress side-panel tab because they have no composer dock.
+General documents and Artifacts exclude the reserved `progress` key.
+
+Only visible running watches poll (15 seconds); relative time uses a local
+minute timer. Document live events invalidate the existing documents query
+prefix. Per-track source errors and staleness do not block other tracks. Server
+reads never wake agents or return log text. The canonical format and reader
+limits are in `docs/api/issues.md`; the shared contract owns declaration parsing,
+the server owns filesystem/SSH and log parsers, and UI owns display and cadence.

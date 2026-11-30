@@ -56,6 +56,7 @@ import { agentAvatarRoutes } from "./routes/agent-avatars.js";
 import { decisionModelRoutes } from "./routes/decision-models.js";
 import { agentObservabilityRoutes } from "./routes/agent-observability.js";
 import { aiConnectionRoutes } from "./routes/ai-connections.js";
+import { issueProgressRoutes } from "./routes/issue-progress.js";
 import { taskWorkspaceRoutes } from "./routes/task-workspaces.js";
 import { projectToolRoutes } from "./routes/project-tools.js";
 import { emailChannelService } from "./services/email-channels.js";
@@ -899,6 +900,7 @@ export async function createApp(
   api.use(agentProfileAvatarRoutes(db, opts.storageService));
   api.use(sessionBridgeRoutes(db));
   api.use(projectToolRoutes(db));
+  api.use(issueProgressRoutes(db));
   api.use(taskWorkspaceRoutes(db));
   api.use(projectRoutes(db));
   api.use(caseRoutes(db, opts.storageService));

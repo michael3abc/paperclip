@@ -229,3 +229,27 @@ and preserve video controls, download, Escape and focus restoration. See
 
 Chat presentation uses the shared IssueComment origin type so native inbox and
 mirrored messages retain their provenance through the UI adapter.
+
+## Task progress (HOM-827)
+
+Agents declare tracked jobs once in the issue's `progress` JSONL v1 document.
+The server reads allowed company hosts and bounded log/status files only when
+the board requests `GET /api/issues/:id/progress`; agent idle time does not stop
+progress updates or require another model turn. See `docs/api/issues.md` for the
+format, parsers, read boundaries and error codes.
+
+Task Chat places a collapsed, expandable progress row above the composer for
+running, queued or paused tracks. It opens the Progress side-panel tab. The tab
+includes completed/failed tracks, progress, ETA with local clock, next/note,
+source host/update age, stale indicators and readable errors. Agent Chat's Tasks
+tab renders the same progress card for that conversation above MainAgentLiveWorkPanel.
+Classic tasks have the Progress side-panel tab only; they have no composer dock.
+`progress` is excluded from general documents and Artifacts.
+
+Queries use the same reference and documents-key prefix as the other issue
+documents, so `issue.document_updated` invalidation refreshes declarations.
+Visible pages with a running watched track refetch every 15 seconds; hidden
+pages and completed/declared-only tracks do not poll. Relative ETA and update age
+recalculate locally each minute. Empty documents, invalid records and read
+failures remain explicit in the Progress tab. No custom HTML, notifications,
+sidebar badges, migrations or automatic LRH declarations are added.

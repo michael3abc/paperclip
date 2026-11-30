@@ -37,6 +37,7 @@ export type TaskSidePanelTabPayload =
   | { kind: "artifacts" }
   | { kind: "agent-tasks" }
   | { kind: "todo" }
+  | { kind: "progress" }
   | { kind: "terminal"; terminalId: string; hostId: string }
   | { kind: "attachment"; attachmentId: string }
   | { kind: "skill"; skillId: string }
@@ -102,6 +103,7 @@ function parsePayload(value: unknown): TaskSidePanelTabPayload | null {
   if (kind === "artifacts") return { kind };
   if (kind === "agent-tasks") return { kind };
   if (kind === "todo") return { kind };
+  if (kind === "progress") return { kind };
   if (kind === "terminal") return typeof input.terminalId === "string" && input.terminalId.length > 0 && typeof input.hostId === "string" && input.hostId.length > 0
     ? { kind, terminalId: input.terminalId, hostId: input.hostId } : null;
   if (kind === "attachment") {
@@ -320,4 +322,8 @@ export function taskPanelBrowserTab(browserId: string): SidePanelTabRecord<TaskS
 
 export function taskPanelPluginTab(panel: { entityId: string; slot: { pluginKey: string; id: string; displayName: string } }): SidePanelTabRecord<TaskSidePanelTabPayload> {
   return { id: `plugin:${panel.slot.pluginKey}:${panel.slot.id}:${panel.entityId}`, type: "plugin-panel", label: panel.slot.displayName, closable: true, contentMode: "padded", payload: { kind: "plugin-panel", pluginKey: panel.slot.pluginKey, slotId: panel.slot.id, entityId: panel.entityId } };
+}
+
+export function taskPanelProgressTab(): SidePanelTabRecord<TaskSidePanelTabPayload> {
+  return { id: "progress", type: "progress", label: "Progress", closable: true, contentMode: "padded", payload: { kind: "progress" } };
 }

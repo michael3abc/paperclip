@@ -635,3 +635,61 @@ Check now without a monitor delegates any current retry to retryScheduledRetryNo
 queued/running retries succeed idempotently, and another running retry does not
 hide a separately scheduled retry. Preserve board/read/mutate access and the
 409 response for gate_suppressed. See docs/api/issues.md.
+
+## Task progress (fork)
+
+`GET /api/issues/:id/progress` accepts an issue UUID or identifier. Board users
+and agents require company access and an allowed `issue:read` decision; missing,
+foreign-company and private/unreadable tasks return the same 404. This GET is
+read-only: no agent wake, document write or activity entry. Responses use
+`Cache-Control: no-store`.
+
+The issue's Markdown document key `progress` carries JSONL v1. The first nonempty
+line is `{"type":"progress","v":1,"title":"Training","updatedAt":"2026-11-30T11:00:00Z"}`;
+title and updatedAt are optional. Remaining lines are tracks, with at most 20
+valid unique ids. Invalid track lines are skipped and counted in `invalidLines`;
+an invalid header yields an empty track list and one invalid record. Only v1 is
+accepted. Unknown properties are discarded by the shared contract in
+`packages/shared/src/progress.ts`.
+
+A track requires `id` (`^[a-z0-9][a-z0-9_-]{0,47}$`), `label` (1–120 characters)
+and `state` (`queued|running|paused|done|failed`). Optional `current` and `total`
+are finite nonnegative numbers or null; `unit` is at most 16 characters, `next`
+and `note` at most 300 each. `startedAt`, `etaAt`, `updatedAt` are ISO timestamps
+or null. `staleMinutes` is an integer from 1 to 1440 (default 15).
+
+`watch` declares `host`, absolute `path`, `parser` (`tqdm|mmengine|json|template`),
+optional literal `match` (80 characters), and a required `template` only for the
+template parser (200 characters). Templates accept `{current}`, `{total}` and
+`{eta}` once each; all other text is literal, never executable regex. tqdm
+supports decimal counts, ANSI/CR bars and unknown remaining duration (`?`).
+mmengine supports Iter(train) and epoch-local counts, including day durations.
+JSON sources accept only current, total, state, etaSeconds/etaAt, next and note;
+files larger than 64 KiB are rejected, rather than parsed as truncated JSON.
+
+Only hosts scoped to the issue company in the v1 registry
+`PAPERCLIP_CCPOCKET_HOSTS_FILE` (default
+`~/.config/paperclip-ccpocket/hosts.json`) can be read. No `sshAlias` means local.
+Readers resolve symlinks and revalidate absolute paths before exposing values.
+Paths cannot contain `..`, hidden segments (except `.lmas` and `.paperclip`) or
+sensitive filenames (`.env*`, `.pem`, `.key`, `id_*`, token/secret/credential).
+Only regular files are accepted. SSH uses a fixed script, stdin paths, strict
+host keys and discarded diagnostics. Readers retain only the last 64 KiB, cache
+sources for 10 seconds, allow four reads per host and sixteen globally, and time
+out each read after 10 seconds. Maintenance drain prevents new reads. The
+`progress:<hostId>` breaker is separate from dispatch and counts only connection
+failures/timeouts. File/path errors do not open it.
+
+Response: `{issueId,exists,revisionId,title,updatedAt,invalidLines,tracks}`. No
+progress document returns 200 with `exists:false` and `tracks:[]`. Each track
+contains the normalized declaration and `live` with current, total, percent,
+etaAt, etaSource (`parser|declared|rate|null`), observedAt, sourceUpdatedAt,
+stale, staleForMinutes, state, next, note and `error:{code}|null`.
+Watch observations override supplied fields; ETA prefers parser, declaration,
+then the last two increasing observations of the same source, kept in a bounded
+in-memory LRU. Relative parser durations are anchored to the source mtime, so
+unchanged logs do not move ETA forward on each read. Restart loses rate estimates only. Running sources become stale
+when their mtime exceeds staleMinutes; declared tracks use updatedAt. Errors are
+isolated per track: `host_not_available`, `path_rejected`, `not_found`,
+`not_regular_file`, `read_failed`, `timeout`, `circuit_open`, `parse_no_match`,
+`too_large`, `invalid_json`. Raw log text and SSH error messages are never returned.

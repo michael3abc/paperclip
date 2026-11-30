@@ -21,6 +21,7 @@ import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   isArtifactReviewDocumentKey,
+  PROGRESS_DOCUMENT_KEY,
   type Issue,
   type IssueDocument,
 } from "@paperclipai/shared";
@@ -34,6 +35,7 @@ import {
   Lightbulb,
   ListChecks,
   ListTodo,
+  ChartNoAxesCombined,
   ListTree,
   Plus,
   SlidersHorizontal,
@@ -101,6 +103,7 @@ import {
   taskPanelSubtasksTab,
   taskPanelTerminalTab,
   taskPanelTodoTab,
+  taskPanelProgressTab,
   taskPanelWorkspaceFileTab,
   writeTaskSidePanelState,
   type TaskSidePanelTabPayload,
@@ -111,6 +114,7 @@ import { parseDocumentAnnotationHash } from "@/lib/document-annotation-hash";
 import { TaskWorkspaceFilePanel } from "./TaskWorkspaceFilePanel";
 import { TaskSkillPanel } from "./TaskSkillPanel";
 import { TaskTerminalPanel } from "./TaskTerminalPanel";
+import { TaskProgressPanel } from "../task-progress/TaskProgressPanel";
 import { TaskTodoPanel } from "./TaskTodoPanel";
 
 export interface TaskSidePanelProps {
@@ -167,6 +171,7 @@ function tabIcon(tab: SidePanelTabRecord<TaskSidePanelTabPayload>): ReactNode {
     case "artifacts": return <Box />;
     case "agent-tasks": return <ListChecks />;
     case "todo": return <ListTodo />;
+    case "progress": return <ChartNoAxesCombined />;
     case "terminal": return <SquareTerminal />;
     case "attachment": return <FileText />;
     case "files-browser": return <FolderOpen />;
@@ -517,7 +522,7 @@ function TaskSidePanelForScope({
     // A refresh must not replay a link after the user selects another tab.
     handledDocumentRequestRef.current = documentDeepLink.requestId;
     if (coordinatorWorkspaceEnabled) userInteractedRef.current = true;
-    const tab = taskPanelDocumentTab(documentDeepLink.documentKey, label, target?.revisionId, documentIssueId);
+    const tab = documentDeepLink.documentKey === PROGRESS_DOCUMENT_KEY ? taskPanelProgressTab() : taskPanelDocumentTab(documentDeepLink.documentKey, label, target?.revisionId, documentIssueId);
     if (documentDeepLink.focusActivePlan && documentDeepLink.documentKey === "plan" && tab.id === controller.activeTabId) focusPlanPane(bodyRef.current);
     controller.openTab(tab);
   }, [controller.activeTabId, controller.openTab, documentDeepLink, documents, planDocument, location.hash, issue.id]);
@@ -703,6 +708,7 @@ function TaskSidePanelForScope({
       ...(subtasksAvailable ? [{ id: "subtasks", label: taskLabel, description: tasksTab?.hasError ? "Could not load all tasks" : `${taskCount} total`, icon: <ListTree />, alreadyOpen: controller.tabs.some((tab) => tab.id === "subtasks") }] : []),
       { id: "artifacts", label: "Artifacts", icon: <Box />, alreadyOpen: controller.tabs.some((tab) => tab.id === "artifacts") },
     ];
+    primary.push({ id: "progress", label: "Progress", description: "Job progress and ETA", icon: <ChartNoAxesCombined />, alreadyOpen: controller.tabs.some(tab => tab.id === "progress") });
     if (terminalUserId) {
       for (const host of terminalHosts.data ?? []) {
         primary.push({ id: `terminal-host:${host.id}`, label: `Terminal: ${host.label}`, description: "Open a shell on this host", icon: <SquareTerminal /> });
@@ -731,7 +737,7 @@ function TaskSidePanelForScope({
         alreadyOpen: controller.tabs.some((tab) => tab.id === "document:plan"),
       }] : []),
       ...documents
-        .filter((document) => document.key !== "plan" && document.key !== TODO_DOCUMENT_KEY && !isArtifactReviewDocumentKey(document.key))
+        .filter((document) => document.key !== "plan" && document.key !== TODO_DOCUMENT_KEY && document.key !== PROGRESS_DOCUMENT_KEY && !isArtifactReviewDocumentKey(document.key))
         .sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime())
         .map((document) => ({
           id: `document:${document.key}`,
@@ -800,6 +806,7 @@ function TaskSidePanelForScope({
     }
     else if (item.id === "artifacts") controller.openTab(taskPanelArtifactsTab());
     else if (item.id === "agent-tasks") controller.openTab(taskPanelAgentTasksTab());
+    else if (item.id === "progress") controller.openTab(taskPanelProgressTab());
     else if (item.id === "todo") controller.openTab(taskPanelTodoTab());
     else if (item.id === "files") {
       controller.openTab(taskPanelFilesTab());
@@ -921,11 +928,14 @@ function TaskSidePanelForScope({
         label={activeTab.label}
       />
     );
+  } else if (activeTab.payload.kind === "progress") {
+    content = <TaskProgressPanel issueRef={issue.id} />;
   } else if (activeTab.payload.kind === "todo") {
     content = <TaskTodoPanel issue={issue} />;
   } else if (activeTab.payload.kind === "agent-tasks") {
     content = conversationAgentId ? (
       <div className="space-y-4">
+        <TaskProgressPanel issueRef={issue.id} hideEmpty />
         <MainAgentLiveWorkPanel companyId={issue.companyId} agentId={conversationAgentId} />
         <details open className="group" data-testid="agent-task-list">
           <summary className="cursor-pointer select-none text-xs font-medium uppercase tracking-(--tracking-caps) text-muted-foreground">Task list</summary>

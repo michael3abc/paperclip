@@ -6307,3 +6307,12 @@ it("explains a missing provider runtime with an installation repair", () => {
   expect(container.textContent).toContain("Reinstall or rebuild Paperclip");
   expect(container.textContent).toContain("test the agent's runtime");
 });
+
+it("keeps the reserved progress document out of transcript resource tiles", () => {
+  renderThread({ issueId: "issue-1", comments: [], onAdd: async () => {}, documents: [
+    planDocument({ id: "progress-doc", key: "progress", title: "Hidden progress declaration" }),
+    planDocument({ id: "notes-doc", key: "notes", title: "Visible lab notes" }),
+  ] });
+  expect(container.querySelector('a[href="#document-progress"]')).toBeNull();
+  expect(container.querySelector('a[href="#document-notes"]')).not.toBeNull();
+});

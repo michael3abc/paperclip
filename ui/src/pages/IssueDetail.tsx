@@ -1237,6 +1237,7 @@ type IssueDetailChatTabProps = {
   hasLiveConnection: boolean;
   browsers?: import("@paperclipai/shared").TaskBrowser[];
   onOpenBrowser?: (browserId: string) => void;
+  onOpenProgress?: () => void;
   onOpenSkill?: (skillId: string, name: string) => void;
   issueId: string;
   companyId: string;
@@ -1405,6 +1406,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
   hasLiveConnection,
   browsers,
   onOpenBrowser,
+  onOpenProgress,
   onOpenSkill,
   issueId,
   companyId,
@@ -2714,6 +2716,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
             retryPreparing={retryPreparing}
             key={conversationMode ? draftKey : issueId}
             {...(!classicTaskInterfaceEnabled ? { creationActivity: resolvedActivity, createdTasks } : {})}
+            onOpenProgress={onOpenProgress}
             onOpenSkill={onOpenSkill}
             browsers={browsers}
             onOpenBrowser={onOpenBrowser}
@@ -8865,6 +8868,11 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                   retryPreparing={taskRetry.optimistic}
                   queryIssueId={issueId ?? issue.id}
                   hasLiveConnection={hasLiveConnection}
+                  onOpenProgress={() => {
+                    openTaskSidePanel();
+                    if (isMobile) setMobilePropsOpen(true);
+                    setDocumentDeepLink(current => ({ issueId: issue.id, tab: "document", documentKey: "progress", requestId: (current?.requestId ?? 0) + 1 }));
+                  }}
                   onOpenSkill={handleOpenSkill}
                   browsers={browserQuery.data}
                   onOpenBrowser={(id) => { setOpenBrowserId(id); if (isMobile) setMobilePropsOpen(true); else openTaskSidePanel(); }}

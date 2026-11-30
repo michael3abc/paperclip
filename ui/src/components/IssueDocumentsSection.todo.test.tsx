@@ -134,6 +134,16 @@ describe("IssueDocumentsSection agent TODO", () => {
     await flush();
   }
 
+  it("hides progress declarations from the Classic document list", async () => {
+    await renderDocuments([
+      createIssueDocument({ id: "progress", key: "progress", title: "Hidden progress declaration", body: '{"type":"progress","v":1}' }),
+      createIssueDocument({ id: "notes", key: "notes", title: "Lab notes", body: "Ordinary notes" }),
+    ]);
+    expect(container.textContent).not.toContain("Hidden progress declaration");
+    expect(container.textContent).not.toContain('"type":"progress"');
+    expect(container.textContent).toContain("Lab notes");
+  });
+
   it("shows the stored TODO as a read-only checklist without an edit action", async () => {
     await renderDocuments([createIssueDocument({ id: "todo", key: "todo", title: "TODO", body: todoBody })]);
     const readonly = container.querySelector("[data-testid='todo-document-readonly']");
