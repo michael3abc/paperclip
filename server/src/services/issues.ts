@@ -41,7 +41,7 @@ import { assertNoCaseHandoffMutation, cancelCaseHandoffsForIssue, completeTermin
 import { measureRunPhase } from "./execution-preparation-timing.js";
 import { automaticReadRecoveryCleanupCondition, directHumanCommentCondition, humanCreatedIssueCondition, pendingUserRequestCondition, pendingUserRequestRowCondition, touchedByUserCondition, userParticipationActivityCondition } from "./issue-participation.js";
 import { resolveProjectDefaultWorkspaceId } from "./project-default-workspace.js";
-import { deriveProjectDefaultWorkspaceBinding } from "./project-move-workspace-reconciliation.js";
+import { deriveProjectDefaultWorkspaceBinding, hasActiveTaskWorkspaceRunHolder } from "./project-move-workspace-reconciliation.js";
 import { type AuthorizationActor, canActorReadIssuePrivacy, executionWorkspaceReadSqlCondition, projectReadSqlCondition } from "./authorization.js";
 import { assertExecutionWorkspaceRecordAccess, assertTaskWorkspaceSourceProjectAccess } from "./task-workspace-access.js";
 import { resolveCooperativeTaskWorkspace } from "./cooperative-task-workspace.js";
@@ -12253,8 +12253,21 @@ export function issueService(db: Db) {
           }
           Object.assign(patch, transition.patch);
         }
-        if ((issueData.assigneeAgentId !== undefined && issueData.assigneeAgentId !== null) || issueData.projectId !== undefined ||
-          issueData.executionWorkspaceSettings?.sessionOnly !== undefined) {
+        const explicitWorkspaceFieldsChanged =
+          issueData.executionWorkspaceId !== undefined ||
+          issueData.projectWorkspaceId !== undefined ||
+          issueData.executionWorkspacePreference !== undefined ||
+          issueData.executionWorkspaceSettings !== undefined;
+        const automaticProjectMove = patch.projectId !== undefined &&
+          patch.projectId !== receiptExisting.projectId && !explicitWorkspaceFieldsChanged;
+        // A project move is allowed while the task is running. Keep all binding
+        // fields intact until the existing admission reconciliation can apply it.
+        const deferProjectMoveBinding = automaticProjectMove && await hasActiveTaskWorkspaceRunHolder(tx, {
+          companyId: receiptExisting.companyId, issueId: receiptExisting.id,
+          executionRunId: receiptExisting.executionRunId,
+        });
+        if (!deferProjectMoveBinding && ((issueData.assigneeAgentId !== undefined && issueData.assigneeAgentId !== null) || issueData.projectId !== undefined ||
+          issueData.executionWorkspaceSettings?.sessionOnly !== undefined)) {
           Object.assign(patch, await resolveCooperativeTaskWorkspace(tx as unknown as Db, {
             companyId: receiptExisting.companyId, projectId: patch.projectId ?? receiptExisting.projectId,
             conversationAgentId: receiptExisting.conversationAgentId,
@@ -12264,14 +12277,10 @@ export function issueService(db: Db) {
             executionWorkspaceSettings: patch.executionWorkspaceSettings !== undefined ? patch.executionWorkspaceSettings : receiptExisting.executionWorkspaceSettings,
           }));
         }
-        const explicitWorkspaceFieldsChanged =
-          issueData.executionWorkspaceId !== undefined ||
-          issueData.projectWorkspaceId !== undefined ||
-          issueData.executionWorkspacePreference !== undefined ||
-          issueData.executionWorkspaceSettings !== undefined;
         if (explicitWorkspaceFieldsChanged || patch.executionWorkspaceId !== undefined || patch.projectWorkspaceId !== undefined) {
           Object.assign(patch, await executionWorkspaceService(db).prepareTaskWorkspaceUpdate({
             companyId: receiptExisting.companyId, issueId: receiptExisting.id, patch,
+            source: automaticProjectMove ? "project_move" : undefined,
           }, tx));
         }
         if (expectedExecutionPolicy !== undefined && !isDeepStrictEqual(

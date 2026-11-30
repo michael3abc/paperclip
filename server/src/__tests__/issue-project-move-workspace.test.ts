@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
+import express from "express";
+import request from "supertest";
+import { issueRoutes } from "../routes/issues.js";
+import { errorHandler } from "../middleware/error-handler.js";
 import {
   agents,
   companies,
@@ -272,10 +276,41 @@ describe("project move workspace reconciliation", () => {
       contextSnapshot: {},
     });
 
-    const moved = await svc.update(created.id, { projectId: f.pluginProject.id });
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      req.actor = { type: "board", source: "local_implicit", isInstanceAdmin: true };
+      next();
+    });
+    app.use("/api", issueRoutes(db, {} as never, { taskWatchdogEnqueueWakeup: null }));
+    app.use(errorHandler);
+    const moved = (await request(app).patch(`/api/issues/${created.id}`)
+      .send({ projectId: f.pluginProject.id }).expect(200)).body;
     expect(moved).toMatchObject({
       projectId: f.pluginProject.id,
       projectWorkspaceId: f.coreWorkspace.id,
+      executionWorkspaceId: created.executionWorkspaceId,
+      executionWorkspaceSettings: created.executionWorkspaceSettings,
+      workspaceSelection: created.workspaceSelection,
+      workspaceBindingRevision: created.workspaceBindingRevision,
+    });
+    // A direct workspace edit still waits for the active writer.
+    await request(app).patch(`/api/issues/${created.id}`)
+      .send({ projectWorkspaceId: f.pluginWorkspace.id }).expect(409);
+    const workspaces = executionWorkspaceService(db);
+    const admission = { companyId: f.companyId, issueId: created.id, runId: randomUUID() };
+    expect(await workspaces.reconcileStaleProjectWorkspaceAtAdmission(admission)).toBe(false);
+    await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() })
+      .where(eq(heartbeatRuns.id, runId));
+    expect(await workspaces.reconcileStaleProjectWorkspaceAtAdmission(admission)).toBe(true);
+    const [reconciled] = await db.select().from(issues).where(eq(issues.id, created.id));
+    expect(reconciled).toMatchObject({
+      projectId: f.pluginProject.id,
+      projectWorkspaceId: f.pluginWorkspace.id,
+      workspaceBindingRevision: created.workspaceBindingRevision + 1,
+      workspaceSelection: { source: "project", selection: {
+        kind: "configured_source", projectWorkspaceId: f.pluginWorkspace.id,
+      } },
     });
   });
 

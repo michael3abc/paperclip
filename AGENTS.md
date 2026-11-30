@@ -22,7 +22,8 @@ fail-closed rules here. Unknown outcomes abandon, release gates and resend with
 proof is collected in the background. Owner Stop/cancel/pause still apply.
 See `docs/agents/execution-semantics.md` for retry and input rules.
 
-Project moves reconcile unbound project-derived workspace selections; active
+Automatic project-move bindings avoid the direct workspace-edit holder gate;
+explicit workspace edits keep it. Moves reconcile unbound project-derived selections; active
 uncancelled runs retain their binding, while terminal/cancellation-requested runs
 never gate reconciliation on finalization or cleanup. See
 `docs/agents/workspace-admission.md`.

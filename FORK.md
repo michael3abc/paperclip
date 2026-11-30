@@ -47,7 +47,9 @@ Merge upstream `3621d7204d` (+21 commits since `629281b1e8`) into
 host login and liveness-first workspace release; include project-move binding
 reconciliation, native resume continuation, plugin-owner retirement and startup
 stages. No DB, migration, lockfile or package manifest changes. Tuesday integration
-only; no release or restart. Decisions and verification:
+only; no release or restart. Active-run project moves keep the binding until
+admission reconciliation; only explicit workspace edits use the holder gate.
+Decisions and verification:
 [sync-decisions](/HOM/issues/HOM-835#document-sync-decisions).
 
 ## 2026-11-29 upstream merge (HOM-800)

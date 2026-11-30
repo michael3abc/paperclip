@@ -46,7 +46,10 @@ project_pm bindings are retired and rejected; only fixed bindings are accepted.
 
 Unbound project-derived workspace selections follow the destination project.
 Explicit selections and existing bound directories retain their fork behavior.
-`sessionOnly` excludes project-default derivation. A running, uncancelled task
+`sessionOnly` excludes project-default derivation. Automatic project-move binding
+patches do not use the direct-edit holder gate; explicit workspace edits still do.
+An active run never rejects the project move: its unchanged binding is reconciled
+at admission after the run ends. A running, uncancelled task
 retains its binding; terminal or cancellation-requested runs release reconciliation
 and selection gates immediately, including unfinished native finalization and
 lease cleanup. Cleanup remains background work.

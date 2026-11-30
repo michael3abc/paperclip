@@ -1971,6 +1971,8 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
 
   async function prepareTaskWorkspaceUpdate(input: {
     companyId: string; issueId: string; patch: TaskWorkspaceBindingPatch;
+    /** Internal project-move derivation; explicit API edits never set this. */
+    source?: "project_move";
   }, tx: DbTransaction) {
     const [task] = await measureRunPhase("workspace.row_lock", () => tx.select().from(issues).where(and(
       eq(issues.id, input.issueId), eq(issues.companyId, input.companyId),
@@ -1982,11 +1984,13 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
         task.executionWorkspaceId && input.patch.executionWorkspaceId !== null) {
       throw conflict("Task already has bound files; schedule a workspace selection or explicitly clear its binding when changing the source");
     }
-    const holder = await hasActiveTaskWorkspaceRunHolder(tx, {
-      companyId: input.companyId, issueId: input.issueId, executionRunId: task.executionRunId,
-    });
-    const unsettled = await hasPendingTaskWorkspaceRecovery(tx, input);
-    if (holder || unsettled) throw conflict("Task run still owns its workspace; schedule a workspace selection for the next admission");
+    if (input.source !== "project_move") {
+      const holder = await hasActiveTaskWorkspaceRunHolder(tx, {
+        companyId: input.companyId, issueId: input.issueId, executionRunId: task.executionRunId,
+      });
+      const unsettled = await hasPendingTaskWorkspaceRecovery(tx, input);
+      if (holder || unsettled) throw conflict("Task run still owns its workspace; schedule a workspace selection for the next admission");
+    }
     const [selectedWorkspace] = input.patch.executionWorkspaceId
       ? await tx.select({ projectWorkspaceId: executionWorkspaces.projectWorkspaceId }).from(executionWorkspaces).where(and(
         eq(executionWorkspaces.id, input.patch.executionWorkspaceId), eq(executionWorkspaces.companyId, input.companyId),
