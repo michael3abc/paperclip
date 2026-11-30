@@ -55,6 +55,7 @@ import { recordLegacyPreparationSettlement, recordLegacyProcessSettlement, recov
 import { dotRunnerBroker } from "./dot-runner-broker.js";
 import { withRunExecutionTiming, measureRunPhase, measureWorkspaceSyncPhase, isWorkspaceSyncDetailPhase } from "./execution-preparation-timing.js";
 import { createHeartbeatPreparationTiming } from "./heartbeat/preparation-timing.js";
+import { beginRunStartupStages, endRunStartup, finishRunStartupStages } from "./run-startup-stage.js";
 import { createHeartbeatInstructionCopyRelease, createHeartbeatInstructionWorkingCopy } from "./heartbeat/instruction-working-copy.js";
 import { AgentDirectoryPreparationDeferral, deferRunForBusyAgentDirectory, prepareWithAgentDirectoryDeferral, REATTACH_AGENT_DIRECTORY_WAIT_MS } from "./heartbeat/agent-directory-busy.js";
 import { preparePredecessorRetirementFallback } from "./heartbeat/predecessor-retirement-fallback.js";
@@ -2174,6 +2175,10 @@ export function heartbeatService(
     if (run.runtimeMode === "legacy" && run.controllerBootId &&
         run.controllerBootId !== legacyControllerBootId) return;
     activeRunExecutions.add(run.id);
+    try {
+      beginRunStartupStages({ id: run.id, companyId: run.companyId, agentId: run.agentId,
+        issueId: run.issueId ?? (typeof run.contextSnapshot?.issueId === "string" ? run.contextSnapshot.issueId : null) });
+    } catch (error) { logger.warn({ runId: run.id, error }, "Could not start run startup status"); }
     const timePreparation = createHeartbeatPreparationTiming(run.id);
     const executionControl = createAdapterExecutionControl();
     endStorageOutageWaitOn(executionControl.controller.signal);
@@ -2415,7 +2420,9 @@ export function heartbeatService(
           // workspace still finishes the interrupted attempt there first.
           const released = run.processLossRetryCount > 0 || (readiness && readiness.mode !== "fresh_isolated_workspace") ? false
             : await executionWorkspacesSvc.releaseAncestorWorkspaceBindingAtAdmission({ companyId: agent.companyId, issueId, runId: run.id });
-          if (changed || released) {
+          const reconciledProjectWorkspace = run.processLossRetryCount > 0 ? false
+            : await executionWorkspacesSvc.reconcileStaleProjectWorkspaceAtAdmission({ companyId: agent.companyId, issueId, runId: run.id });
+          if (changed || released || reconciledProjectWorkspace) {
             delete context.resumeSessionParams;
             delete context.resumeSessionDisplayId;
             context.workspaceSelectionChanged = true;
@@ -3261,7 +3268,8 @@ export function heartbeatService(
         }
         const enforceContinuationOwnership = Boolean(issueId && (isFailedChatRunRetry || isResolvedInteractionContinuationWakeContext(context) ||
           typeof context.workspaceReconstructionActionId === "string" ||
-          ["native_safe_replacement", "native_provider_overloaded", "native_environment_blocker", "native_agent_blocker_continuation"].includes(run.scheduledRetryReason ?? "")));
+          ["native_safe_replacement", "native_provider_overloaded", "native_environment_blocker", "native_agent_blocker_continuation",
+            "native_resume_refused_continuation"].includes(run.scheduledRetryReason ?? "")));
         if (issueId && enforceContinuationOwnership) {
           await options.beforeResolvedInteractionContinuationDispatchCheck?.({ runId: run.id, issueId });
           await options.afterResolvedInteractionContinuationDispatchCheck?.({ runId: run.id, issueId });
@@ -3925,6 +3933,8 @@ export function heartbeatService(
             onNativeDispatchStarted: () => { nativeDispatchStarted = true; },
             onLegacyAdapterEntered: () => {
               legacyAdapterEntered = true;
+              // A direct adapter reports its own progress from here on.
+              try { endRunStartup(run.id); } catch { /* Status display never blocks dispatch. */ }
               legacyLocalAdapterEntered = legacyAdapterNeedsLocalProcessSettlement({
                 adapterType: adapter.type, executionTargetKind: executionTarget?.kind,
               });
@@ -4488,6 +4498,7 @@ export function heartbeatService(
       } finally {
         controllerLease.stop();
         activeRunExecutions.delete(run.id);
+        try { finishRunStartupStages(run.id); } catch { /* Status display never blocks settlement. */ }
         heartbeatQueue.releaseClaimBackoffsForTask(run);
         if (restartClaimLapsed || detachedWithoutHandoff) scheduleNativeSessionResumeDispatch(run.id, new Date(), "restart");
         // A failed owned Stop remains visible until this exact executor settles,

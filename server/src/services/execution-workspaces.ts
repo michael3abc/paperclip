@@ -2,6 +2,11 @@ import { issueRecoveryActions, nativeRunFinalizations, environmentLeases } from 
 import { validateWorkspaceRepair } from "./recovery/workspace-creator.js";
 import { notifyStatusCardIssueChange } from "./status-card-notifications.js";
 import { effectiveProjectWorkspacePolicy } from "./project-workspace-provider.js";
+import {
+  deriveProjectDefaultWorkspaceBinding,
+  hasActiveTaskWorkspaceRunHolder,
+  isProjectDerivedWorkspaceBindingStale,
+} from "./project-move-workspace-reconciliation.js";
 import { readRemoteWorkspaceAuthority, readWorkspaceProviderBinding } from "@paperclipai/shared";
 import { cleanupRemoteWorkspaceAllocation, inspectRemoteWorkspacePersistence, type DestroyRemoteWorkspaceLease } from "./remote-workspace-lifecycle.js";
 import { workspaceProcessConsumers } from "./workspace-process-consumers.js";
@@ -41,8 +46,6 @@ import { taskWorkspaceSelectionSchema, type TaskWorkspaceSelection, type TaskWor
 import { authorizationService, executionWorkspaceReadSqlCondition, projectReadSqlCondition, issueReadSqlCondition, type AuthorizationActor } from "./authorization.js";
 import type { SQL } from "drizzle-orm";
 import { notifyTerminalWorkspaceWork, TERMINAL_WORKSPACE_RETRY_MS, TERMINAL_WORKSPACE_PLUGIN_HINT, type TerminalWorkspaceTargets } from "./terminal-workspace-work.js";
-import { nativeSessionProviderEvidence } from "./native-runtime/native-session-resume.js";
-import { hasWorkspaceRestoreFailure } from "@paperclipai/shared";
 import { clearTerminalWorkspaceRetry, readTerminalWorkspaceRetry, recordTerminalWorkspaceFailure, terminalWorkspaceFailure, TERMINAL_WORKSPACE_RETRY_KEY, type TerminalWorkspaceFailure, clearTerminalWorkspaceHold, readTerminalWorkspaceHold, recordTerminalWorkspaceHold, terminalWorkspaceRecheckDelayMs, TERMINAL_WORKSPACE_HOLD_KEY, type TerminalWorkspaceHold } from "./terminal-workspace-retry.js";
 import {
   deleteWorkspaceCompactionTrash,
@@ -1499,53 +1502,16 @@ type WorkspaceOverviewIssueRow = WorkspaceOverviewLinkedIssue & {
 async function hasPendingTaskWorkspaceRecovery(tx: DbTransaction, input: {
   companyId: string; issueId: string; excludeRunId?: string;
 }) {
-  const rows = await tx.select({ finalization: nativeRunFinalizations, run: heartbeatRuns })
+  // Liveness-first: terminal and cancellation-requested runs release workspace
+  // gates immediately; finalization, lease cleanup and stop proof are background work.
+  const [pending] = await tx.select({ id: nativeRunFinalizations.runId })
     .from(nativeRunFinalizations).innerJoin(heartbeatRuns, and(
       eq(heartbeatRuns.companyId, nativeRunFinalizations.companyId), eq(heartbeatRuns.id, nativeRunFinalizations.runId),
     )).where(and(eq(nativeRunFinalizations.companyId, input.companyId), eq(nativeRunFinalizations.issueId, input.issueId),
-      input.excludeRunId ? ne(nativeRunFinalizations.runId, input.excludeRunId) : undefined));
-  if (rows.length === 0) return false;
-  if (rows.some(({ finalization, run }) => finalization.leaseOwner ||
-      !["committed", "terminal_failure"].includes(finalization.phase) ||
-      !["succeeded", "interrupted", "failed", "cancelled", "timed_out"].includes(run.status))) return true;
-  const runIds = rows.map(({ run }) => run.id);
-  const [pendingLease] = await tx.select({ id: environmentLeases.id }).from(environmentLeases).where(and(
-    eq(environmentLeases.companyId, input.companyId), inArray(environmentLeases.heartbeatRunId, runIds),
-    or(and(isNull(environmentLeases.releasedAt),
-        sql`not coalesce(${environmentLeases.status} = 'retained'
-          and ${environmentLeases.leasePolicy} = 'reuse_by_environment'
-          and ${environmentLeases.cleanupStatus} = 'success', false)`),
-      eq(environmentLeases.status, "pending_cleanup"), eq(environmentLeases.cleanupStatus, "failed"),
-      sql`${environmentLeases.metadata} ? 'nativeWorkspaceExportResume'`),
-  )).limit(1);
-  if (pendingLease) return true;
-  const operations = await tx.select({ runId: workspaceOperations.heartbeatRunId, status: workspaceOperations.status })
-    .from(workspaceOperations).where(and(eq(workspaceOperations.companyId, input.companyId),
-      inArray(workspaceOperations.heartbeatRunId, runIds), eq(workspaceOperations.phase, "workspace_finalize")))
-    .orderBy(desc(workspaceOperations.createdAt),
-      asc(sql`case when ${workspaceOperations.status} = 'succeeded' then 1 else 0 end`));
-  const latest = new Map<string, string>();
-  for (const operation of operations) {
-    if (operation.runId && !latest.has(operation.runId)) latest.set(operation.runId, operation.status);
-  }
-  const bootstrapRunIds = rows.filter(({ finalization, run }) => {
-    const recovery = parseObject(run.resultJson?.executionRecovery);
-    return run.runtimeMode === "native" && run.status === "failed" && run.finishedAt !== null
-      && finalization.phase === "terminal_failure" && finalization.resultId === null
-      && run.processPid === null && run.processGroupId === null
-      && recovery.kind === "bootstrap" && recovery.providerWorkStarted === false
-      && !hasWorkspaceRestoreFailure(run.resultJson)
-      && run.runnerProfileJson?.nativeWorkspaceSync == null
-      && run.runnerProfileJson?.nativeWorkspaceFinalizationOwner == null
-      && latest.get(run.id) === "failed";
-  }).map(({ run }) => run.id);
-  const providerEvidence = await nativeSessionProviderEvidence(tx, bootstrapRunIds);
-  const noWorkFailures = new Set(bootstrapRunIds.filter(id => !providerEvidence.has(id)));
-  return rows.some(({ finalization, run }) => {
-    const status = latest.get(run.id);
-    if (status !== undefined) return status !== "succeeded" && !noWorkFailures.has(run.id);
-    return finalization.phase === "terminal_failure" && finalization.resultId !== null;
-  });
+      eq(heartbeatRuns.status, "running"),
+      sql`coalesce(${heartbeatRuns.resultJson}->'executionCancellation'->>'state', '') <> 'requested'`,
+      input.excludeRunId ? ne(nativeRunFinalizations.runId, input.excludeRunId) : undefined)).limit(1);
+  return Boolean(pending);
 }
 
 /**
@@ -1562,13 +1528,9 @@ export async function releaseAncestorWorkspaceBinding(tx: DbTransaction, input: 
   if (!await bindsRelativesExecutionWorkspace(tx, { companyId: input.companyId, executionWorkspaceId: task.executionWorkspaceId, task })) {
     return false;
   }
-  const [holder] = await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
-    eq(heartbeatRuns.companyId, input.companyId), input.runId ? ne(heartbeatRuns.id, input.runId) : undefined,
-    or(eq(heartbeatRuns.nativeIssueId, input.issueId),
-      sql`coalesce(${heartbeatRuns.contextSnapshot}->>'issueId', ${heartbeatRuns.contextSnapshot}->>'taskId') = ${input.issueId}`),
-    eq(heartbeatRuns.status, "running"),
-  )).limit(1);
-  if (holder) return false;
+  if (await hasActiveTaskWorkspaceRunHolder(tx, {
+    companyId: input.companyId, issueId: input.issueId, executionRunId: task.executionRunId, excludeRunId: input.runId,
+  })) return false;
   if (await hasPendingTaskWorkspaceRecovery(tx, { companyId: input.companyId, issueId: input.issueId, excludeRunId: input.runId })) return false;
   const selection = task.workspaceSelection;
   await notifyStatusCardIssueChange(tx, task.companyId);
@@ -1874,6 +1836,84 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
     return db.transaction(tx => releaseAncestorWorkspaceBinding(tx, input));
   }
 
+  async function reconcileProjectWorkspaceForProjectMove(input: {
+    companyId: string;
+    task: typeof issues.$inferSelect;
+    nextProjectId: string | null;
+    assigneeAgentId?: string | null;
+    assigneeAdapterOverrides?: unknown;
+    executionPolicy?: unknown;
+    isolatedWorkspacesEnabled: boolean;
+  }, tx: DbTransaction) {
+    const stale = await isProjectDerivedWorkspaceBindingStale(tx, {
+      companyId: input.companyId,
+      task: { ...input.task, projectId: input.nextProjectId },
+      previousProjectId: input.task.projectId,
+    });
+    if (!stale) return {};
+    const holder = await hasActiveTaskWorkspaceRunHolder(tx, {
+      companyId: input.companyId, issueId: input.task.id, executionRunId: input.task.executionRunId,
+    });
+    if (holder || await hasPendingTaskWorkspaceRecovery(tx, { companyId: input.companyId, issueId: input.task.id })) return {};
+    const derived = await deriveProjectDefaultWorkspaceBinding(tx, {
+      companyId: input.companyId,
+      projectId: input.nextProjectId,
+      assigneeAgentId: input.assigneeAgentId,
+      assigneeAdapterOverrides: input.assigneeAdapterOverrides,
+      executionPolicy: input.executionPolicy,
+      isolatedWorkspacesEnabled: input.isolatedWorkspacesEnabled,
+      allowTrustDenial: true,
+      resolveSourceWorkspaceStrategy,
+    });
+    return {
+      ...derived,
+      workspaceBindingRevision: input.task.workspaceBindingRevision + 1,
+    };
+  }
+
+  /** Reconciles unbound tasks whose project-derived workspace still points to a previous project after a move on an older release. */
+  async function reconcileStaleProjectWorkspaceAtAdmission(input: { companyId: string; issueId: string; runId: string }) {
+    const [candidate] = await db.select({
+      projectId: issues.projectId,
+      executionWorkspaceId: issues.executionWorkspaceId,
+      projectWorkspaceId: issues.projectWorkspaceId,
+      workspaceSelection: issues.workspaceSelection,
+      workspacePendingSelection: issues.workspacePendingSelection,
+    }).from(issues).where(and(eq(issues.id, input.issueId), eq(issues.companyId, input.companyId))).limit(1);
+    if (!candidate || candidate.executionWorkspaceId != null || candidate.workspacePendingSelection != null
+      || candidate.workspaceSelection?.source !== "project"
+      || candidate.workspaceSelection.selection.kind !== "configured_source") return false;
+    if (!await isProjectDerivedWorkspaceBindingStale(db, { companyId: input.companyId, task: candidate })) return false;
+    const experimental = await instanceSettingsService(db).getExperimental();
+    return db.transaction(async tx => {
+      const [task] = await measureRunPhase("workspace.row_lock", () => tx.select().from(issues).where(and(
+        eq(issues.id, input.issueId), eq(issues.companyId, input.companyId),
+      )).for("update"));
+      if (!task || !await isProjectDerivedWorkspaceBindingStale(tx, { companyId: input.companyId, task })) return false;
+      const holder = await hasActiveTaskWorkspaceRunHolder(tx, {
+        companyId: input.companyId, issueId: input.issueId, executionRunId: task.executionRunId, excludeRunId: input.runId,
+      });
+      if (holder || await hasPendingTaskWorkspaceRecovery(tx, { companyId: input.companyId, issueId: input.issueId, excludeRunId: input.runId })) return false;
+      const derived = await deriveProjectDefaultWorkspaceBinding(tx, {
+        companyId: input.companyId,
+        projectId: task.projectId,
+        assigneeAgentId: task.assigneeAgentId,
+        assigneeAdapterOverrides: task.assigneeAdapterOverrides,
+        executionPolicy: task.executionPolicy,
+        isolatedWorkspacesEnabled: experimental.enableIsolatedWorkspaces,
+        allowTrustDenial: true,
+        resolveSourceWorkspaceStrategy,
+      });
+      await notifyStatusCardIssueChange(tx, input.companyId);
+      await tx.update(issues).set({
+        ...derived,
+        workspaceBindingRevision: task.workspaceBindingRevision + 1,
+        updatedAt: new Date(),
+      }).where(eq(issues.id, task.id));
+      return true;
+    });
+  }
+
   async function bindTaskWorkspace(companyId: string, issueId: string, workspaceId: string, patch: TaskWorkspaceBindingPatch = {}) {
     return db.transaction(async tx => {
       const [task] = await measureRunPhase("workspace.row_lock", () => tx.select().from(issues).where(and(eq(issues.id, issueId), eq(issues.companyId, companyId))).for("no key update"));
@@ -1942,14 +1982,11 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
         task.executionWorkspaceId && input.patch.executionWorkspaceId !== null) {
       throw conflict("Task already has bound files; schedule a workspace selection or explicitly clear its binding when changing the source");
     }
-    const [holder] = await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
-      eq(heartbeatRuns.companyId, input.companyId), eq(heartbeatRuns.status, "running"),
-      sql`coalesce(${heartbeatRuns.resultJson}->'executionCancellation'->>'state', '') <> 'requested'`,
-      or(eq(heartbeatRuns.nativeIssueId, input.issueId),
-        sql`coalesce(${heartbeatRuns.contextSnapshot}->>'issueId', ${heartbeatRuns.contextSnapshot}->>'taskId') = ${input.issueId}`,
-        task.executionRunId ? eq(heartbeatRuns.id, task.executionRunId) : undefined),
-    )).limit(1);
-    if (holder) throw conflict("Task run still owns its workspace; schedule a workspace selection for the next admission");
+    const holder = await hasActiveTaskWorkspaceRunHolder(tx, {
+      companyId: input.companyId, issueId: input.issueId, executionRunId: task.executionRunId,
+    });
+    const unsettled = await hasPendingTaskWorkspaceRecovery(tx, input);
+    if (holder || unsettled) throw conflict("Task run still owns its workspace; schedule a workspace selection for the next admission");
     const [selectedWorkspace] = input.patch.executionWorkspaceId
       ? await tx.select({ projectWorkspaceId: executionWorkspaces.projectWorkspaceId }).from(executionWorkspaces).where(and(
         eq(executionWorkspaces.id, input.patch.executionWorkspaceId), eq(executionWorkspaces.companyId, input.companyId),
@@ -2995,7 +3032,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
     assertTaskRepositoryPublicationAllowed: executionWorkspaceRepositoryService(db).assertPublicationAllowed,
     prepareConfiguredRepositoryCopy: executionWorkspaceRepositoryService(db).prepareConfiguredRepositoryCopy,
     assertTaskRepositoryRecoveryBinding: executionWorkspaceRepositoryService(db).assertRecoveryBinding,
-    resolveSourceWorkspaceStrategy, validateSelection, validateStoredSelectionForRun, inspectTaskWorkspace, selectTaskWorkspace, applyPendingTaskWorkspaceSelection, releaseAncestorWorkspaceBindingAtAdmission, bindTaskWorkspace, prepareTaskWorkspaceUpdate, assertTaskWorkspaceUpdateAccess,
+    resolveSourceWorkspaceStrategy, validateSelection, validateStoredSelectionForRun, inspectTaskWorkspace, selectTaskWorkspace, applyPendingTaskWorkspaceSelection, releaseAncestorWorkspaceBindingAtAdmission, reconcileProjectWorkspaceForProjectMove, reconcileStaleProjectWorkspaceAtAdmission, bindTaskWorkspace, prepareTaskWorkspaceUpdate, assertTaskWorkspaceUpdateAccess,
     listOverview: async (
       companyId: string,
       filters: WorkspaceOverviewQuery,

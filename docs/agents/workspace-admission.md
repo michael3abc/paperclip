@@ -42,6 +42,15 @@ worktree creation or retirement.
 
 project_pm bindings are retired and rejected; only fixed bindings are accepted.
 
+## Project moves
+
+Unbound project-derived workspace selections follow the destination project.
+Explicit selections and existing bound directories retain their fork behavior.
+`sessionOnly` excludes project-default derivation. A running, uncancelled task
+retains its binding; terminal or cancellation-requested runs release reconciliation
+and selection gates immediately, including unfinished native finalization and
+lease cleanup. Cleanup remains background work.
+
 ## Worktrees created by main agents
 
 - Main agents may explicitly create a Git worktree with the worktree tool and point

@@ -22,6 +22,11 @@ fail-closed rules here. Unknown outcomes abandon, release gates and resend with
 proof is collected in the background. Owner Stop/cancel/pause still apply.
 See `docs/agents/execution-semantics.md` for retry and input rules.
 
+Project moves reconcile unbound project-derived workspace selections; active
+uncancelled runs retain their binding, while terminal/cancellation-requested runs
+never gate reconciliation on finalization or cleanup. See
+`docs/agents/workspace-admission.md`.
+
 Workspace = directory: resolve run cwd > agent fixed cwd > project default > per-agent
 cwd, create if missing, never gate dispatch on Git registration or initialize Git
 for dispatch; see `docs/agents/workspace-admission.md`, including safe retirement.
