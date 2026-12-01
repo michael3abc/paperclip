@@ -1122,6 +1122,7 @@ describe("AgentConfigForm environment selector", () => {
   });
 
   beforeEach(() => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     mockEnvironmentsApi.probe.mockReset();
     mockAgentsApi.qualifyRunner.mockReset();
     mockAdaptersApi.list.mockReset().mockResolvedValue([{ type: "codex_local", supportedRunners: ["legacy", "paperclip"], defaultRunner: "legacy" }]);
@@ -1212,6 +1213,7 @@ describe("AgentConfigForm environment selector", () => {
     roots = [];
     document.body.innerHTML = "";
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it.each([false, true])("uses Grok connection verification without native controls (compact: %s)", async compactTestFeedback => {

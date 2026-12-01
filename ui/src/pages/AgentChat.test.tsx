@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Routes, Route, Link, useParams } from "react-router-dom";
+import { MemoryRouter, Routes, Route, Link, useLocation, useParams } from "react-router-dom";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { Issue } from "@paperclipai/shared";
 import { queryKeys } from "@/lib/queryKeys";
@@ -14,7 +14,7 @@ vi.mock("@/api/agents", () => ({ agentsApi: { list: fixture.list } }));
 vi.mock("@/api/auth", () => ({ authApi: { getSession: fixture.session } }));
 vi.mock("@/context/CompanyContext", () => ({ useCompany: () => ({ selectedCompanyId: "company" }) }));
 vi.mock("@/hooks/useAgentChatEnabled", () => ({ useAgentChatEnabled: () => ({ enabled: true, loaded: true }) }));
-vi.mock("@/lib/router", () => ({ Link: (props: import("react").ComponentProps<typeof Link>) => <Link {...props} />, useParams: () => useParams() }));
+vi.mock("@/lib/router", () => ({ Link: (props: import("react").ComponentProps<typeof Link>) => <Link {...props} />, useLocation: () => useLocation(), useParams: () => useParams() }));
 vi.mock("./IssueDetail", () => ({ TaskDetailSurface: ({ conversation }: { conversation: { slot: number; issue: Issue | null; ensureIssue: () => Promise<Issue> } }) => <>
   <p>{conversation.slot}:{conversation.issue?.id ?? "draft"}</p>
   <button onClick={() => { void conversation.ensureIssue().then(fixture.resolved); }}>First send</button><Link to="/chats/main/3">Switch to Chat 3</Link>
