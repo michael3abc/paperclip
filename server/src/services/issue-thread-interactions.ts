@@ -28,6 +28,7 @@ import { bindQualityReview, requiredQualityReview } from "./required-quality-rev
 import { resolveChatTaskAssignment } from "./chat-task-assignment.js";
 import { isUniqueViolation } from "../db-errors.js";
 import { assertAgentRunWriteAllowed } from "../agent-run-cancellation.js";
+import { adapterSessionWriteAllowed, type PreclaimInteractionWrite } from "./adapter-session-authority.js";
 import { connectionIntentDeliveries } from "@paperclipai/db";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -217,7 +218,8 @@ type InteractionActor = {
   relayedHumanUserId?: string | null;
 };
 
-async function assertInteractionRunWriteAllowed(tx: Db, issue: { id: string; companyId: string }, actor: InteractionActor, texts: string[] = []) {
+async function assertInteractionRunWriteAllowed(tx: Db, issue: { id: string; companyId: string }, actor: InteractionActor,
+  texts: string[] = [], write?: PreclaimInteractionWrite) {
   await assertAgentInteraction(tx, { companyId: issue.companyId, actorAgentId: actor.agentId,
     operation: "edit", issueId: issue.id, lock: true });
   await assertAgentInteraction(tx, { companyId: issue.companyId, actorAgentId: actor.agentId,
@@ -226,7 +228,7 @@ async function assertInteractionRunWriteAllowed(tx: Db, issue: { id: string; com
   // Keep the same issue -> run lock order as task mutation and checkout.
   await tx.select({ id: issues.id }).from(issues)
     .where(and(eq(issues.id, issue.id), eq(issues.companyId, issue.companyId))).for("update");
-  await assertAgentRunWriteAllowed(tx, issue.companyId, actor);
+  await assertAgentRunWriteAllowed(tx, issue.companyId, actor, write);
 }
 
 async function recordDelegatedInteractionDecision(tx: Db, interaction: IssueThreadInteraction, reason: string | null | undefined) {
@@ -4871,6 +4873,12 @@ export function issueThreadInteractionService(
       actor: InteractionActor,
       options: CreateInteractionOptions = {},
     ) => {
+      const write: PreclaimInteractionWrite = { operation: "create", issueId: issue.id, input };
+      // Before normalization/idempotent reuse, so defaults cannot widen the exception.
+      if (actor.agentId && actor.runId && !await adapterSessionWriteAllowed(db,
+        { companyId: issue.companyId, agentId: actor.agentId, runId: actor.runId }, false, write)) {
+        throw forbidden("This run no longer owns the native session", { code: "agent_run_superseded" });
+      }
       const data = normalizeCreateInteractionInput(
         createIssueThreadInteractionSchema.parse(input),
       );
@@ -5043,7 +5051,10 @@ export function issueThreadInteractionService(
             }
           } else if (!options.requireAcceptedReplay) {
             const interaction = hydrateInteraction(existing);
-            await enqueueIssueInteractionChatPublications(db, interaction);
+            await db.transaction(async (tx) => {
+              await assertInteractionRunWriteAllowed(tx as unknown as Db, issue, actor, [JSON.stringify(input)], write);
+              await enqueueIssueInteractionChatPublications(tx as unknown as Db, interaction);
+            });
             return interaction;
           }
         }
@@ -5132,7 +5143,7 @@ export function issueThreadInteractionService(
         // Idempotent reuse above stays allowed so retries of a pre-close
         // create keep returning the (by now expired) original.
         const result = await db.transaction(async (tx) => {
-          await assertInteractionRunWriteAllowed(tx as unknown as Db, issue, actor, [JSON.stringify(input)]);
+          await assertInteractionRunWriteAllowed(tx as unknown as Db, issue, actor, [JSON.stringify(input)], write);
           await assertAgentInteraction(tx, { companyId: issue.companyId, actorAgentId: actor.agentId,
             operation: "mention", issueId: issue.id, texts: [JSON.stringify(normalizedData)], lock: true });
           const configurationTarget = normalizedData.kind === "request_confirmation" || normalizedData.kind === "request_checkbox_confirmation"
@@ -6677,7 +6688,8 @@ export function issueThreadInteractionService(
       // review queue while the card is still pending, and an executable
       // request must not outlive a withdrawn card.
       const updated = await db.transaction(async (tx) => {
-        await assertInteractionRunWriteAllowed(tx as unknown as Db, issue, actor, [JSON.stringify(input)]);
+        await assertInteractionRunWriteAllowed(tx as unknown as Db, issue, actor, [JSON.stringify(input)],
+          { operation: "withdraw", issueId: issue.id, interactionId });
         const [lockedIssue] = await tx.select({
           id: issues.id, companyId: issues.companyId, status: issues.status,
           reviewPolicy: issues.reviewPolicy, createdByAgentId: issues.createdByAgentId, createdByUserId: issues.createdByUserId,

@@ -2644,6 +2644,7 @@ describe("issue thread interaction routes", () => {
       }),
       {
         agentId: CREATED_AGENT_ID,
+        runId: RUN_1,
         userId: null,
       },
     );

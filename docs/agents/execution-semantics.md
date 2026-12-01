@@ -109,6 +109,13 @@ failing busy. Legacy bindings without authority and deleted conversations get a 
 binding instead of a refusal. A late finalizer or adapter JSON never grants
 authority to a run that is not running.
 
+A running `ccpocket_bridge` run that has never acquired authority may relay
+`ask_user_questions` with explicit `human_only`, `none` and its own `sourceRunId`
+only while it is the issue's current `executionRunId` or `checkoutRunId`, or withdraw
+an interaction with its own `sourceRunId`; middleware and transactional checks share
+this narrow exception, and cancellation, fresh-continuation supersession, revoked
+or replaced authority and every other write remain fenced.
+
 ## No system-imposed stops
 
 The system never sets an agent pause, `needs_attention`, `uncertain`, "Owner

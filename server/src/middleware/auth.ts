@@ -25,7 +25,7 @@ import {
 } from "../services/issue-prefix.js";
 import { verifyLocalAgentJwt } from "../agent-auth-jwt.js";
 import { agentRunWritesRevoked, agentRunSupersededByFreshContinuation } from "../agent-run-cancellation.js";
-import { adapterSessionWriteAllowed } from "../services/adapter-session-authority.js";
+import { adapterSessionWriteAllowed, preclaimInteractionRoute } from "../services/adapter-session-authority.js";
 import { loadAgentRunAuthentication } from "./agent-run-authentication.js";
 import { isUuidLike, normalizeAgentApiKeyScope, type DeploymentMode } from "@paperclipai/shared";
 import type { BetterAuthSessionResult } from "../auth/better-auth.js";
@@ -475,7 +475,7 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
       }
       if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !await adapterSessionWriteAllowed(db, {
         companyId: claims.company_id, agentId: claims.sub, runId: claims.run_id,
-      })) {
+      }, false, preclaimInteractionRoute(req.method, req.path))) {
         next(forbidden("This run no longer owns the native session", { code: "agent_run_superseded" }));
         return;
       }

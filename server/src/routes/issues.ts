@@ -332,6 +332,7 @@ import {
   unprocessable,
 } from "../errors.js";
 import { privateJsonEtag } from "../middleware/private-json-etag.js";
+import { adapterSessionWriteAllowed } from "../services/adapter-session-authority.js";
 import { createRequestPromiseMemo } from "../lib/request-promise-memo.js";
 import {
   assertBoard,
@@ -18670,6 +18671,12 @@ export function issueRoutes(
       const agentSourceRunId =
         req.actor.type === "agent" ? requireAgentRunId(req, res) : null;
       if (req.actor.type === "agent" && !agentSourceRunId) return;
+      // Check the submitted source before the ordinary route binds it to this run.
+      if (actor.agentId && agentSourceRunId && !await adapterSessionWriteAllowed(db,
+        { companyId: issue.companyId, agentId: actor.agentId, runId: agentSourceRunId }, false,
+        { operation: "create", issueId: issue.id, input: req.body })) {
+        throw forbidden("This run no longer owns the native session", { code: "agent_run_superseded" });
+      }
       if (
         req.body.kind === "request_confirmation" &&
         req.body.addresseeAgentId &&
@@ -18714,6 +18721,7 @@ export function issueRoutes(
         {
           identityContextId: req.actor.identityContextId,
           agentId: actor.agentId,
+          runId: actor.runId,
           userId: actor.actorType === "user" ? actor.actorId : null,
         },
       );

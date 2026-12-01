@@ -25,6 +25,11 @@ fail-closed rules here. Unknown outcomes abandon, release gates and resend with
 proof is collected in the background. Owner Stop/cancel/pause still apply.
 See `docs/agents/execution-semantics.md` for retry and input rules.
 
+Before session authority is claimed, a running Bridge run may only relay an explicit
+human-only, no-continuation question for its current execution/checkout issue or
+withdraw its own source-run interaction. Keep the shared middleware/service fence;
+never extend this exception to cancelled, superseded or formerly authorized runs.
+
 Automatic project-move bindings avoid the direct workspace-edit holder gate;
 explicit workspace edits keep it. Moves reconcile unbound project-derived selections; active
 uncancelled runs retain their binding, while terminal/cancellation-requested runs

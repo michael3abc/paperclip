@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { and, eq, or, sql } from "drizzle-orm";
-import { agentTaskSessions, heartbeatRuns, type Db } from "@paperclipai/db";
+import { agentTaskSessions, heartbeatRuns, issues, issueThreadInteractions, type Db } from "@paperclipai/db";
 import type { AdapterExecutionContext } from "@paperclipai/adapter-utils";
+import { isUuidLike, normalizeIssueIdentifier } from "@paperclipai/shared";
 import { conflict, forbidden } from "../errors.js";
+import { agentRunWritesRevoked } from "../agent-run-cancellation.js";
 
 export const ADAPTER_SESSION_AUTHORITY = "adapterSessionAuthority";
 const schema = "paperclip.adapter-session-authority.v1" as const;
@@ -129,13 +131,70 @@ export async function claimAdapterSessionAuthority(db: Db, bound: { companyId: s
   });
 }
 
-/** Read-side rejection plus the transaction-side fence share the same receipt. */
-export async function adapterSessionWriteAllowed(db: Db, bound: { companyId: string; agentId: string; runId: string }, lock = false) {
+export type PreclaimInteractionWrite =
+  | { operation: "create"; issueId: string; input?: unknown }
+  | { operation: "withdraw"; issueId: string; interactionId: string };
+
+/** Authentication admits only these routes; their service must supply the create input. */
+export function preclaimInteractionRoute(method: string, path: string): PreclaimInteractionWrite | undefined {
+  if (method !== "POST") return undefined;
+  const match = /^\/api\/issues\/([^/]+)\/interactions(?:\/([^/]+)\/withdraw)?\/?$/i.exec(path);
+  if (!match || !isUuidLike(match[1]) && !normalizeIssueIdentifier(match[1])
+    || match[2] && !isUuidLike(match[2])) return undefined;
+  return match[2] ? { operation: "withdraw", issueId: match[1], interactionId: match[2] }
+    : { operation: "create", issueId: match[1] };
+}
+
+async function preclaimInteractionWriteAllowed(db: Db, bound: { companyId: string; agentId: string; runId: string },
+  write: PreclaimInteractionWrite, lock: boolean) {
+  if (write.operation === "create" && write.input !== undefined) {
+    const input = object(write.input);
+    if (input.kind !== "ask_user_questions" || input.resolverPolicy !== "human_only"
+      || input.continuationPolicy !== "none" || input.sourceRunId !== bound.runId) return false;
+  }
+  // Re-read under the transaction's run lock: dispatch, Stop and fresh continuation
+  // must not race a relay that passed middleware before acquiring authority.
+  const query = db.select({ status: heartbeatRuns.status, resultJson: heartbeatRuns.resultJson,
+    profile: heartbeatRuns.runnerProfileJson }).from(heartbeatRuns).where(and(
+    eq(heartbeatRuns.id, bound.runId), eq(heartbeatRuns.companyId, bound.companyId), eq(heartbeatRuns.agentId, bound.agentId)));
+  const [run] = await (lock ? query.for("share") : query);
+  if (!run || run.status !== "running" || agentRunWritesRevoked(run)
+    || object(run.profile)[ADAPTER_SESSION_AUTHORITY] != null
+    || object(object(run.profile).adapterDispatch).adapterType !== "ccpocket_bridge") return false;
+  let issueId = write.issueId;
+  if (!isUuidLike(issueId)) {
+    const identifier = normalizeIssueIdentifier(issueId);
+    if (!identifier) return false;
+    const [issue] = await db.select({ id: issues.id }).from(issues).where(and(
+      eq(issues.companyId, bound.companyId), eq(issues.identifier, identifier)));
+    if (!issue) return false;
+    issueId = issue.id;
+  }
+  if (write.operation === "create") {
+    const [issue] = await db.select({ id: issues.id }).from(issues).where(and(
+      eq(issues.id, issueId), eq(issues.companyId, bound.companyId),
+      or(eq(issues.executionRunId, bound.runId), eq(issues.checkoutRunId, bound.runId))));
+    return !!issue;
+  }
+  const interactionQuery = db.select({ id: issueThreadInteractions.id }).from(issueThreadInteractions).where(and(
+    eq(issueThreadInteractions.id, write.interactionId), eq(issueThreadInteractions.companyId, bound.companyId),
+    eq(issueThreadInteractions.issueId, issueId), eq(issueThreadInteractions.sourceRunId, bound.runId)));
+  const [interaction] = await (lock ? interactionQuery.for("share") : interactionQuery);
+  return !!interaction;
+}
+
+/** Read-side rejection plus the transaction-side fence share the same receipt and preclaim exception. */
+export async function adapterSessionWriteAllowed(db: Db, bound: { companyId: string; agentId: string; runId: string }, lock = false,
+  write?: PreclaimInteractionWrite) {
   const [run] = await db.select({ authority: sql<unknown>`${heartbeatRuns.runnerProfileJson}->${ADAPTER_SESSION_AUTHORITY}`,
     adapterType: sql<string | null>`${heartbeatRuns.runnerProfileJson}#>>'{adapterDispatch,adapterType}'` }).from(heartbeatRuns).where(and(
     eq(heartbeatRuns.id, bound.runId), eq(heartbeatRuns.companyId, bound.companyId), eq(heartbeatRuns.agentId, bound.agentId)));
   const authority = readAdapterSessionAuthority({ [ADAPTER_SESSION_AUTHORITY]: run?.authority });
-  if (!authority) return run?.authority == null && run?.adapterType !== "ccpocket_bridge";
+  if (!authority) {
+    if (run?.authority != null) return false;
+    if (run?.adapterType !== "ccpocket_bridge") return true;
+    return !!write && preclaimInteractionWriteAllowed(db, bound, write, lock);
+  }
   if (authority.revoked) return false;
   if (lock) await lockAdapterSessionAuthority(db, [authority.bindingKey]);
   const query = db.select({ params: agentTaskSessions.sessionParamsJson }).from(agentTaskSessions).where(and(

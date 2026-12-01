@@ -1,7 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 import { caseHandoffs, heartbeatRuns, type Db } from "@paperclipai/db";
 import { forbidden } from "./errors.js";
-import { adapterSessionWriteAllowed } from "./services/adapter-session-authority.js";
+import { adapterSessionWriteAllowed, type PreclaimInteractionWrite } from "./services/adapter-session-authority.js";
 
 /** Stop revokes write authority before waiting for the executor to settle.
  * A run that a fresh continuation replaced loses it too: its agent may still
@@ -27,9 +27,9 @@ export async function assertAgentRunWriteAllowed(tx: Db, companyId: string, acto
   agentId?: string | null;
   runId?: string | null;
   stopId?: string | null;
-}) {
+}, write?: PreclaimInteractionWrite) {
   if (!actor.agentId || !actor.runId) return;
-  if (!await adapterSessionWriteAllowed(tx, { companyId, agentId: actor.agentId, runId: actor.runId }, true)) {
+  if (!await adapterSessionWriteAllowed(tx, { companyId, agentId: actor.agentId, runId: actor.runId }, true, write)) {
     throw forbidden("This run no longer owns the native session", { code: "agent_run_superseded" });
   }
   const [run] = await tx.select({ status: heartbeatRuns.status, resultJson: heartbeatRuns.resultJson,
