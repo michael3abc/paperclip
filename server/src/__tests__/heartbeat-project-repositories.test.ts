@@ -242,12 +242,13 @@ suite("task project repository provisioning", () => {
     await vi.waitFor(async () => {
       const latest = await heartbeat.getRun(run!.id);
       expect({ status: latest?.status, errorCode: latest?.errorCode }).toEqual({
-        status: explicitIsolation ? "failed" : "succeeded",
-        errorCode: explicitIsolation ? "workspace_validation_failed" : null,
+        // Liveness-first: a directory without Git is still an execution cwd.
+        status: "succeeded",
+        errorCode: null,
       });
     }, { timeout: 15_000 });
     const calls = execute.mock.calls.filter(([input]) => input.runId === run!.id);
-    expect(calls).toHaveLength(explicitIsolation ? 0 : 1);
+    expect(calls).toHaveLength(1);
     if (!explicitIsolation) {
       const workspace = calls[0]![0].context.paperclipWorkspace;
       expect(workspace.mode).toBe(configuredWorkspace ? "isolated_workspace" : "shared_workspace");
@@ -783,6 +784,24 @@ suite("task project repository provisioning", () => {
     expect(await readFile(path.join(source, "README.md"), "utf8")).toBe("preserved dirty work");
   }, 40_000);
 
+  it.each([
+    { code: "workspace_git_scan_timeout", providerWorkStarted: true },
+    { code: "workspace_git_scan_output_limit", providerWorkStarted: false },
+    { code: "configuration_incomplete", providerWorkStarted: false },
+  ])("does not grant the preparation retry budget to $code with providerWorkStarted=$providerWorkStarted", async ({ code, providerWorkStarted }) => {
+    const companyId = randomUUID(), agentId = randomUUID(), issueId = randomUUID(), runId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Preparation certificate", issuePrefix: `P${companyId.slice(0, 6)}`,
+      defaultResponsibleUserId: "responsible-user" });
+    await db.insert(agents).values({ id: agentId, companyId, name: "Test", status: "idle", adapterType: "codex_local" });
+    await db.insert(issues).values({ id: issueId, companyId, title: "Do not retry", status: "blocked", assigneeAgentId: agentId });
+    await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, issueId, runtimeMode: "legacy", status: "failed",
+      errorCode: code, finishedAt: new Date(), contextSnapshot: { issueId },
+      resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted } } });
+    expect(await heartbeat.scheduleBoundedRetry(runId, { maxAttempts: 9, delayMs: 0 }))
+      .toMatchObject({ outcome: "retry_exhausted", maxAttempts: 0 });
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, runId))).toHaveLength(0);
+  });
+
   it.each(["fresh", "existing", "occupied", "file_url", "absolute_path"] as const)("prepares an authorized configured sibling independently of private task filesystem history (%s)", async (scenario) => {
     const previousPrivacyMode = process.env.PAPERCLIP_ISSUE_PRIVACY_MODE;
     vi.stubEnv("PAPERCLIP_ISSUE_PRIVACY_MODE", "enforce");
@@ -813,11 +832,20 @@ suite("task project repository provisioning", () => {
       await db.insert(issues).values({ id: issueId, companyId, title: "Keep task binding", status: "todo", assigneeAgentId: agentId,
         projectWorkspaceId: sourceId, executionWorkspaceSettings: { mode: "isolated_workspace", workspaceStrategy: { type: "git_worktree" } },
         workspaceSelection: { version: 1, source: "explicit", selection: { kind: "configured_source", projectWorkspaceId: sourceId, mode: "managed_isolated" } } });
-      const admit = async () => {
+      const admit = async (failedRunId?: string) => {
         await db.update(issues).set({ status: "todo" }).where(eq(issues.id, issueId));
-        const run = await heartbeat.wakeup(agentId, { source: "on_demand", triggerDetail: "manual", manualUserWake: true,
+        const run = await heartbeat.wakeup(agentId, { source: "on_demand", triggerDetail: "manual",
+          ...(failedRunId ? { reason: "retry_failed_run", failedRunId } : { manualUserWake: true }),
           requestedByActorType: "user", requestedByActorId: "responsible-user", contextSnapshot: { issueId } });
         expect(run).not.toBeNull();
+        if (failedRunId && run!.status === "scheduled_retry") {
+          // Retry retains its durable schedule. Promote an actually due row
+          // before asserting directory reuse and preserved sibling files.
+          await db.update(heartbeatRuns).set({ scheduledRetryAt: new Date(Date.now() - 1_000) })
+            .where(eq(heartbeatRuns.id, run!.id));
+          await heartbeat.promoteDueScheduledRetries();
+          await heartbeat.resumeQueuedRuns();
+        }
         await vi.waitFor(async () => expect((await heartbeat.getRun(run!.id))?.status).toMatch(/^(succeeded|failed)$/), { timeout: 15_000 });
         await drainHeartbeatRunsToQuiescence(db, heartbeat);
         return (await heartbeat.getRun(run!.id))!;
@@ -869,7 +897,9 @@ suite("task project repository provisioning", () => {
       // The fixture adapter reports no progress; exercise reuse outside its unrelated wake cooldown.
       await db.update(heartbeatRuns).set({ startedAt: new Date(Date.now() - 181_000), finishedAt: new Date(Date.now() - 180_000) })
         .where(eq(heartbeatRuns.agentId, agentId));
-      const continued = await admit();
+      // The occupied directory caused a real failed preparation. Continue it
+      // with explicit Retry authority after removing the bad configuration.
+      const continued = await admit(scenario === "occupied" ? authorized.id : undefined);
       expect(continued.status).toBe("succeeded");
       expect(execute.mock.calls.filter(([input]) => input.runId === continued.id)).toHaveLength(1);
       // Removing a configured repository detaches its files under the same task root.

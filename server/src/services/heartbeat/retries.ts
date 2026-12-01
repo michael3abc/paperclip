@@ -608,10 +608,14 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
     const systemCancelled = run.errorCode === "cancelled" && !isDeliberateRunCancellation(run)
       && (parseObject(parseObject(run.resultJson).cancellation).initiator as { type?: unknown } | undefined)?.type === "system";
     const staticFailureClass = systemCancelled ? "transient" : classifyRunFailure(run.errorCode);
+    // Certified transient setup failures own a bounded preparation retry.
+    // Git scan codes are deterministic to the general retry classifier so
+    // it cannot start a second retry lane after that budget is exhausted.
+    const preparationOwnsBudget = staticFailureClass === "deterministic" && failedPreparationOwnsBoundedRetry(run);
     // Configuration failures cannot be repaired by retry metadata or a caller's
-    // explicit budget. Keep the system-cancellation exception above intact.
-    const failureClassBudget = staticFailureClass === "deterministic" ||
-      opts?.maxAttempts == null && retryReason !== MAX_TURN_CONTINUATION_RETRY_REASON;
+    // explicit budget. The preparation exception requires the bootstrap proof.
+    const failureClassBudget = !preparationOwnsBudget && (staticFailureClass === "deterministic" ||
+      opts?.maxAttempts == null && retryReason !== MAX_TURN_CONTINUATION_RETRY_REASON);
     const failureClass = failureClassBudget
       ? (staticFailureClass === "deterministic" ? "deterministic"
         : readTransientRecoveryContractFromRun(run) || systemCancelled ? "transient" : staticFailureClass)

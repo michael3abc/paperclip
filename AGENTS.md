@@ -24,6 +24,8 @@ fail-closed rules here. Unknown outcomes abandon, release gates and resend with
 「上一次可能已部分執行，先檢查現況再做」; terminal runs release gates while stop
 proof is collected in the background. Owner Stop/cancel/pause still apply.
 See `docs/agents/execution-semantics.md` for retry and input rules.
+Certified temporary Git-scan setup failures keep their bounded preparation retry;
+general deterministic classification must not consume that lane's bootstrap proof.
 
 Automatic project-move bindings avoid the direct workspace-edit holder gate;
 explicit workspace edits keep it. Moves reconcile unbound project-derived selections; active

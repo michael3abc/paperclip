@@ -295,7 +295,8 @@ suite("fresh-continuation fallback", () => {
   it("continues tasks that older releases left blocked by these codes", async () => {
     const f = await unfinishedRun({ runtime: "native", errorCode: "native_continuation_requires_reconciliation",
       error: "runner_remote_process_identity_unavailable", hold: "settled_blocked", coordinatorState: "awaiting_runner_reattach" });
-    expect(await getExecutionBlocker(db, companyId, f.issueId)).toMatchObject({ recoveryActionId: f.actionId });
+    // Resolved holds are history under the 2026-11-13 liveness-first policy.
+    expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
     await settleUnrecoverableExecutions(db);
     await expectOneFreshSuccessor(f);
   }, 60_000);
@@ -360,7 +361,7 @@ suite("fresh-continuation fallback", () => {
   // for it exists.
   it("records a pending continuation for an ordinary continuation wake and delivers it once", async () => {
     const f = await unfinishedRun({ runtime: "native", errorCode: "native_continuation_requires_reconciliation",
-      error: "runner_remote_process_identity_unavailable", hold: "settled_blocked" });
+      error: "runner_remote_process_identity_unavailable" });
     await occupySlot();
     expect(await sweepWake(f.issueId)).toBeNull();
     expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
@@ -444,13 +445,18 @@ suite("fresh-continuation fallback", () => {
     await db.update(issues).set({ projectId: null, projectWorkspaceId: null, executionWorkspaceId: null }).where(eq(issues.id, f.issueId));
     expect(await ensureFreshContinuation(db, { companyId, runId: f.runId, trigger: "recovery_refused" }))
       .toMatchObject({ kind: "continued", isolation: "fresh_isolated_workspace", delivery: "recorded" });
+    // Keep admission observable without racing real execution setup/cancel.
+    await occupySlot();
     const admitted = await heartbeatService(db).wakeup(agentId, { source: "automation", triggerDetail: "system",
       reason: "issue_recovery_action_restored", idempotencyKey: `execution-reconciliation:${f.actionId}`,
       payload: { issueId: f.issueId, recoveryActionId: f.actionId }, requestedByActorType: "system", requestedByActorId: "execution-recovery",
       contextSnapshot: { issueId: f.issueId, taskId: f.issueId, recoveryActionId: f.actionId, previousRunId: f.runId, retryOfRunId: f.runId,
         forceFreshSession: true, wakeReason: "issue_recovery_action_restored", source: "execution.reconciled",
         freshContinuationIsolation: f.actionId } });
-    await heartbeatService(db).cancelRun(admitted!.id);
+    // A failed provider attempt is a task attempt. An unstarted cancellation
+    // can be excluded from Retry's latest-attempt lookup.
+    await db.update(heartbeatRuns).set({ status: "failed", errorCode: "adapter_failed",
+      startedAt: new Date(), finishedAt: new Date() }).where(eq(heartbeatRuns.id, admitted!.id));
     const retry = await requestTaskRetry({ db, companyId, issueId: f.issueId, actorId: userId, observedRunId: admitted!.id, idempotencyKey: randomUUID() });
     expect(retry).toMatchObject({ accepted: true });
     await deliver();
@@ -500,7 +506,7 @@ suite("fresh-continuation fallback", () => {
     const now = new Date();
     vi.useFakeTimers({ toFake: ["Date"], now });
     try {
-      const f = await unfinishedRun({ runtime: "native", errorCode: "native_session_interrupted", hold: "settled_blocked" });
+      const f = await unfinishedRun({ runtime: "native", errorCode: "native_session_interrupted" });
       await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1, maxDailyRuns: 1 } } }).where(eq(agents.id, agentId));
       // Pin the runs to that day so the result does not depend on the hour:
       // the source run started yesterday (as it does just after 00:00 UTC), and
@@ -533,7 +539,7 @@ suite("fresh-continuation fallback", () => {
       expect(await ensureFreshContinuation(db, { companyId, runId: f.runId, trigger: "continuation_wake" }))
         .toEqual({ kind: "person_owned", reason: "agent_not_available" });
       expect(await pendingRecord(f.issueId)).toBeUndefined();
-      expect(await getExecutionBlocker(db, companyId, f.issueId)).toMatchObject({ recoveryActionId: f.actionId });
+      expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
     } finally {
       await db.update(agents).set({ status: "idle" }).where(eq(agents.id, agentId));
     }
@@ -683,8 +689,8 @@ suite("fresh-continuation fallback", () => {
       .toEqual({ kind: "not_applicable", reason: "run_not_unfinished" });
     await db.update(issues).set({ status: "done" }).where(eq(issues.id, f.issueId));
     await settleUnrecoverableExecutions(db);
-    await occupySlot();
-    expect(await sweepWake(f.issueId)).toBeNull();
+    expect(await ensureFreshContinuation(db, { companyId, runId: f.runId, trigger: "continuation_wake" }))
+      .toEqual({ kind: "not_applicable", reason: "task_changed" });
     await deliver();
     expect(await pendingRecord(f.issueId)).toBeUndefined();
     expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.issueId, f.issueId))).toHaveLength(2);
@@ -1321,13 +1327,22 @@ suite("fresh-continuation fallback", () => {
     return { ...f, workspaceId: workspace!.id, endedAt };
   }
 
-  async function refusedAtDispatch(f: { issueId: string }, options: { createdAt?: Date; wakeReason?: string } = {}) {
+  // These are recovery fixtures from older releases. Current liveness-first
+  // dispatch admits terminal predecessors, so seed the historical refusal
+  // instead of asking today's dispatch to recreate an obsolete gate.
+  async function refusedAtDispatch(f: { issueId: string; runId: string; actionId: string | null }, options: { createdAt?: Date; wakeReason?: string; retryOfRunId?: string } = {}) {
     const [run] = await db.insert(heartbeatRuns).values({ companyId, agentId, invocationSource: "automation", issueId: f.issueId,
-      runtimeMode: "legacy", status: "queued", createdAt: options.createdAt ?? new Date(),
-      contextSnapshot: { issueId: f.issueId, wakeReason: options.wakeReason ?? "issue_continuation_needed" } }).returning();
-    const outcome = await createPostgresRunDispatchAdapter(db).cancelStaleQueuedRun({ companyId, runId: run!.id,
-      expectedStatus: "queued", now: options.createdAt ?? new Date() });
-    return { run: run!, outcome };
+      runtimeMode: "legacy", status: "cancelled", errorCode: "execution_reconciliation_required",
+      finishedAt: options.createdAt ?? new Date(), createdAt: options.createdAt ?? new Date(), retryOfRunId: options.retryOfRunId,
+      resultJson: { stopReason: "execution_reconciliation_required", timeoutSource: "stale_queued_run_gate",
+        executionWait: { issueId: f.issueId, recoveryActionId: f.actionId, runId: f.runId } },
+      contextSnapshot: { issueId: f.issueId, wakeReason: options.wakeReason ?? "issue_continuation_needed",
+        ...(options.retryOfRunId ? { retryOfRunId: options.retryOfRunId, retryReason: "issue_continuation_needed" } : {}) } }).returning();
+    const fresh = await ensureFreshContinuation(db, { companyId, runId: f.runId,
+      trigger: "continuation_wake", delivery: "record", now: options.createdAt ?? new Date() });
+    if (fresh.kind === "exact_recovery_pending" && f.actionId)
+      await recordFreshContinuationCheck(db, { companyId, actionId: f.actionId }, fresh, options.createdAt ?? new Date());
+    return { run: run! };
   }
 
   const holdRow = async (id: string) => (await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, id)))[0]!;
@@ -1337,7 +1352,6 @@ suite("fresh-continuation fallback", () => {
   it("continues a task held by an older run's saved-work hold in a new isolated workspace, after it refused a run at dispatch", async () => {
     const f = await heldByOlderRun();
     const refused = await refusedAtDispatch(f);
-    expect(refused.outcome).toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
     expect((await holdRow(f.actionId!)).evidence.freshContinuationCheck)
       .toMatchObject({ kind: "exact_recovery_pending", firstPendingAt: expect.any(Number) });
     expect(await heldExecutionsAwaitingFreshContinuation(db, new Date(Date.now() + 10 * 60_000), 10))
@@ -1385,13 +1399,13 @@ suite("fresh-continuation fallback", () => {
       .toMatchObject({ kind: "exact_recovery_pending" });
   }, 60_000);
 
-  it("keeps a hold a person owns blocking, behind any number of refused runs", async () => {
+  it("preserves a person's cleanup decision behind historical refused runs without an execution gate", async () => {
     const f = await heldByOlderRun({ humanGate: true });
     await refusedAtDispatch(f, { wakeReason: "task_retry" });
     expect(await ensureFreshContinuation(db, { companyId, runId: f.runId, trigger: "held_recovery" }))
       .toMatchObject({ kind: "person_owned" });
-    expect(await getExecutionBlocker(db, companyId, f.issueId)).toMatchObject({ recoveryActionId: f.actionId });
-    expect((await holdRow(f.actionId!)).status).toBe("active");
+    expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
+    expect(await holdRow(f.actionId!)).toMatchObject({ status: "active", ownerUserId: userId });
   }, 60_000);
 
   it("leaves an old hold for a person's Retry, and that Retry runs isolated (refused run)", async () => {
@@ -1401,8 +1415,7 @@ suite("fresh-continuation fallback", () => {
     expect(await ensureFreshContinuation(db, { companyId, runId: f.runId, trigger: "continuation_wake" }))
       .toEqual({ kind: "person_owned", reason: "retry_needed" });
     expect((await holdRow(f.actionId!)).status).toBe("active");
-    const retry = await refusedAtDispatch(f, { wakeReason: "task_retry" });
-    expect(retry.outcome).toMatchObject({ outcome: "cancelled" });
+    await refusedAtDispatch(f, { wakeReason: "task_retry" });
     expect((await holdRow(f.actionId!)).evidence).toMatchObject({
       freshContinuation: { isolation: "fresh_isolated_workspace" },
       freshContinuationSettlement: { requestedBy: "person_retry", heldFiles: "kept_not_applied" } });
@@ -1480,7 +1493,7 @@ suite("fresh-continuation fallback", () => {
     await settleUnrecoverableExecutions(db);
     const kept = await holdRow(f.actionId);
     expect(kept.evidence.freshContinuation).toBeUndefined();
-    expect(await getExecutionBlocker(db, companyId, f.issueId)).toMatchObject({ recoveryActionId: f.actionId });
+    expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
     await refusedAtDispatch(f, { wakeReason: "task_retry" });
     expect((await holdRow(f.actionId)).evidence).toMatchObject({ freshContinuation: { isolation: "fresh_isolated_workspace" },
       freshContinuationSettlement: { requestedBy: "person_retry" } });
@@ -1520,14 +1533,8 @@ suite("fresh-continuation fallback", () => {
       .where(eq(issueRecoveryActions.id, actionId));
   }
 
-  async function systemRetryAtClaim(f: { issueId: string; runId: string }) {
-    const [run] = await db.insert(heartbeatRuns).values({ companyId, agentId, invocationSource: "automation", issueId: f.issueId,
-      runtimeMode: "legacy", status: "queued", retryOfRunId: f.runId,
-      contextSnapshot: { issueId: f.issueId, wakeReason: "issue_continuation_needed", retryReason: "issue_continuation_needed",
-        retryOfRunId: f.runId } }).returning();
-    const outcome = await createPostgresRunDispatchAdapter(db).cancelStaleQueuedRun({ companyId, runId: run!.id,
-      expectedStatus: "queued", now: new Date() });
-    return { run: run!, outcome };
+  async function systemRetryAtClaim(f: { issueId: string; runId: string; actionId: string | null }) {
+    return refusedAtDispatch(f, { retryOfRunId: f.runId });
   }
 
   async function deliveredContinuationIsClaimable(f: { issueId: string; runId: string; actionId: string | null }, refusedRunId: string) {
@@ -1549,7 +1556,6 @@ suite("fresh-continuation fallback", () => {
     expect(f.actionId).not.toBeNull();
     await savedWorkRecoveryState(f.actionId!, f.runId, "complete");
     const refused = await systemRetryAtClaim(f);
-    expect(refused.outcome).toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
     expect((await holdRow(f.actionId!)).evidence).toMatchObject({
       freshContinuation: { sourceRunId: f.runId }, continuationDelivery: "pending",
       freshContinuationSettlement: { refusedAtDispatchRunId: refused.run.id, requestedBy: "system" } });
@@ -1560,7 +1566,6 @@ suite("fresh-continuation fallback", () => {
     const f = await followUpFailedBeforeProviderWork();
     await savedWorkRecoveryState(f.actionId!, f.runId, "running");
     const refused = await systemRetryAtClaim(f);
-    expect(refused.outcome).toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
     expect((await holdRow(f.actionId!)).evidence.freshContinuationCheck)
       .toMatchObject({ kind: "exact_recovery_pending", reason: "saved_work_recovery_running" });
     await savedWorkRecoveryState(f.actionId!, f.runId, "complete");
@@ -1574,7 +1579,6 @@ suite("fresh-continuation fallback", () => {
   it("continues a follow-up that failed before provider work with its files in place, after its system retry was refused at claim", async () => {
     const f = await followUpFailedBeforeProviderWork({ restoreFailed: false });
     const refused = await systemRetryAtClaim(f);
-    expect(refused.outcome).toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
     expect((await holdRow(f.actionId!)).evidence).toMatchObject({ freshContinuation: { sourceRunId: f.runId },
       freshContinuationSettlement: { refusedAtDispatchRunId: refused.run.id, requestedBy: "system" } });
     await deliveredContinuationIsClaimable(f, refused.run.id);
@@ -1604,8 +1608,7 @@ suite("fresh-continuation fallback", () => {
     await savedWorkRecoveryState(f.actionId!, f.runId, "complete");
     await db.update(heartbeatRuns).set({ contextSnapshot: sql`${heartbeatRuns.contextSnapshot} || '{"wakeReason":"task_retry"}'::jsonb` })
       .where(eq(heartbeatRuns.id, f.runId));
-    const refused = await systemRetryAtClaim(f);
-    expect(refused.outcome).toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
+    await systemRetryAtClaim(f);
     expect((await holdRow(f.actionId!)).evidence.freshContinuation).toBeUndefined();
     expect(await ensureFreshContinuation(db, { companyId, runId: f.runId, trigger: "held_recovery" }))
       .toEqual({ kind: "person_owned", reason: "retry_needed" });
