@@ -303,6 +303,11 @@ export async function prepareChatCompletionTurn(db: Db, run: Run): Promise<Run> 
       await tx.update(heartbeatRuns).set({ contextSnapshot }).where(eq(heartbeatRuns.id, run.id));
       return { ...run, contextSnapshot };
     }
+    if (accepted.length === 0 && await ownedElsewhere(tx, run, initialIds)) {
+      const contextSnapshot = { ...run.contextSnapshot, chatCompletionDeliveryIds: [], chatCompletionSuperseded: initialIds };
+      await tx.update(heartbeatRuns).set({ contextSnapshot }).where(eq(heartbeatRuns.id, run.id));
+      return { ...run, contextSnapshot };
+    }
     if (accepted.length === 0) throw new Error("chat_completion_superseded");
     const contextSnapshot = { ...run.contextSnapshot, chatCompletionDeliveryIds: accepted, chatCompletionUpdates: updates };
     await tx.update(heartbeatRuns).set({ contextSnapshot }).where(eq(heartbeatRuns.id, run.id));
@@ -310,10 +315,26 @@ export async function prepareChatCompletionTurn(db: Db, run: Run): Promise<Run> 
   });
 }
 
+/** A stale completion wake: an earlier turn already took (or finished) every
+ * completion it named. The outbox still owns those deliveries, so nothing is lost. */
+async function ownedElsewhere(tx: Tx, run: Run, deliveryIds: string[]) {
+  if (deliveryIds.length === 0) return false;
+  const rows = await tx.select({ status: deliveries.status, targetRunId: deliveries.targetRunId }).from(deliveries)
+    .where(and(eq(deliveries.companyId, run.companyId), inArray(deliveries.id, deliveryIds)));
+  return rows.length === new Set(deliveryIds).size && rows.every(row =>
+    (pending as readonly string[]).includes(row.status) ? row.targetRunId != null && row.targetRunId !== run.id : true);
+}
+
 /** True when every completion this turn was woken for had already been reported. */
 export function chatCompletionAlreadyReported(run: Run) {
   const reported = run.contextSnapshot?.chatCompletionAlreadyReported;
   return Array.isArray(reported) && reported.length > 0 && ids(run).length === 0;
+}
+
+/** True when an earlier turn already took every completion this turn was woken for. */
+export function chatCompletionSuperseded(run: Run) {
+  const superseded = run.contextSnapshot?.chatCompletionSuperseded;
+  return Array.isArray(superseded) && superseded.length > 0 && ids(run).length === 0;
 }
 
 export function chatCompletionInstruction(context: Record<string, unknown>) {
