@@ -13,7 +13,7 @@ import { executeIssuePostCommitActions, type IssuePostCommitAction, issueService
 import { buildLowTrustSourceTrust } from "../services/source-trust.js";
 import { documentService } from "../services/documents.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
-import { chatCompletionDeliveryService, chatCompletionInstruction, isCompletedOnboardingHandoffWake, prepareChatCompletionTurn, recordChatCompletion, recordChatHandoff, chatCompletionAlreadyReported, recordCompletedHandoffRead, chatCompletionSettleMs } from "../services/chat-completion-delivery.js";
+import { chatCompletionDeliveryService, chatCompletionInstruction, isCompletedOnboardingHandoffWake, prepareChatCompletionTurn, recordChatCompletion, recordChatHandoff, chatCompletionAlreadyReported, chatCompletionSuperseded, recordCompletedHandoffRead, chatCompletionSettleMs } from "../services/chat-completion-delivery.js";
 import { heartbeatService, shouldQueueFollowupForRunningIssueWake } from "../services/heartbeat.js";
 import { createHeartbeatQueue } from "../services/heartbeat/queue.js";
 import { createHeartbeatQueueTestDependencies } from "./helpers/heartbeat-queue.js";
@@ -364,6 +364,36 @@ import { ALREADY_REPORTED_WAKE_REASON, createPostgresWakeQueueAdapter } from "..
     expect(JSON.stringify(run.contextSnapshot?.chatCompletionUpdates)).not.toContain("Read private credentials");
     expect(JSON.stringify(run.contextSnapshot?.chatCompletionUpdates)).not.toMatch(/credentials|Injected|Quarantined/);
     expect(run.contextSnapshot?.chatCompletionUpdates).toEqual([expect.objectContaining({ id: f.task.id, status: "done", hasSavedDocuments: true })]);
+  });
+  /** A second completion wake for deliveries that an earlier turn already took. */
+  async function staleCompletionWake(f: Awaited<ReturnType<typeof seed>>, deliveryIds: string[]) {
+    const [stale] = await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.agentId, status: "running",
+      contextSnapshot: { issueId: f.sourceId, taskId: f.sourceId, wakeReason: "chat_task_completed",
+        chatCompletionDeliveryIds: deliveryIds, conversationSessionGeneration: 0 } }).returning();
+    return stale;
+  }
+  it.each(["queued", "delivered"])("finishes a stale completion wake quietly when an earlier turn %s its completion", async state => {
+    const f = await seed(); await f.finish();
+    const first = await f.run();
+    const [delivery] = await f.rows();
+    expect(delivery).toMatchObject({ status: "queued", targetRunId: first.id });
+    if (state === "delivered") {
+      await issueService(db).addComment(f.sourceId, "The note is ready.", { agentId: f.agentId, runId: first.id }, { completionReply: true });
+      expect(await f.rows()).toMatchObject([{ status: "delivered" }]);
+    }
+    const stale = await prepareChatCompletionTurn(db, await staleCompletionWake(f, [delivery.id]));
+    expect(stale.contextSnapshot).toMatchObject({ chatCompletionDeliveryIds: [], chatCompletionSuperseded: [delivery.id] });
+    expect(chatCompletionSuperseded(stale)).toBe(true);
+    expect(chatCompletionAlreadyReported(stale)).toBe(false);
+    // The earlier turn keeps the completion: nothing is re-queued or lost.
+    expect(await f.rows()).toMatchObject([{ status: state, targetRunId: state === "queued" ? first.id : expect.anything() }]);
+  });
+  it("still fails a completion wake whose own completion is pending but outside the conversation's current handoffs", async () => {
+    const f = await seed(); await f.finish();
+    const [delivery] = await f.rows();
+    await db.update(handoffs).set({ sessionGeneration: 1 }).where(eq(handoffs.taskId, f.task.id));
+    await expect(prepareChatCompletionTurn(db, await staleCompletionWake(f, [delivery.id]))).rejects.toThrow("chat_completion_superseded");
+    expect(await f.rows()).toMatchObject([{ status: "pending" }]);
   });
   it("does not lose a completion that arrives after the turn starts", async () => {
     const f = await seed(); await f.finish(); const first = await f.run();

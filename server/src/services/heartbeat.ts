@@ -297,6 +297,7 @@ import {
 import {
   prepareChatCompletionTurn,
   chatCompletionAlreadyReported,
+  chatCompletionSuperseded,
 } from "./chat-completion-delivery.js";
 
 import {
@@ -2316,9 +2317,11 @@ export function heartbeatService(
         conversation: isConversation(conversationIdentity),
       })) return;
       run = await timePreparation("chat_completion", () => prepareChatCompletionTurn(db, run));
-      if (chatCompletionAlreadyReported(run)) {
-        // An earlier reply in this conversation already reported each completion.
-        await setRunStatus(run.id, "succeeded", { finishedAt: new Date(), resultJson: { chatCompletionAlreadyReported: true }, issueCommentStatus: "not_applicable" });
+      const alreadyReported = chatCompletionAlreadyReported(run);
+      if (alreadyReported || chatCompletionSuperseded(run)) {
+        // An earlier reply already reported each completion, or an earlier turn
+        // already took them (a stale wake): finish quietly, not as a setup failure.
+        await setRunStatus(run.id, "succeeded", { finishedAt: new Date(), resultJson: alreadyReported ? { chatCompletionAlreadyReported: true } : { chatCompletionSuperseded: true }, issueCommentStatus: "not_applicable" });
         await setWakeupStatus(run.wakeupRequestId, "completed", { finishedAt: new Date() });
         await releaseIssueExecutionAndPromote((await getRun(run.id))!, { suppressImmediateRecovery: true });
         await finalizeAgentStatus(agent.id, "succeeded");
