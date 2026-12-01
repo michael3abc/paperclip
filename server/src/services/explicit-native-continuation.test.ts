@@ -49,7 +49,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     db = createDb(database.connectionString);
   }, 90_000);
   afterAll(async () => { await db?.$client.end(); await database?.cleanup(); });
-  async function seed() {
+  async function seed(holdStatus: "active" | "resolved" = "active") {
     const companyId = randomUUID(), agentId = randomUUID(), issueId = randomUUID();
     const sourceRunId = randomUUID(), successorRunId = randomUUID();
     const commentId: string = randomUUID();
@@ -63,7 +63,9 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       phase: "terminal_failure", attempt: 3, failureDetail: { replacementDenied: "uncertain_external_action" } });
     await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId: issueId,
       kind: "active_run_watchdog", cause: "uncertain_external_action", fingerprint: sourceRunId,
-      status: "resolved", outcome: "blocked", nextAction: "Automatic recovery stopped.",
+      // Liveness-first (2026-11-13): resolved holds are history. Admission
+      // scenarios need an open hold; historical-hold cases opt in explicitly.
+      status: holdStatus, outcome: holdStatus === "resolved" ? "blocked" : null, nextAction: "Automatic recovery stopped.",
       evidence: { runId: sourceRunId, automaticRecovery: { replay: "blocked", actionOutcome: "unknown" } } });
     await db.insert(issueComments).values({ id: commentId, companyId, issueId, authorType: "user",
       authorUserId: "board", body: "What happened?", createdAt: new Date("2026-09-11T11:00:00Z") });
@@ -265,10 +267,10 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     const [receipt] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
     if (receipt.status === "deferred_issue_execution") {
       await db.update(agentWakeupRequests).set({ updatedAt: new Date(0) }).where(eq(agentWakeupRequests.id, receipt.id));
-      await Promise.all([heartbeat.resumeQueuedRuns(), heartbeat.resumeQueuedRuns()]);
+      await Promise.all([heartbeat.resumeExecutionWaitComments(), heartbeat.resumeExecutionWaitComments()]);
     }
     const [delivered] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, receipt.id));
-    expect(delivered).toMatchObject({ status: "queued", runId: expect.any(String) });
+    expect(delivered).toMatchObject({ status: origin === "saved" ? "coalesced" : "queued", runId: expect.any(String) });
     const successors = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
       eq(heartbeatRuns.status, "queued")));
     expect(successors).toHaveLength(1);
@@ -367,7 +369,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     } else expect(receipt.status).toBe("deferred_issue_execution");
   });
   it.each(["ready", "unacknowledged", "pause", "resolved_recovery", "controller", "process_running", "identity_missing", "remote_pending", "remote_stopped", "first_delivered", "last_delivered", "mixed_authors"])("retains pre-Stop input and delivers once only after a later authorized message (%s)", async gate => {
-    const f = await seed();
+    const f = await seed("resolved");
     if (gate !== "resolved_recovery") await db.delete(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
     await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, f.issueId));
     await db.update(nativeRunFinalizations).set({ phase: "terminal_failure", failureDetail: null, leaseOwner: gate === "controller" ? "still-cleaning" : null })
@@ -443,7 +445,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     if (["ready", "remote_stopped", "first_delivered", "last_delivered", "mixed_authors", "resolved_recovery"].includes(gate)) {
       expect(wake).toMatchObject({ status: "coalesced", runId: successors[0].id, requestedByActorId: "board" });
       expect(successors[0].contextSnapshot).toMatchObject({ wakeCommentIds: expectedIds });
-      if (gate === "resolved_recovery") expect(successors[0].contextSnapshot).toMatchObject({ forceFreshSession: true, previousRunId: f.sourceRunId });
+      if (gate === "resolved_recovery") expect(successors[0].contextSnapshot?.forceFreshSession).not.toBe(true);
       expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
     } else expect(wake.status).toBe("deferred_issue_execution");
   });
@@ -529,7 +531,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect((await db.select().from(issueComments).where(eq(issueComments.id, f.commentId)))[0].authorUserId).toBe("original-author");
   });
   it.each(["clean", "pending", "live_process", "controller"])("checks the latest native Stop despite an older resolved recovery action: %s", async kind => {
-    const f = await seed(), latestId = randomUUID(), queueId = randomUUID();
+    const f = await seed("resolved"), latestId = randomUUID(), queueId = randomUUID();
     await db.update(heartbeatRuns).set({ createdAt: new Date("2026-09-11T08:00:00Z") }).where(eq(heartbeatRuns.id, f.sourceRunId));
     await db.insert(heartbeatRuns).values({ id: latestId, companyId: f.companyId, agentId: f.agentId, nativeIssueId: f.issueId,
       runtimeMode: "native", status: "cancelled", errorCode: "cancelled", processPid: kind === "live_process" ? process.pid : 999999999,
@@ -571,7 +573,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     const blocked: string[] = [];
     const result = await db.transaction(async tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as typeof db,
       queuedCommentInterruptId: queueId, dryRun: true, onBlocked: reason => blocked.push(reason) }));
-    if (kind === "clean") expect(result).toMatchObject({ previousRunId: f.sourceRunId });
+    if (["clean", "workspace_owner", "cleanup_in_flight"].includes(kind)) expect(result).toMatchObject({ previousRunId: f.sourceRunId });
     else { expect(result).toBeNull(); expect(blocked).not.toEqual([]); }
     await db.delete(environmentLeases).where(eq(environmentLeases.id, lease.id));
   });
@@ -1276,10 +1278,17 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
         await db.update(heartbeatRuns).set({ contextSnapshot: { ...scheduled.run.contextSnapshot,
           wakeCommentIds: [f.commentId, comment.id] } }).where(eq(heartbeatRuns.id, scheduled.run.id));
       }
-      // A system scheduler carries the exact renewed human receipt; it cannot
-      // lend that receipt to another wake or append unadmitted input.
+      // Liveness-first keeps unverifiable receipts runnable with a warning.
+      // A newer independent comment still supersedes this input.
       expect(await dispatch.cancelStaleQueuedRun({ companyId: f.companyId, runId: scheduled.run.id,
-        expectedStatus: "queued", now: new Date() })).toMatchObject({ outcome: fault === "valid" ? "not_stale" : "cancelled" });
+        expectedStatus: "queued", now: new Date() })).toMatchObject({ outcome: fault === "injected_comment" ? "cancelled" : "not_stale" });
+      if (!["valid", "injected_comment"].includes(fault)) {
+        const events = await db.select().from(heartbeatRunEvents).where(eq(heartbeatRunEvents.runId, scheduled.run.id));
+        expect(events).toEqual(expect.arrayContaining([expect.objectContaining({
+          message: "Saved input authority could not be verified; continuing under liveness-first",
+          payload: expect.objectContaining({ reason: "delivery_unknown" }),
+        })]));
+      }
     },
   );
 
@@ -1756,6 +1765,8 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
 
   it("continues native-runner preparation cancelled before runtime selection", async () => {
     const f = await seedCancelledStartup();
+    await db.update(issueRecoveryActions).set({ status: "resolved", outcome: "blocked" })
+      .where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
     await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
     await db.update(heartbeatRuns).set({ runtimeMode: "legacy", runtimeModeResolvedAt: null, nativeIssueId: null,
       runnerProfileJson: { adapterDispatch: { adapterType: "paperclip_runner" } },
@@ -1840,6 +1851,11 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
   async function seedHistoricalPausedWorkspaceRetry(parentHold = false, retryNow = false) {
     const f = await seedCancelledWorkspaceWaitRetry();
     const dueAt = new Date("2026-09-11T10:00:00Z");
+    // The later saved message must arrive after the historical pause decision;
+    // otherwise current input-supersession wins before the pause gate.
+    const [laterComment] = await db.select().from(issueComments).where(eq(issueComments.id, f.commentId));
+    await db.update(issueComments).set({ createdAt: new Date("2026-09-11T09:56:00Z") })
+      .where(eq(issueComments.id, f.commentId));
     const pauseRootIssueId = parentHold ? randomUUID() : f.issueId;
     if (parentHold) {
       await db.insert(issues).values({ id: pauseRootIssueId, companyId: f.companyId,
@@ -1873,6 +1889,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     await db.update(heartbeatRuns).set({ resultJson: null }).where(eq(heartbeatRuns.id, f.sourceRunId));
     await issueTreeControlService(db).releaseHold(f.companyId, pauseRootIssueId, pause.id,
       { actor: { actorType: "user", actorId: "board" } });
+    await db.update(issueComments).set({ createdAt: laterComment.createdAt }).where(eq(issueComments.id, f.commentId));
     return { ...f, pauseId: pause.id, dueAt };
   }
 
@@ -2259,7 +2276,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     await db.insert(heartbeatRuns).values({ id: oldAdmissionId, companyId: f.companyId, agentId: f.agentId,
       status: "cancelled", errorCode: "execution_reconciliation_required", contextSnapshot: { issueId: f.issueId },
       finishedAt: new Date("2026-09-11T09:00:00Z") });
-    await db.update(issueRecoveryActions).set({ updatedAt: new Date(0), evidence: { runId: oldAdmissionId,
+    await db.update(issueRecoveryActions).set({ status: "resolved", outcome: "blocked", updatedAt: new Date(0), evidence: { runId: oldAdmissionId,
       automaticRecovery: { replay: "blocked", actionOutcome: "unknown" } } }).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
     await db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: f.issueId,
       kind: "active_run_watchdog", cause: "uncertain_external_action", fingerprint: randomUUID(), status: "active",
@@ -2725,6 +2742,8 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
 
   it.each(["native", "before_selection"])("offers and admits an exact Retry for native preparation cancelled before provider startup: %s", async phase => {
     const f = await seedCancelledStartup();
+    await db.update(issueRecoveryActions).set({ status: "resolved", outcome: "blocked" })
+      .where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
     if (phase === "before_selection") {
       await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
       await db.update(heartbeatRuns).set({ runtimeMode: "legacy", runtimeModeResolvedAt: null, nativeIssueId: null,
@@ -3132,7 +3151,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
   });
 
   it.each(["missing", "descriptor", "files", "lease", "provider", "source", "issue", "unfinished", "unrecovered",
-    "committing", "controller", "remote_stop", "active_run"] as const)("keeps retained-result continuation held without exact settled copy-back: %s", async fault => {
+    "committing", "controller", "remote_stop", "active_run"] as const)("preserves retained-result evidence when considering a fresh turn without settled copy-back: %s", async fault => {
     const f = await recoveredCopybackFixture("queued_message");
     const [before] = await db.select().from(nativeRunResults).where(eq(nativeRunResults.id, f.resultId));
     const [operation] = await db.select().from(workspaceOperations).where(eq(workspaceOperations.id, f.operationId));
@@ -3163,10 +3182,19 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     if (fault === "remote_stop") await db.update(environmentLeases).set({ metadata: {} }).where(eq(environmentLeases.id, f.lease.id));
     if (fault === "active_run") await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.agentId,
       nativeIssueId: f.issueId, runtimeMode: "native", status: "running" });
-    expect(await admit(f)).toBeNull();
+    const admitted = await admit(f);
+    // Terminal cleanup is best-effort. A live owner or unrecovered workspace
+    // still has its own admission path; missing historical proof is no gate.
+    if (["unrecovered", "active_run"].includes(fault)) expect(admitted).toBeNull();
+    else expect(admitted).toMatchObject({ previousRunId: f.sourceRunId });
     expect((await db.select().from(nativeRunResults).where(eq(nativeRunResults.id, f.resultId)))[0]).toEqual(before);
-    expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, f.action.id)))[0].evidence)
-      .not.toHaveProperty("explicitUserContinuation");
+    const [record] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, f.action.id));
+    if (admitted) {
+      expect(record.evidence).toMatchObject({ runId: f.sourceRunId,
+        explicitUserContinuation: { previousRunId: f.sourceRunId, runId: f.successorRunId,
+          actorId: f.actorId, commentId: f.commentId },
+        automaticRecovery: { replay: "explicit_user_continuation", actionOutcome: "unknown" } });
+    } else expect(record.evidence).not.toHaveProperty("explicitUserContinuation");
   });
 
   it("delivers the saved message once after terminal result copy-back, without replaying its accepted result", async () => {
@@ -3179,7 +3207,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       phase: "terminal_failure" });
     await db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: f.issueId,
       kind: "active_run_watchdog", cause: "native_continuation_requires_reconciliation", fingerprint: failedRunId,
-      status: "resolved", outcome: "blocked", nextAction: "Continue from recorded work without replay.",
+      status: "active", nextAction: "Continue from recorded work without replay.",
       evidence: { runId: failedRunId, automaticRecovery: { replay: "blocked", actionOutcome: "unknown" } } });
     const lease = { id: randomUUID(), companyId: f.companyId, heartbeatRunId: failedRunId,
       provider: "daytona", providerLeaseId: randomUUID() };
@@ -3205,7 +3233,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       .toMatchObject({ phase: "terminal_failure", resultId: f.resultId });
   });
 
-  it("defers an ordinary follow-up while a recovered export's successful result is still finalizing", async () => {
+  it("admits an ordinary follow-up while a terminal recovered export finalizes in the background", async () => {
     const f = await seed(), resultId = await seedResultBeforeTerminalFailure(f);
     await db.update(nativeRunFinalizations).set({ phase: "result_accepted", failureCode: null, failureDetail: null })
       .where(eq(nativeRunFinalizations.runId, f.sourceRunId));
@@ -3214,18 +3242,19 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     }).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
     expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
     const blocked = vi.fn();
-    expect(await db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as typeof db, onBlocked: blocked, dryRun: true }))).toBeNull();
-    expect(blocked).toHaveBeenCalledWith("finalizing_saved_result", expect.any(String));
+    expect(await db.transaction(tx => admitExplicitNativeContinuation({ ...f, db: tx as unknown as typeof db, onBlocked: blocked, dryRun: true })))
+      .toMatchObject({ previousRunId: f.sourceRunId });
+    expect(blocked).not.toHaveBeenCalled();
     await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.agentId, status: "running" });
     const wake = await heartbeatService(db).wakeup(f.agentId, { source: "on_demand", triggerDetail: "manual", reason: "issue_commented",
       requestedByActorType: "user", requestedByActorId: "board", payload: { issueId: f.issueId, commentId: f.commentId },
       contextSnapshot: { source: "issue.comment", issueId: f.issueId, wakeCommentId: f.commentId },
     });
-    expect(wake).toBeNull();
-    const successors = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.nativeIssueId, f.issueId), eq(heartbeatRuns.status, "queued")));
-    expect(successors).toHaveLength(0);
+    expect(wake).toMatchObject({ status: "queued" });
+    const successors = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.issueId, f.issueId), eq(heartbeatRuns.status, "queued")));
+    expect(successors).toHaveLength(1);
     const [waiting] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
-    expect(waiting).toMatchObject({ status: "deferred_issue_execution", runId: null, payload: { executionWait: { reason: "finalizing_saved_result" } } });
+    expect(waiting).toMatchObject({ status: "queued", runId: wake!.id });
     expect((await db.select().from(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId)))[0]).toMatchObject({ phase: "result_accepted", resultId });
   });
 
@@ -3370,11 +3399,22 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId)),
     ]);
     const before = await exportState();
-    // Export repair is intentionally excluded before conversation stop checks.
-    // A new message must leave the accepted result, retention, and repair intact.
+    // Terminal cleanup cannot hold a new message. Admission still leaves the
+    // accepted result, retained files and export-repair evidence intact.
     await db.update(issueComments).set({ createdAt: new Date(Date.now() + 1000) }).where(eq(issueComments.id, f.commentId));
-    expect(await admit(f)).toBeNull();
-    expect(await exportState()).toEqual(before);
+    expect(await admit(f)).toMatchObject({ previousRunId: f.sourceRunId });
+    const after = await exportState();
+    expect(after.slice(0, 3)).toEqual(before.slice(0, 3));
+    // Only the new turn's authorization and bookkeeping timestamp may change;
+    // cleanup status, saved work and accepted provider results stay intact.
+    for (const action of after[3]) {
+      const original = before[3].find(row => row.id === action.id)!;
+      const { explicitUserContinuation, ...evidence } = action.evidence;
+      expect({ ...action, evidence, updatedAt: original.updatedAt }).toEqual(original);
+      if (explicitUserContinuation) expect(explicitUserContinuation).toMatchObject({
+        previousRunId: f.sourceRunId, runId: f.successorRunId, commentId: f.commentId, actorId: f.actorId,
+      });
+    }
     const [coordinator] = await db.select().from(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
     expect(coordinator).toMatchObject({ phase: "terminal_failure", resultId, attempt: 1,
       failureCode: "native_workspace_sync_out_retry_exhausted", failureDetail: { workspaceFinalizeAttempt: 3 } });

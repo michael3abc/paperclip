@@ -468,7 +468,7 @@ describeEmbeddedPostgres("issue scheduled retry routes", () => {
       } finally { transactions.mockRestore(); await coordinator.stop(); }
     });
 
-    it("reactivates when dispatch parks a queued retry with an existing cancellation", async () => {
+    it("reactivates when an existing queued cancellation is durably rescheduled", async () => {
       const f = await seedIssueWithRetry({ retryStatus: "queued" });
       await db.update(heartbeatRuns).set({ runtimeMode: "legacy", resultJson: {
         conversationContinuation: "continue_conversation_v1", workspaceRestoreFailure: "restore_failed",
@@ -486,7 +486,13 @@ describeEmbeddedPostgres("issue scheduled retry routes", () => {
         expect(coordinator.nextWakeAt()).toBeNull();
         expect(await createPostgresRunDispatchAdapter(db).cancelStaleQueuedRun({ companyId: f.companyId,
           runId: f.retryRunId, expectedStatus: "queued", now: new Date(),
-        })).toMatchObject({ outcome: "deferred" });
+        })).toMatchObject({ outcome: "not_stale" });
+        // Terminal cleanup no longer parks a queued run. Reconstruct the
+        // historical transition this worker owns, retaining the same intent.
+        await db.transaction(async tx => {
+          await tx.update(heartbeatRuns).set({ status: "scheduled_retry" }).where(eq(heartbeatRuns.id, f.retryRunId));
+          await notifyScheduledRetryCancellation(tx, { companyId: f.companyId, runId: f.retryRunId });
+        });
         await waitCancelled(f.retryRunId);
         expect((await runRow(f.retryRunId)).error).toBe("Interrupted operator stop");
         await expect.poll(() => idleWorkSnapshot().active).toBe(0);
@@ -1047,7 +1053,7 @@ describeEmbeddedPostgres("issue scheduled retry routes", () => {
     expect(retryRuns[0]).toMatchObject({ id: retryRunId, status: "queued" });
   });
 
-  it("reports cleanup waits with the saved schedule and promotes the same retry after release", async () => {
+  it("promotes the same retry while terminal source cleanup continues in the background", async () => {
     const f = await seedIssueWithRetry();
     await db.update(heartbeatRuns)
       .set({ resultJson: { conversationContinuation: "continue_conversation_v1" } })
@@ -1057,25 +1063,19 @@ describeEmbeddedPostgres("issue scheduled retry routes", () => {
       status: "pending_cleanup", cleanupStatus: "failed",
     }).returning();
     const app = createApp(boardActor(f.companyId));
-    for (let click = 0; click < 2; click++) {
-      const before = Date.now();
-      const res = await request(app).post(`/api/issues/${f.issueId}/scheduled-retry/retry-now`).send({});
-      expect(res.status, JSON.stringify(res.body)).toBe(200);
-      expect(res.body).toMatchObject({ outcome: "waiting", scheduledRetry: {
-        runId: f.retryRunId, status: "scheduled_retry", scheduledRetryAttempt: 2,
-      } });
-      expect(res.body.message).toContain("Waiting for execution cleanup");
-      const [saved] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.retryRunId));
-      expect(res.body.scheduledRetry.scheduledRetryAt).toBe(saved!.scheduledRetryAt!.toISOString());
-      expect(saved!.scheduledRetryAt!.getTime()).toBeGreaterThanOrEqual(before + 30_000);
-    }
+    // Liveness-first: a terminal predecessor releases dispatch immediately.
+    const res = await request(app).post(`/api/issues/${f.issueId}/scheduled-retry/retry-now`).send({});
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ outcome: "promoted", scheduledRetry: {
+      runId: f.retryRunId, status: "queued", scheduledRetryAttempt: 2,
+    } });
+    expect((await db.select().from(environmentLeases).where(eq(environmentLeases.id, lease!.id)))[0])
+      .toMatchObject({ status: "pending_cleanup", cleanupStatus: "failed" });
     expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, f.sourceRunId))).toHaveLength(1);
     await db.update(environmentLeases).set({ status: "released", cleanupStatus: "success", releasedAt: new Date() })
       .where(eq(environmentLeases.id, lease!.id));
-    const resumed = await request(app).post(`/api/issues/${f.issueId}/scheduled-retry/retry-now`).send({});
-    expect(resumed.body).toMatchObject({ outcome: "promoted", scheduledRetry: {
-      runId: f.retryRunId, status: "queued", scheduledRetryAttempt: 2,
-    } });
+    expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.retryRunId)))[0])
+      .toMatchObject({ status: "queued", scheduledRetryAttempt: 2 });
   });
 
   it("returns a clear no-op response when there is no scheduled retry", async () => {

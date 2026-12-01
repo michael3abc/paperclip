@@ -44,6 +44,7 @@ const mockFeedbackService = vi.hoisted(() => ({
   saveIssueVote: vi.fn(async () => ({ vote: null, consentEnabledNow: false, sharingEnabled: false })),
 }));
 const mockInstanceSettingsService = vi.hoisted(() => ({
+  getExperimental: vi.fn(async () => ({ enableExternalObjects: false })),
   get: vi.fn(async () => ({
     id: "instance-settings-1",
     general: {
@@ -634,11 +635,11 @@ describe("issue activity event routes", () => {
     const dbMock = {
       transaction: async (callback: (tx: unknown) => Promise<unknown>) => callback({}),
       select: () => ({
-        from: () => ({
-          where: () => ({
-            orderBy: async () => [handoffActivityRow],
-          }),
-        }),
+        from: (table: unknown) => {
+          const name = getTableName(table as Parameters<typeof getTableName>[0]);
+          const rows = name === "issues" ? [issue] : name === "activity_log" ? [handoffActivityRow] : [];
+          return { where: () => Object.assign(Promise.resolve(rows), { orderBy: async () => rows }) };
+        },
       }),
     };
 
@@ -646,7 +647,7 @@ describe("issue activity event routes", () => {
       .patch(`/api/issues/${issue.id}`)
       .send({ status: "done" });
 
-    expect(res.status).toBe(200);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
     await vi.waitFor(() => {
       expect(mockLogActivity).toHaveBeenCalledWith(
         expect.anything(),

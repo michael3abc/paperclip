@@ -49,6 +49,13 @@ Provider events, changed retry metadata and execution evidence still invalidate
 that preparation-only certificate. Requested adapter strategy is distinct from
 the realized directory; verify placement and preserved files.
 
+Git scan timeout/saturation failures certified by
+`failedPreparationOwnsBoundedRetry` retain the bounded preparation retry budget.
+These codes stay deterministic in the general classifier to prevent a second
+retry lane; only the legacy bootstrap proof with `providerWorkStarted: false`
+selects the preparation exception. Permanent scan failures and configuration
+errors do not acquire retries from caller-supplied budgets or retry metadata.
+
 ## Failure classes
 
 `server/src/services/recovery/failure-classification.ts` (`classifyRunFailure`)
