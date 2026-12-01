@@ -2868,6 +2868,20 @@ a.paperclip-mention-chip[data-mention-kind="agent"]::before {
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 10%, transparent);
 }
 
+/* Chat and comment images show at preview size; clicking opens the full image. */
+:root {
+  --chat-markdown-image-max-width: min(100%, 32rem);
+  --chat-markdown-image-max-height: min(20rem, 50dvh);
+}
+
+.paperclip-chat-markdown img {
+  width: auto;
+  height: auto;
+  max-width: var(--chat-markdown-image-max-width);
+  max-height: var(--chat-markdown-image-max-height);
+  object-fit: contain;
+}
+
 .paperclip-markdown-table-scroll {
   max-width: 100%;
   overflow-x: auto;

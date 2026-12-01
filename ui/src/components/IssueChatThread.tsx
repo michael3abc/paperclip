@@ -1154,7 +1154,7 @@ const IssueChatTextPart = memo(function IssueChatTextPart({
   return (
     <WorkspaceFileMarkdownBody
       className={cn(
-        "text-sm leading-6",
+        "paperclip-chat-markdown text-sm leading-6",
         onAccent && "paperclip-markdown-on-accent",
       )}
       style={recessed ? { opacity: 0.55 } : undefined}
