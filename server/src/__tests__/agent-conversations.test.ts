@@ -15,6 +15,7 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   activityLog,
+  chatTaskHandoffs,
   authUsers,
   agents,
   agentTaskSessions,
@@ -192,6 +193,107 @@ import {
       await db.update(issues).set({ projectId: foreignProjectId }).where(eq(issues.id, created.body.id));
       expect((await request(app).post(route)).status).toBe(409);
       expect((await request(app).get(route)).body.projectId).toBe(foreignProjectId);
+    });
+    it("supports main Chat slots atomically, read-only drafts, limits, close and reuse", async () => {
+      const mainId = randomUUID();
+      await db.insert(agents).values({ id: mainId, companyId, name: "Tabbed main", status: "idle",
+        adapterType: "ccpocket_bridge", adapterConfig: { role: "main" }, runtimeConfig: { heartbeat: { maxConcurrentRuns: 3 } } });
+      const app = express(); app.use(express.json());
+      app.use(actorMiddleware(db, { deploymentMode: "local_trusted" }));
+      app.use("/api", issueRoutes(db, { wakeup: async () => { throw new Error("No provider wake for tabs"); } } as never));
+      app.use(errorHandler);
+      const route = `/api/companies/${companyId}/chats/${mainId}`;
+      const draft = await request(app).get(`${route}/2`);
+      expect(draft.status).toBe(200); expect(draft.body).toBeNull();
+      expect(await issueService(db).getConversation(companyId, mainId, "local-board", 2)).toBeNull();
+      const first = await request(app).post(route);
+      const concurrent = await Promise.all([request(app).post(`${route}/2`), request(app).post(`${route}/2`)]);
+      expect(concurrent.map(r => r.status)).toEqual([200, 200]);
+      expect(concurrent[0].body.id).toBe(concurrent[1].body.id);
+      const second = concurrent[0].body;
+      const [comment] = await db.insert(issueComments).values({ companyId, issueId: second.id, body: "Keep this history", authorUserId: "local-board" }).returning();
+      const { document } = await documentService(db).upsertIssueDocument({ issueId: second.id, key: "plan", title: "Plan", format: "markdown", body: "Keep this plan" });
+      expect(second).toMatchObject({ conversationSlot: 2, conversationAgentId: mainId });
+      const third = await request(app).post(`${route}/3`);
+      expect(third.status).toBe(200);
+      const excess = await request(app).post(`${route}/4`);
+      expect(excess.status).toBe(409); expect(excess.body.error).toContain("3");
+      expect((await request(app).post(`${route}/1/close`)).status).toBe(409);
+      expect((await request(app).post(`/api/companies/${companyId}/chats/${agentId}/2`)).status).toBe(409);
+      for (const value of ["0", "-1", "1.5", "abc"]) expect((await request(app).post(`${route}/${value}`)).status).toBe(400);
+      // A lower cap preserves existing tabs, but cannot create another one.
+      await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } }).where(eq(agents.id, mainId));
+      expect((await request(app).get(`${route}/3`)).body.id).toBe(third.body.id);
+      expect((await request(app).post(`${route}/3`)).body.id).toBe(third.body.id);
+      expect((await request(app).post(`${route}/4`)).status).toBe(409);
+      const closed = await request(app).post(`${route}/2/close`);
+      expect(closed.status, JSON.stringify(closed.body)).toBe(200);
+      expect(await issueService(db).getById(second.id)).toMatchObject({ status: "done", conversationAgentId: null,
+        conversationUserId: null, conversationState: null, conversationSlot: 2, assigneeAgentId: mainId });
+      expect(await db.select().from(issueComments).where(eq(issueComments.id, comment.id))).toHaveLength(1);
+      expect((await documentService(db).getIssueDocumentByKey(second.id, "plan"))?.id).toBe(document.id);
+      expect((await request(app).get(`${route}/2`)).body).toBeNull();
+      expect((await request(app).post(`${route}/2`)).status).toBe(409);
+      await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 3 } } }).where(eq(agents.id, mainId));
+      const reused = await request(app).post(`${route}/2`);
+      expect(reused.status).toBe(200); expect(reused.body.id).not.toBe(second.id);
+      const audit = await db.select().from(activityLog).where(and(eq(activityLog.entityId, second.id), eq(activityLog.action, "issue.conversation_closed")));
+      expect(audit).toHaveLength(1);
+      expect(first.body.conversationSlot).toBe(1);
+      expect((await issueService(db).getConversation(companyId, mainId, "local-board"))?.id).toBe(first.body.id);
+      const found = await issueService(db).list(companyId, { q: reused.body.title });
+      expect(found.find(issue => issue.id === reused.body.id)?.conversationSlot).toBe(2);
+      // Previous-release SQL omits the new column and still cannot duplicate slot 1.
+      await expect(db.$client.unsafe(`insert into issues (company_id, title, assignee_agent_id, conversation_agent_id, conversation_user_id, conversation_state, status)
+        values ($1, 'Old client', $2, $2, 'local-board', 'waiting', 'in_review')`, [companyId, mainId])).rejects.toMatchObject({ code: "23505" });
+      await expect(db.$client.unsafe(`insert into issues (company_id, title, conversation_slot) values ($1, 'Invalid slot', 0)`, [companyId])).rejects.toMatchObject({ code: "23514" });
+    });
+    it("refuses to close main Chat with pending execution or unfinished handed-off tasks", async () => {
+      const mainId = randomUUID();
+      await db.insert(agents).values({ id: mainId, companyId, name: "Busy main", status: "idle", adapterType: "ccpocket_bridge",
+        adapterConfig: { role: "main" }, runtimeConfig: { heartbeat: { maxConcurrentRuns: 2 } } });
+      const app = express(); app.use(express.json()); app.use(actorMiddleware(db, { deploymentMode: "local_trusted" }));
+      app.use("/api", issueRoutes(db, { wakeup: async () => null } as never)); app.use(errorHandler);
+      const route = `/api/companies/${companyId}/chats/${mainId}/2`;
+      const chat = await request(app).post(route); expect(chat.status).toBe(200);
+      const [run] = await db.insert(heartbeatRuns).values({ companyId, agentId: mainId, issueId: chat.body.id, status: "queued" }).returning();
+      for (const status of ["queued", "running", "scheduled_retry"]) {
+        await db.update(heartbeatRuns).set({ status }).where(eq(heartbeatRuns.id, run.id));
+        expect((await request(app).post(`${route}/close`)).status).toBe(409);
+        const list = await request(app).get(`/api/companies/${companyId}/chats`);
+        expect(list.body.find((issue: { id: string }) => issue.id === chat.body.id).conversationCloseDisabledReason).toContain("Stop");
+      }
+      await db.update(heartbeatRuns).set({ status: "succeeded" }).where(eq(heartbeatRuns.id, run.id));
+      const [child] = await db.insert(issues).values({ companyId, title: "Unfinished child", parentId: chat.body.id, status: "todo" }).returning();
+      expect((await request(app).post(`${route}/close`)).status).toBe(409);
+      await db.update(issues).set({ status: "done" }).where(eq(issues.id, child.id));
+      const [handedOff] = await db.insert(issues).values({ companyId, title: "Handed-off task", status: "blocked" }).returning();
+      await db.insert(chatTaskHandoffs).values({ companyId, conversationId: chat.body.id, agentId: mainId, taskId: handedOff.id, sessionGeneration: 0 });
+      expect((await request(app).post(`${route}/close`)).status).toBe(409);
+      await db.update(issues).set({ status: "cancelled" }).where(eq(issues.id, handedOff.id));
+      expect((await request(app).post(`${route}/close`)).status).toBe(200);
+    });
+    it("enforces actor, company and owner isolation for main Chat slots", async () => {
+      const mainId = randomUUID();
+      await db.insert(agents).values({ id: mainId, companyId, name: "Private slots", status: "idle", adapterType: "ccpocket_bridge", adapterConfig: { role: "main" }, runtimeConfig: { heartbeat: { maxConcurrentRuns: 2 } } });
+      const path = `/api/companies/${companyId}/chats/${mainId}/2`;
+      const appFor = (actor: Record<string, unknown>) => {
+        const app = express(); app.use(express.json()); app.use((req, _res, next) => { req.actor = actor as never; next(); });
+        app.use("/api", issueRoutes(db, { wakeup: async () => null } as never)); app.use(errorHandler); return app;
+      };
+      const board = appFor({ type: "board", userId: "local-board", source: "local_implicit", companyIds: [companyId] });
+      expect((await request(board).post(path)).status).toBe(200);
+      const agent = appFor({ type: "agent", agentId, companyId, source: "agent_jwt" });
+      const foreign = appFor({ type: "board", userId: "other", source: "session", companyIds: [] });
+      for (const app of [agent, foreign]) {
+        expect((await request(app).get(path)).status).toBe(403);
+        expect((await request(app).post(path)).status).toBe(403);
+        expect((await request(app).post(`${path}/close`)).status).toBe(403);
+      }
+      const other = appFor({ type: "board", userId: "other", source: "local_implicit", companyIds: [companyId] });
+      expect((await request(other).get(path)).body).toBeNull();
+      expect((await request(other).post(`${path}/close`)).status).toBe(404);
+      expect((await request(board).get(path)).body.conversationAgentId).toBe(mainId);
     });
     it("resolves through authenticated company routes, keeps opens read-only, and derives ownership", async () => {
       const appFor = (userId?: string, allowed = true) => {

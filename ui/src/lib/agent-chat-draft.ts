@@ -3,13 +3,15 @@ import type { Agent, Issue, IssueWorkMode } from "@paperclipai/shared";
 export function agentChatDraft(
   agent: Agent,
   workMode: IssueWorkMode = "standard",
+  slot = 1,
 ): Issue {
   return {
-    id: `chat:${agent.id}`,
+    id: `chat:${agent.id}${slot > 1 ? `:${slot}` : ""}`,
     companyId: agent.companyId,
     title: `Chat with ${agent.name}`,
     conversationAgentId: agent.id,
     conversationUserId: "draft",
+    conversationSlot: slot,
     conversationState: "waiting",
     status: "in_review",
     workMode,

@@ -1,3 +1,5 @@
+import { agentChatPath } from "@paperclipai/shared";
+import { preferredAgentChatSlot } from "@/lib/recent-agent-chats";
 import { isAgentChatVisible } from "@/lib/agent-chat-visibility";
 import { useEffect, useMemo, useRef, useState, type ReactNode, useLayoutEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -67,13 +69,14 @@ export function buildPinnedNavigationItems(
   destinations: readonly { to: string; label: string; icon: LucideIcon }[],
   tasks: readonly IssueSummary[] = [],
   projects: readonly Project[] = [],
+  chatSlots: ReadonlyMap<string, number> = new Map(),
 ): PinnedNavigationItem[] {
   if (!pins.length) return [];
   const keys = new Set(pins);
   const items = new Map<string, PinnedNavigationItem>(destinations.map(item => [item.to, { key: item.to, to: item.to, label: item.label, icon: <item.icon className="size-4" /> }]));
   for (const agent of agents) {
     const key = agentChatPinKey(agent.companyId, agent.id);
-    if (keys.has(key)) items.set(key, { key, to: `/chats/${encodeURIComponent(agentRouteRef(agent))}`, label: agent.name, icon: <AgentAvatar agent={agent} size={16} /> });
+    if (keys.has(key)) items.set(key, { key, to: agentChatPath(agentRouteRef(agent), chatSlots.get(agent.id) ?? 1), label: agent.name, icon: <AgentAvatar agent={agent} size={16} /> });
   }
   for (const task of tasks) {
     const key = taskPinKey(task.companyId, task.id);
@@ -169,7 +172,9 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
   const attentionCount = useCoordinatorAttentionCount(companyId);
   const { data: projects } = useQuery({ ...companyProjectsQuery(companyId!), enabled: !!companyId });
   const orderedPins = useMemo(() => buildPinnedNavigationItems(pinnedNavigation.pins, agents.data ?? [], destinations,
-    pinnedTasks, session.isSuccess ? projects : undefined), [pinnedNavigation.pins, agents.data, destinations, pinnedTasks, projects, session.isSuccess]);
+    pinnedTasks, session.isSuccess ? projects : undefined,
+    new Map((agents.data ?? []).map(agent => [agent.id, preferredAgentChatSlot(companyId!, userId, agent.id, chats.data ?? [])]))),
+    [pinnedNavigation.pins, agents.data, destinations, pinnedTasks, projects, session.isSuccess, chats.data, companyId, userId, location.pathname]);
   // Only project IDs and visit times are kept in memory. Labels and task lists
   // always come from the authorized API, scoped to the current person/company.
   const scope = `${companyId}:${userId}`;
@@ -227,9 +232,10 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
   const recents = useMemo(() => {
     const roster = new Map((agents.data ?? []).map(agent => [agent.id, agent]));
     const taskRows = recentTasks.map(task => ({ kind: "task" as const, id: task.id, time: task.recordedAt, task }));
+    const seenChatAgents = new Set<string>();
     const chatRows = (chats.data ?? []).flatMap(chat => {
       const agent = chat.conversationAgentId ? roster.get(chat.conversationAgentId) : null;
-      return agent ? [{ kind: "chat" as const, id: chat.id, time: new Date(chat.updatedAt).getTime(), agent }] : [];
+      return agent && !seenChatAgents.has(agent.id) ? (seenChatAgents.add(agent.id), [{ kind: "chat" as const, id: chat.id, time: new Date(chat.updatedAt).getTime(), agent }]) : [];
     });
     const projectRows = (projects ?? []).flatMap(project => projectVisits.scope === scope && projectVisits.entries[project.id]
       ? [{ kind: "project" as const, id: project.id, time: projectVisits.entries[project.id]!, project }] : []);
@@ -280,7 +286,7 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
           : agentsLoading && !agentRows.length
             ? <p role="status" className="px-4 py-1.5 text-xs text-muted-foreground">Loading agents…</p>
             : agentRows.map(({ agent, unread, status }) => <SidebarNavItem className="design-sidebar-item" key={agent.id}
-              to={`/chats/${encodeURIComponent(agentRouteRef(agent))}`} label={agent.name}
+              to={agentChatPath(agentRouteRef(agent), preferredAgentChatSlot(companyId!, userId, agent.id, chats.data ?? []))} label={agent.name}
               iconNode={<AgentAvatar agent={agent} size={20} />}
               active={activeChatRef !== undefined && (activeChatRef === agent.id || activeChatRef === encodeURIComponent(agentRouteRef(agent)))}
               status={status}
@@ -293,7 +299,7 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
           ? <RecentTaskPinRow key={`${scope}:${item.id}`} task={item.task} pins={pinnedNavigation} />
           : item.kind === "chat"
             ? <RecentPinRow key={item.id} pinKey={agentChatPinKey(item.agent.companyId, item.agent.id)} label={item.agent.name} pins={pinnedNavigation}>
-                <SidebarNavItem className="design-sidebar-item" to={`/chats/${encodeURIComponent(agentRouteRef(item.agent))}`} label={item.agent.name} iconNode={<AgentAvatar agent={item.agent} size={16} />} />
+                <SidebarNavItem className="design-sidebar-item" to={agentChatPath(agentRouteRef(item.agent), preferredAgentChatSlot(companyId!, userId, item.agent.id, chats.data ?? []))} label={item.agent.name} iconNode={<AgentAvatar agent={item.agent} size={16} />} />
               </RecentPinRow>
             : <SidebarProjectTasks key={`${scope}:${item.id}`} project={item.project} userId={userId}
                 renderTask={task => <RecentTaskPinRow task={task} pins={pinnedNavigation} />}

@@ -1,3 +1,5 @@
+import { agentChatPath } from "@paperclipai/shared";
+import { preferredAgentChatSlot } from "@/lib/recent-agent-chats";
 import { useMemo } from "react";
 import type { Agent } from "@paperclipai/shared";
 import { AgentConversationSidebar } from "./AgentConversationSidebar";
@@ -19,9 +21,11 @@ const EMPTY_AGENTS: Agent[] = [];
 export function AgentConversationsSidebar({ compact = false, mobileSwitcher = false }: { compact?: boolean; mobileSwitcher?: boolean } = {}) {
   const { companyId, userId, agents, chats, session } = useAgentChatNavigation();
   const agentChatPins = useAgentChatPins();
-  const unreadMessageCounts = useMemo(() => new Map((chats.data ?? [])
-    .flatMap(chat => chat.conversationAgentId && chat.unreadMessageCount
-      ? [[chat.conversationAgentId, chat.unreadMessageCount] as const] : [])), [chats.data]);
+  const unreadMessageCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const chat of chats.data ?? []) if (chat.conversationAgentId) counts.set(chat.conversationAgentId, (counts.get(chat.conversationAgentId) ?? 0) + (chat.unreadMessageCount ?? 0));
+    return counts;
+  }, [chats.data]);
   const openChat = useOpenAgentChat(companyId, userId);
   const navigate = useNavigate();
   const { openNewAgent } = useDialogActions();
@@ -46,9 +50,10 @@ export function AgentConversationsSidebar({ compact = false, mobileSwitcher = fa
     const byId = new Map(roster.map(agent => [agent.id, agent]));
     for (const result of historyAgents) if (result.data) byId.set(result.data.id, result.data);
     const resolvedActive = [...byId.values()].find(agent => agent.id === activeRef || (agent.status !== "terminated" && encodeURIComponent(agentRouteRef(agent)) === activeRef));
+    const seen = new Set<string>();
     const conversations = (chats.data ?? []).flatMap(chat => {
       const agent = chat.conversationAgentId ? byId.get(chat.conversationAgentId) : undefined;
-      return agent ? [agent] : [];
+      return agent && !seen.has(agent.id) ? (seen.add(agent.id), [agent]) : [];
     });
     if (resolvedActive && !conversations.some(agent => agent.id === resolvedActive.id)) conversations.unshift(resolvedActive);
     const listedIds = new Set(conversations.map(agent => agent.id));
@@ -98,7 +103,7 @@ export function AgentConversationsSidebar({ compact = false, mobileSwitcher = fa
     onRetryHistory={() => { historyAgents.filter(result => result.isError).forEach(result => { void result.refetch(); }); }}
     onAddChat={compact || mobileSwitcher ? undefined : openChat}
     onSelect={agent => {
-      navigate(`/chats/${encodeURIComponent(agent.status === "terminated" ? agent.id : agentRouteRef(agent))}`);
+      navigate(agentChatPath(agent.status === "terminated" ? agent.id : agentRouteRef(agent), preferredAgentChatSlot(companyId!, userId, agent.id, chats.data ?? [])));
       if (isMobile) setSidebarOpen(false);
     }} />;
 }

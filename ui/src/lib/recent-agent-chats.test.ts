@@ -2,6 +2,7 @@
 import { clearLegacyChatMessageRequests } from "./chat-message-request";
 import { describe, expect, it, vi } from "vitest";
 import {
+  preferredAgentChatSlot,
   orderChatAgents,
   parseRecentAgentChats,
   recordedAgentChatIssueId,
@@ -80,6 +81,15 @@ describe("agent chat navigation and session markers", () => {
     } finally {
       setItem.mockRestore();
     }
+  });
+  it("reopens the last still-open slot and falls back to Chat 1 after close", () => {
+    const chats = [{ id: "slot1", conversationAgentId: "main", conversationSlot: 1 }, { id: "slot3", conversationAgentId: "main", conversationSlot: 3 }] as import("@paperclipai/shared").Issue[];
+    recordAgentChatVisit("slots", "viewer", "main", "slot3", 3);
+    expect(preferredAgentChatSlot("slots", "viewer", "main", chats)).toBe(3);
+    expect(preferredAgentChatSlot("slots", "viewer", "main", chats.slice(0, 1))).toBe(1);
+    expect(preferredAgentChatSlot("slots", "other", "main", chats)).toBe(1);
+    recordAgentChatVisit("slots", "viewer", "main", null, 2);
+    expect(preferredAgentChatSlot("slots", "viewer", "main", chats)).toBe(2);
   });
   it("removes legacy plaintext retry records", () => {
     const scope = "company:user:agent";

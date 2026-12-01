@@ -1,3 +1,4 @@
+import { agentChatPath } from "@paperclipai/shared";
 import { usePrimaryAgentPresentation } from "@/components/primary-agent/PrimaryAgentPresentation";
 import { useEffect, useState } from "react";
 import { MessageCircle } from "lucide-react";
@@ -6,7 +7,7 @@ import { QueryErrorState, useQueryView } from "@/components/QueryView";
 import { Button } from "@/components/ui/button";
 import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useAgentChatNavigation, useOpenAgentChat } from "@/hooks/useAgentChatNavigation";
-import { recordedAgentChatIssueId, useRecentAgentChats } from "@/lib/recent-agent-chats";
+import { recordedAgentChatIssueId, preferredAgentChatSlot, useRecentAgentChats } from "@/lib/recent-agent-chats";
 import { Link, useNavigate } from "@/lib/router";
 import { agentRouteRef } from "@/lib/utils";
 
@@ -40,12 +41,13 @@ function AgentChatsContent({ companyId, userId, enabled, loaded, agents, chats, 
   const recentChatPath = loaded && enabled && companyId && !blockingError && !resolvingRecent
     ? recentIds.map(id => {
       const agent = agents.data?.find(item => item.id === id);
-      const historyIssue = chats.data?.find(chat => chat.conversationAgentId === id);
+      const slot = preferredAgentChatSlot(companyId, userId, id, chats.data ?? []);
+      const historyIssue = chats.data?.find(chat => chat.conversationAgentId === id && (chat.conversationSlot ?? 1) === slot);
       const savedIssueId = recordedAgentChatIssueId(companyId, userId, id);
       // A deleted or inaccessible issue must not silently reopen as a new chat.
-      if (savedIssueId && chats.isSuccess && historyIssue?.id !== savedIssueId) return null;
-      if (agent) return `/chats/${encodeURIComponent(agentRouteRef(agent))}`;
-      if (historyIssue) return `/chats/${encodeURIComponent(id)}`;
+      if (savedIssueId && chats.isSuccess && !historyIssue && !agent) return null;
+      if (agent) return agentChatPath(agentRouteRef(agent), slot);
+      if (historyIssue) return agentChatPath(id, slot);
       return null;
     }).find((path): path is string => path !== null)
     : undefined;

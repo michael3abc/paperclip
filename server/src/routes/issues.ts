@@ -1,3 +1,5 @@
+import { isMultiChatAgent } from "@paperclipai/shared";
+import { closeAgentConversation, conversationCloseReasons } from "../services/agent-chat-slots.js";
 import { registerIssueExternalWaitRoutes } from "./issue-external-waits.js";
 import { workerInstructionDelivery, inspectWorkerInstructionDelivery } from "../services/worker-instruction-delivery.js";
 import { reconcileWorkspaceHolder } from "../services/recovery/workspace-holder.js";
@@ -3686,6 +3688,14 @@ async function recordAgentChildTaskRead(db: Db, req: Request, issue: { id: strin
 
 /** How long a Retry answer waits for admission before it reports the saved request as accepted. */
 const TASK_RETRY_ANSWER_ADMISSION_WAIT_MS = 5_000;
+
+function parseChatSlot(raw: unknown): number {
+  if (raw === undefined) return 1;
+  if (typeof raw !== "string" || !/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+    throw badRequest("Chat slot must be a positive integer");
+  }
+  return Number(raw);
+}
 
 export function issueRoutes(
   db: Db,
@@ -20087,23 +20097,25 @@ export function issueRoutes(
     if (req.actor.type !== "board" || !req.actor.userId) throw forbidden("Board user access required");
     if (!(await instanceSettings.getExperimental()).enableAgentChat) throw notFound("Agent Chat is disabled");
     const conversations = await filterIssuesForActor(req, await svc.listConversations(companyId, req.actor.userId));
-    const [withReadState, waiting, subagents] = await Promise.all([
+    const [withReadState, waiting, subagents, closeReasons] = await Promise.all([
       withConversationReadState(db, companyId, req.actor.userId, conversations),
       conversationsWithLiveChildTasks(db, companyId, req.actor, conversations),
       // Presentation only: a failed projection must not take the chat list down.
       conversationsWithRunningSubagents(db, companyId, conversations).catch(() => new Map()),
+      conversationCloseReasons(db, companyId, req.actor, conversations),
     ]);
     res.json(withReadState.map(chat => ({
       ...chat,
       hasLiveChildTasks: waiting.has(chat.id),
+      conversationCloseDisabledReason: closeReasons.get(chat.id) ?? null,
       hasRunningSubagents: subagents.has(chat.id),
       runningSubagentsUntil: subagents.has(chat.id) ? new Date(subagents.get(chat.id)!.until).toISOString() : null,
     })));
   });
 
-  // GET stays read-only. POST resolves the single chat on explicit add or first send/upload.
+  // GET stays read-only. POST resolves a slot on explicit add or first send/upload.
   for (const method of ["get", "post"] as const) {
-    router[method]("/companies/:companyId/chats/:agentRef", async (req, res) => {
+    router[method](["/companies/:companyId/chats/:agentRef", "/companies/:companyId/chats/:agentRef/:slot"], async (req, res) => {
       const companyId = req.params.companyId as string;
       assertCompanyAccess(req, companyId);
       if (req.actor.type !== "board" || !req.actor.userId) throw forbidden("Board user access required");
@@ -20112,7 +20124,9 @@ export function issueRoutes(
       if (!resolved.agent) throw notFound("Agent not found");
       const agent = resolved.agent;
       const projectId = mainAgentProjectId(agent);
-      const existing = await svc.getConversation(companyId, agent.id, req.actor.userId);
+      const slot = parseChatSlot(req.params.slot);
+      if (slot > 1 && !isMultiChatAgent(agent)) throw conflict("Only Bridge main agents support multiple Chats");
+      const existing = await svc.getConversation(companyId, agent.id, req.actor.userId, slot);
       if (existing && !(await assertIssueReadAllowed(req, res, existing))) return;
       if (method === "post" && projectId && existing?.projectId && existing.projectId !== projectId) {
         throw conflict("Chat belongs to a different project; reconcile the agent binding before sending work");
@@ -20130,15 +20144,28 @@ export function issueRoutes(
       const issue = await svc.create(companyId, {
         title: `Chat with ${agent.name}`, generateConversationTitle: true, assigneeAgentId: agent.id,
         ...(projectId ? { projectId } : {}),
-        conversationAgentId: agent.id, conversationUserId: req.actor.userId,
+        conversationAgentId: agent.id, conversationUserId: req.actor.userId, conversationSlot: slot,
         conversationState: "waiting", status: "in_review", createdByUserId: req.actor.userId,
       });
       await logActivity(db, { companyId, actorType: "user", actorId: req.actor.userId,
         action: "issue.conversation_opened", entityType: "issue", entityId: issue.id,
-        details: { agentId: agent.id } });
+        details: { agentId: agent.id, conversationSlot: slot } });
       res.json((await withConversationReadState(db, companyId, req.actor.userId, [issue]))[0]);
     });
   }
+
+  router.post("/companies/:companyId/chats/:agentRef/:slot/close", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    if (req.actor.type !== "board" || !req.actor.userId) throw forbidden("Board user access required");
+    const resolved = await agentsSvc.resolveByReference(companyId, req.params.agentRef as string);
+    if (resolved.ambiguous) throw conflict("Agent reference is ambiguous");
+    if (!resolved.agent) throw notFound("Agent not found");
+    const slot = parseChatSlot(req.params.slot);
+    const existing = await svc.getConversation(companyId, resolved.agent.id, req.actor.userId, slot);
+    if (existing && !(await assertIssueReadAllowed(req, res, existing))) return;
+    res.json(await closeAgentConversation(db, companyId, resolved.agent.id, req.actor.userId, slot, req.actor));
+  });
 
   router.get("/issues/:id/worker-instructions/:receiptId", async (req, res) => {
     const issue = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Issue not found");

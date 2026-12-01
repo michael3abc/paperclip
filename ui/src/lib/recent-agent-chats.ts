@@ -1,5 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
-import type { Agent } from "@paperclipai/shared";
+import type { Agent, Issue } from "@paperclipai/shared";
 const eventName = "paperclip:recent-agent-chats";
 const key = (company: string, user?: string | null) =>
   `paperclip.recentAgentChats:${company}:${user ?? "__local_board__"}`;
@@ -33,6 +33,7 @@ export function recordAgentChatVisit(
   user: string | null | undefined,
   agentId: string,
   issueId?: string | null,
+  slot = 1,
 ) {
   const storageKey = key(company, user);
   const value = JSON.stringify(
@@ -60,6 +61,8 @@ export function recordAgentChatVisit(
       else rememberedIssues.delete(storageIssueKey);
     }
   }
+  const slotKey = `${issueKey(company, user, agentId)}:slot`;
+  try { window.localStorage.setItem(slotKey, String(slot)); memory.delete(slotKey); } catch { memory.set(slotKey, String(slot)); }
   window.dispatchEvent(new Event(eventName));
 }
 export function recordedAgentChatIssueId(company: string, user: string | null | undefined, agentId: string): string | null {
@@ -105,4 +108,15 @@ export function orderChatAgents<T extends Pick<Agent, "id" | "name" | "createdAt
       .flatMap((id) => agents.filter((agent) => agent.id === id))
       .slice(0, 4),
   ];
+}
+
+/** A closed issue is never reopened by a recent visit; choose the default Chat instead. */
+export function preferredAgentChatSlot(company: string, user: string | null | undefined, agentId: string, chats: readonly Issue[]): number {
+  const issueId = recordedAgentChatIssueId(company, user, agentId);
+  if (issueId) return chats.find(chat => chat.id === issueId && chat.conversationAgentId === agentId)?.conversationSlot ?? 1;
+  const slotKey = `${issueKey(company, user, agentId)}:slot`;
+  let raw: string | null;
+  try { raw = window.localStorage.getItem(slotKey) ?? memory.get(slotKey) ?? null; } catch { raw = memory.get(slotKey) ?? null; }
+  const slot = Number(raw);
+  return Number.isSafeInteger(slot) && slot > 0 ? slot : 1;
 }

@@ -22,6 +22,7 @@ export async function conversationsWithLiveChildTasks(
   companyId: string,
   actor: AuthorizationActor,
   conversations: ReadonlyArray<{ id: string; conversationAgentId?: string | null }>,
+  includeUnfinished = false,
 ): Promise<Set<string>> {
   const ids = [...new Set(conversations.flatMap(chat => chat.conversationAgentId ? [chat.id] : []))];
   if (!ids.length) return new Set();
@@ -33,7 +34,7 @@ export async function conversationsWithLiveChildTasks(
   )));
   // Owner 2026-11-14: a task whose work is in progress between runs (a GPU job
   // with a scheduled monitor check) is still a task the chat is waiting for.
-  const ongoing = or(liveRun, eq(issues.status, "in_progress"),
+  const ongoing = or(includeUnfinished ? notInArray(issues.status, ["done", "cancelled"]) : undefined, liveRun, eq(issues.status, "in_progress"),
     and(isNotNull(issues.monitorNextCheckAt), notInArray(issues.status, ["done", "cancelled"])));
   const liveTask = and(eq(issues.companyId, companyId), isNull(issues.hiddenAt), readable, ongoing);
   const conversation = alias(issues, "conversation");

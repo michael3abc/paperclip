@@ -66,6 +66,17 @@ cannot move a read receipt backward or clear a later unseen arrival.
 
 Paperclip uses PostgreSQL via [Drizzle ORM](https://orm.drizzle.team/). There are three ways to run the database, from simplest to most production-ready.
 
+### Main Chat slots
+
+Migration `0524_fresh_morg.sql` adds `issues.conversation_slot integer NOT NULL
+DEFAULT 1` and a positive-slot check (`NOT VALID` avoids scanning old rows).
+The replacement unique index covers company/agent/person/slot. It builds
+concurrently before the old three-column index is dropped concurrently; the
+migration is registered for idempotent top-level execution. Prior-release inserts
+still default to slot 1 and retain its uniqueness. No historical row backfill or
+published SQL change is required. Closing a secondary Chat clears its nullable
+conversation identity, preserving its slot/history as an ordinary done task.
+
 ### Persistent case handoffs
 
 Standalone `cases` add a nullable unique `work_issue_id`, a descriptive `phase`,

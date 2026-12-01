@@ -40,6 +40,19 @@ cache keys include company and source, without local fallback. See doc/DEVELOPIN
 Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `629281b1e8a4bae014d682a99aa6cd790508414d` (2026-11-29 integration). Previous sync base: `c72c4687083db82348baa03a7d57cb6963245f44`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
 
+## 2026-12-01 main Chat tabs (HOM-848)
+
+Bridge main agents support personal numbered Chat tabs capped by their own
+`heartbeat.maxConcurrentRuns`. Default/onboarding/proactive delivery remains on
+Chat 1. Secondary Chats close into ordinary done tasks after execution/handoff
+checks; records and assignees remain intact. Agent sidebar rows aggregate slots.
+Migration `0524_fresh_morg.sql` adds a positive default-1 `conversation_slot` and
+replaces upstream's three-column `issues_conversation_identity_idx` with
+`issues_conversation_slot_identity_idx` over company/agent/person/slot. The new
+index builds before the old one drops; prior-release inserts keep slot-1
+uniqueness. Published migrations are unchanged. No deployment or production DB
+operation is part of this branch.
+
 ## 2026-12-01 upstream merge (HOM-835; not deployed)
 
 Merge upstream `3621d7204d` (+21 commits since `629281b1e8`) into

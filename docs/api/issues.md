@@ -693,3 +693,29 @@ when their mtime exceeds staleMinutes; declared tracks use updatedAt. Errors are
 isolated per track: `host_not_available`, `path_rejected`, `not_found`,
 `not_regular_file`, `read_failed`, `timeout`, `circuit_open`, `parse_no_match`,
 `too_large`, `invalid_json`. Raw log text and SSH error messages are never returned.
+
+### Main Agent Chat slots
+
+Board-user-only company routes resolve Chats for the current person. Existing
+company and issue-read permissions apply; an agent or another person cannot close
+the owner's Chat.
+
+- `GET|POST /api/companies/:companyId/chats/:agentRef` resolves slot 1.
+- `GET|POST /api/companies/:companyId/chats/:agentRef/:slot` resolves a positive
+  integer slot. GET is read-only and returns null for an unsaved slot. POST reuses
+  an existing Chat or creates it with the main's configured project binding.
+- `POST /api/companies/:companyId/chats/:agentRef/:slot/close` closes slots above 1,
+  preserving history as an ordinary done task and writing `issue.conversation_closed`.
+
+Only `ccpocket_bridge` agents with `adapterConfig.role=main` accept slots above 1.
+Creation is serialized per company/agent/person and capped by
+`runtimeConfig.heartbeat.maxConcurrentRuns` (shared default when unset). Exceeding
+the cap returns 409 with the limit and Harness / Runtime setting location.
+Lowering the cap does not remove or prevent resolving existing Chats.
+
+Chat responses include `conversationSlot`; the Chat list additionally includes
+`conversationCloseDisabledReason` (null when closable). Close returns 409 for
+Chat 1, queued/running/scheduled-retry execution, or unfinished current-session
+handoffs/direct children. It clears `conversationAgentId`, `conversationUserId`
+and `conversationState`, keeps `conversationSlot`/assignee/history, and completes
+the task. Missing/foreign-owner Chats return 404. Invalid slots return 400.

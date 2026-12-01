@@ -1,3 +1,5 @@
+import { agentChatPath } from "@paperclipai/shared";
+import { preferredAgentChatSlot } from "@/lib/recent-agent-chats";
 import { useCallback, useEffect, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
@@ -32,7 +34,7 @@ export function useAgentChatNavigation() {
 
 /** Puts a resolved chat where the Chat pages read it, newest first in the list. */
 function rememberChat(client: QueryClient, companyId: string, userId: string | null, agentId: string, chat: Issue) {
-  client.setQueryData(queryKeys.agentChats.detail(companyId, userId, agentId), chat);
+  client.setQueryData(queryKeys.agentChats.detail(companyId, userId, agentId, chat.conversationSlot ?? 1), chat);
   client.setQueryData(queryKeys.issues.detail(chat.id), chat);
   client.setQueryData<Issue[]>(queryKeys.agentChats.list(companyId, userId), previous =>
     [chat, ...(previous ?? []).filter(item => item.id !== chat.id)]
@@ -112,7 +114,7 @@ export function useStartAgentChat(companyId: string | null, userId: string | nul
   }, [client, companyId, userId, navigate]);
 }
 
-/** Explicitly adding a chat uses the existing atomic, one-per-agent resolver. */
+/** Explicit add creates Chat 1; a recent secondary Chat or draft only navigates. */
 export function useOpenAgentChat(companyId: string | null, userId: string | null) {
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -126,10 +128,13 @@ export function useOpenAgentChat(companyId: string | null, userId: string | null
   return useCallback(async (agent: Agent, signal?: AbortSignal) => {
     if (!companyId || agent.companyId !== companyId) throw new Error("Choose an agent from this company.");
     const current = scope.current;
-    const chat = await agentChatsApi.ensure(companyId, agent.id);
-    rememberChat(client, companyId, userId, agent.id, chat);
+    const chats = await client.fetchQuery({ queryKey: queryKeys.agentChats.list(companyId, userId), queryFn: () => agentChatsApi.list(companyId) });
+    const slot = preferredAgentChatSlot(companyId, userId, agent.id, chats);
+    const chat = chats.find(item => item.conversationAgentId === agent.id && (item.conversationSlot ?? 1) === slot)
+      ?? (slot === 1 ? await agentChatsApi.ensure(companyId, agent.id) : null);
+    if (chat) rememberChat(client, companyId, userId, agent.id, chat);
     if (!current.mounted || scope.current !== current || signal?.aborted) return;
-    navigate(`/chats/${encodeURIComponent(agentRouteRef(agent))}`);
+    navigate(agentChatPath(agentRouteRef(agent), slot));
     if (isMobile) setSidebarOpen(false);
   }, [client, companyId, userId, navigate, isMobile, setSidebarOpen]);
 }

@@ -29,6 +29,27 @@ success, failure, cancellation or scheduled retry. The worker's own run limit an
 bridgeWorkerHostCapacity remain independent limits. No timer or polling loop is
 added.
 
+## Main Chat slots
+
+Every Bridge main (`ccpocket_bridge`, `adapterConfig.role=main`, with or without
+projectId) supports personal Chat 1, Chat 2, ... tabs. Their cap is the main's
+`heartbeat.maxConcurrentRuns`, defaulting to `AGENT_DEFAULT_MAX_CONCURRENT_RUNS`.
+Creation enforces the cap transactionally per company/agent/person. Reducing the
+cap keeps existing Chats and prevents additional creation.
+
+`/chats/:agentRef` stays Chat 1; `/chats/:agentRef/:slot` selects another positive
+slot, including through refresh/bookmarks. GET never creates; + opens the smallest
+free slot as a draft, saved only on the first send/upload. Tabs follow the agent
+switcher in both shell modes, scroll horizontally, and show running/unread state.
+The sidebar aggregates all slots into one agent row and reopens the last viewed
+still-open Chat, otherwise Chat 1. Onboarding and proactive messages use Chat 1.
+
+Chat 1 cannot close. Closing another slot confirms that its history remains in
+Tasks, then atomically clears conversation identity/state and sets status done.
+Slot, assignee, comments and documents stay intact; `issue.conversation_closed`
+records the action. Pending execution or unfinished tasks handed off by that Chat
+refuse closure with 409. Freed slots can be reused by a new conversation.
+
 ## Removed project PM contract
 
 Opening a project main's Chat binds the new conversation to its configured
@@ -43,7 +64,7 @@ pm-workspaces, pm-intake and project-pm-decision-authority routes return 404.
 PM-specific sidebar attribution and exclusions are removed; status comes from
 an agent's own live work and pending requests.
 
-There is no database migration in this change. The unused
+The project-PM retirement required no database migration. The unused
 company_user_sidebar_preferences.excluded_pm_status_agent_ids column and historical
 watchdog rows remain stored; runtime code neither reads nor writes the sidebar
 column. Historical periodic PM watchdogs are not scheduled or evaluated.

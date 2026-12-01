@@ -31,6 +31,7 @@ export const issues = pgTable(
     // Conversation identity and session boundaries are owned by the server.
     conversationAgentId: uuid("conversation_agent_id").references(() => agents.id),
     conversationUserId: text("conversation_user_id"),
+    conversationSlot: integer("conversation_slot").notNull().default(1),
     conversationState: text("conversation_state").$type<"active" | "waiting">(),
     conversationSessionGeneration: integer("conversation_session_generation").notNull().default(0),
     conversationBoundaryCommentId: uuid("conversation_boundary_comment_id"),
@@ -102,7 +103,8 @@ export const issues = pgTable(
   },
   (table) => ({
     visibilityCheck: check("issues_visibility_check", sql`${table.visibility} in ('open', 'private')`),
-    conversationIdentityIdx: uniqueIndex("issues_conversation_identity_idx").on(table.companyId, table.conversationAgentId, table.conversationUserId),
+    conversationIdentityIdx: uniqueIndex("issues_conversation_slot_identity_idx").on(table.companyId, table.conversationAgentId, table.conversationUserId, table.conversationSlot),
+    conversationSlotCheck: check("issues_conversation_slot_check", sql`${table.conversationSlot} >= 1`),
     conversationIdentityCheck: check("issues_conversation_identity_check", sql`(
       ${table.conversationAgentId} is null and ${table.conversationUserId} is null and ${table.conversationState} is null
     ) or (

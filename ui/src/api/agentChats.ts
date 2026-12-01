@@ -7,14 +7,17 @@ export const agentChatsApi = {
   greet: (companyId: string, agentRef: string) => api.post<{ started: boolean }>(
     `/companies/${companyId}/chats/${encodeURIComponent(agentRef)}/onboarding/greeting`, {},
   ),
+  close: (companyId: string, agentRef: string, slot: number) => api.post<Issue>(
+    `/companies/${companyId}/chats/${encodeURIComponent(agentRef)}/${slot}/close`, {},
+  ),
   list: (companyId: string) => api.get<Issue[]>(`/companies/${companyId}/chats`),
-  get: (companyId: string, agentRef: string) =>
+  get: (companyId: string, agentRef: string, slot = 1) =>
     api.get<Issue | null>(
-      `/companies/${companyId}/chats/${encodeURIComponent(agentRef)}`,
+      `/companies/${companyId}/chats/${encodeURIComponent(agentRef)}${slot === 1 ? "" : `/${slot}`}`,
     ),
-  ensure: (companyId: string, agentRef: string) =>
+  ensure: (companyId: string, agentRef: string, slot = 1) =>
     api.post<Issue>(
-      `/companies/${companyId}/chats/${encodeURIComponent(agentRef)}`,
+      `/companies/${companyId}/chats/${encodeURIComponent(agentRef)}${slot === 1 ? "" : `/${slot}`}`,
       {},
     ),
 };

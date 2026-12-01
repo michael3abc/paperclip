@@ -17,7 +17,9 @@ import { captureOnboardingStepFailed } from "@/lib/analytics/onboarding-analytic
 import { Button } from "@/components/ui/button";
 
 export function AgentChat() {
-  const { agentRef = "" } = useParams<{ agentRef: string }>();
+  const { agentRef = "", slot: slotParam } = useParams<{ agentRef: string; slot: string }>();
+  const slot = slotParam === undefined ? 1 : Number(slotParam);
+  const validSlot = slotParam === undefined || (/^[1-9][0-9]*$/.test(slotParam) && Number.isSafeInteger(slot));
   const { selectedCompanyId } = useCompany();
   const { enabled, loaded } = useAgentChatEnabled();
   const client = useQueryClient();
@@ -43,19 +45,19 @@ export function AgentChat() {
       && !rosterAgent && isUuidLike(agentRef),
   });
   const agent = rosterAgent ?? (historyAgent.data?.companyId === selectedCompanyId ? historyAgent.data : undefined);
-  const chatKey = queryKeys.agentChats.detail(selectedCompanyId, userId, agent?.id);
+  const chatKey = queryKeys.agentChats.detail(selectedCompanyId, userId, agent?.id, slot);
   const chat = useQuery({
     queryKey: chatKey,
-    queryFn: () => agentChatsApi.get(selectedCompanyId!, agent!.id),
+    queryFn: () => agentChatsApi.get(selectedCompanyId!, agent!.id, slot),
     initialData: () => enabled && agent && session.isSuccess
       ? client.getQueryData<Issue[]>(queryKeys.agentChats.list(selectedCompanyId, userId))
-        ?.find(issue => issue.companyId === selectedCompanyId && issue.conversationAgentId === agent?.id)
+        ?.find(issue => issue.companyId === selectedCompanyId && issue.conversationAgentId === agent?.id && (issue.conversationSlot ?? 1) === slot)
       : undefined,
     initialDataUpdatedAt: () => {
       const state = client.getQueryState(queryKeys.agentChats.list(selectedCompanyId, userId));
       return state?.isInvalidated ? 0 : state?.dataUpdatedAt;
     },
-    enabled: enabled && !!agent && session.isFetched,
+    enabled: enabled && validSlot && !!agent && session.isFetched,
   });
   const sessionView = useQueryView(session);
   const historyView = useQueryView(historyAgent);
@@ -84,17 +86,17 @@ export function AgentChat() {
   }, [enabled, agent?.id, selectedCompanyId, userId, session.isSuccess, readyIssueId, chat.data?.id, chat.data?.originKind, greetingAttempt, client]);
   useEffect(() => {
     creating.current = null;
-  }, [selectedCompanyId, userId, agent?.id]);
+  }, [selectedCompanyId, userId, agent?.id, slot]);
   useEffect(() => {
     if (enabled && agent && session.isSuccess && chat.isSuccess)
-      recordAgentChatVisit(agent.companyId, userId, agent.id, chat.data?.id ?? null);
-  }, [enabled, agent?.id, agent?.companyId, userId, session.isSuccess, chat.isSuccess, chat.data?.id]);
+      recordAgentChatVisit(agent.companyId, userId, agent.id, chat.data?.id ?? null, slot);
+  }, [enabled, agent?.id, agent?.companyId, userId, session.isSuccess, chat.isSuccess, chat.data?.id, slot]);
   const ensureIssue = useCallback(async () => {
     if (!agent || !selectedCompanyId) throw new Error("Agent not found");
     if (chat.data) return chat.data;
     const promise = (creating.current ??= agentChatsApi.ensure(
       selectedCompanyId,
-      agent.id,
+      agent.id, slot,
     ));
     try {
       const issue = await promise;
@@ -106,11 +108,12 @@ export function AgentChat() {
       creating.current = null;
       throw error;
     }
-  }, [agent, selectedCompanyId, chat.data, client, userId]);
+  }, [agent, selectedCompanyId, chat.data, client, userId, slot]);
   // An outage before anything loaded keeps the quiet loading copy; loaded
   // data renders through it.
   const reconnecting = agentsView.kind === "reconnecting" || sessionView.kind === "reconnecting"
     || chatView.kind === "reconnecting" || (!rosterAgent && historyView.kind === "reconnecting");
+  if (!validSlot) return <p role="alert" className="text-sm text-destructive">Chat slot must be a positive integer.</p>;
   if (!loaded || agents.isPending || session.isPending || historyAgent.isFetching && !agent || reconnecting)
     return (
       <p className="text-sm text-muted-foreground">Loading conversation…</p>
@@ -147,8 +150,8 @@ export function AgentChat() {
         <Button variant="outline" size="sm" onClick={() => setGreetingAttempt(attempt => attempt + 1)}>Retry welcome</Button>
       </div>}
       <TaskDetailSurface
-        key={`${agent.id}:${userId}`}
-        conversation={{ agent, issue: chat.data ?? null, ensureIssue, onReady }}
+        key={`${agent.id}:${userId}:${slot}`}
+        conversation={{ agent, slot, issue: chat.data ?? null, ensureIssue, onReady }}
       />
     </>
   );

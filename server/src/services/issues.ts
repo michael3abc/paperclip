@@ -1,3 +1,4 @@
+import { agentChatSlotLimit, isMultiChatAgent } from "@paperclipai/shared";
 import { externalWaitPathSql } from "./issue-external-wait-path.js";
 import { recordMcpAttachmentCleanup, type McpAttachmentCleanup } from "./public-mcp/upload-cleanup.js";
 import { verifiedVoiceReplyProvenance } from "./heartbeat/chat-input-provenance.js";
@@ -4884,6 +4885,7 @@ const reviewAttentionIssueSelect = {
   createdByUserId: issues.createdByUserId,
   conversationAgentId: issues.conversationAgentId,
   conversationUserId: issues.conversationUserId,
+  conversationSlot: issues.conversationSlot,
   conversationState: issues.conversationState,
   executionPolicy: issues.executionPolicy,
   executionState: issues.executionState,
@@ -5376,6 +5378,7 @@ const issueListSelect = {
   externalConversationState: externalConversationStateSql(),
   conversationAgentId: issues.conversationAgentId,
   conversationUserId: issues.conversationUserId,
+  conversationSlot: issues.conversationSlot,
   conversationState: issues.conversationState,
   conversationSessionGeneration: issues.conversationSessionGeneration,
   conversationBoundaryCommentId: issues.conversationBoundaryCommentId,
@@ -10701,8 +10704,8 @@ export function issueService(db: Db) {
       eq(issues.companyId, companyId), eq(issues.conversationUserId, userId), isNotNull(issues.conversationAgentId),
     )).orderBy(desc(issues.updatedAt), asc(issues.id)),
 
-    getConversation: async (companyId: string, agentId: string, userId: string) => db.select().from(issues).where(and(
-      eq(issues.companyId, companyId), eq(issues.conversationAgentId, agentId), eq(issues.conversationUserId, userId),
+    getConversation: async (companyId: string, agentId: string, userId: string, slot = 1) => db.select().from(issues).where(and(
+      eq(issues.companyId, companyId), eq(issues.conversationAgentId, agentId), eq(issues.conversationUserId, userId), eq(issues.conversationSlot, slot),
     )).then((rows) => rows[0] ?? null),
 
     create: async (
@@ -10817,13 +10820,21 @@ export function issueService(db: Db) {
         if (issueData.conversationAgentId && issueData.conversationUserId) {
           const identity = `conversation:${companyId}:${issueData.conversationAgentId}:${issueData.conversationUserId}`;
           await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${identity}, 0))`);
-          const [existing] = await tx.select().from(issues).where(and(eq(issues.companyId, companyId),
+          const slot = issueData.conversationSlot ?? 1;
+          if (!Number.isSafeInteger(slot) || slot < 1) throw unprocessable("Chat slot must be a positive integer");
+          const conversations = await tx.select().from(issues).where(and(eq(issues.companyId, companyId),
             eq(issues.conversationAgentId, issueData.conversationAgentId), eq(issues.conversationUserId, issueData.conversationUserId)));
+          const existing = conversations.find(chat => chat.conversationSlot === slot);
           if (existing) {
             const [enriched] = await withIssueLabels(tx, [existing]);
             const [withRelations] = await withIssueRelationSummaries(companyId, [enriched], tx);
             return withRelations;
           }
+          const [chatAgent] = await tx.select().from(agents).where(and(eq(agents.companyId, companyId), eq(agents.id, issueData.conversationAgentId)));
+          if (!chatAgent) throw notFound("Conversation agent not found");
+          if (slot > 1 && !isMultiChatAgent(chatAgent)) throw conflict("Only Bridge main agents support multiple Chats");
+          const limit = agentChatSlotLimit(chatAgent);
+          if (slot > limit || conversations.length >= limit) throw conflict(`Chat limit is ${limit}. Change 同時執行數 in the agent's Harness / Runtime settings.`);
         }
         const idempotencyKey = rawIdempotencyKey?.trim() || null;
         const normalizedTitle = normalizeCreateIssueTitle(resolvedTitle);
@@ -11847,7 +11858,7 @@ export function issueService(db: Db) {
       if (existing.conversationAgentId) {
         if ((data.assigneeAgentId !== undefined && data.assigneeAgentId !== existing.conversationAgentId)
           || data.assigneeUserId || data.conversationAgentId !== undefined || data.conversationUserId !== undefined
-          || data.conversationState !== undefined || data.conversationSessionGeneration !== undefined
+          || data.conversationSlot !== undefined || data.conversationState !== undefined || data.conversationSessionGeneration !== undefined
           || data.conversationBoundaryCommentId !== undefined || data.status === "done" || data.status === "cancelled") {
           throw unprocessable("Conversation identity is fixed; finish the reply instead of completing or reassigning the conversation");
         }

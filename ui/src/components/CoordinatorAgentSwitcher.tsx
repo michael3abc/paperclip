@@ -1,3 +1,5 @@
+import { agentChatPath } from "@paperclipai/shared";
+import { preferredAgentChatSlot } from "@/lib/recent-agent-chats";
 import { useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import type { Agent } from "@paperclipai/shared";
@@ -12,7 +14,7 @@ import { agentRouteRef } from "@/lib/utils";
  * The production chat controller persists it only when the user sends. */
 export function CoordinatorAgentSwitcher({ agent }: { agent: Agent }) {
   const [open, setOpen] = useState(false);
-  const { agents, chats } = useAgentChatNavigation();
+  const { agents, chats, companyId, userId } = useAgentChatNavigation();
   const navigate = useNavigate();
   const chatAgentIds = useMemo(() => {
     const existing: string[] = [];
@@ -20,7 +22,7 @@ export function CoordinatorAgentSwitcher({ agent }: { agent: Agent }) {
     for (const chat of chats.data ?? []) {
       if (!chat.conversationAgentId) continue;
       existing.push(chat.conversationAgentId);
-      if (chat.unreadMessageCount) unread.set(chat.conversationAgentId, chat.unreadMessageCount);
+      if (chat.unreadMessageCount) unread.set(chat.conversationAgentId, (unread.get(chat.conversationAgentId) ?? 0) + chat.unreadMessageCount);
     }
     return { existing, unread };
   }, [chats.data]);
@@ -41,7 +43,7 @@ export function CoordinatorAgentSwitcher({ agent }: { agent: Agent }) {
       onRetry={() => { void agents.refetch(); }}
       existingChatAgentIds={chatAgentIds.existing}
       unreadMessageCounts={chatAgentIds.unread}
-      onSelect={next => { navigate(`/chats/${encodeURIComponent(agentRouteRef(next))}`); }}
+      onSelect={next => { navigate(agentChatPath(agentRouteRef(next), preferredAgentChatSlot(companyId!, userId, next.id, chats.data ?? []))); }}
     />
   );
 }

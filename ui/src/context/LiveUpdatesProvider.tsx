@@ -432,7 +432,7 @@ function resolveVisibleIssueRouteContext(
     const agent = queryClient.getQueryData<Agent[]>(queryKeys.agents.list(company.id))
       ?.find(item => item.id === issueRef || agentRouteRef(item) === issueRef);
     if (!agent) return null;
-    const conversation = queryClient.getQueryData<Issue | null>(queryKeys.agentChats.detail(company.id, userId, agent.id));
+    const conversation = queryClient.getQueryData<Issue | null>(queryKeys.agentChats.detail(company.id, userId, agent.id, segments[2] ? Number(segments[2]) : 1));
     if (!conversation) return null;
     issueRef = conversation.id;
   }

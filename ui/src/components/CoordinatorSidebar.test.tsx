@@ -1,3 +1,4 @@
+import { recordAgentChatVisit } from "@/lib/recent-agent-chats";
 // @vitest-environment jsdom
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -15,7 +16,7 @@ import { PrimaryAgentPresentationProvider } from "./primary-agent/PrimaryAgentPr
 type FixtureAgent = { id: string; name: string; role: Agent["role"]; urlKey?: string; icon?: string | null; status: string; adapterType?: string };
 const fixture = vi.hoisted(() => { const openWork = vi.fn(); return ({ attention: vi.fn(), summary: vi.fn(), openNewIssue: vi.fn(), ensureChat: vi.fn(), listMemberships: vi.fn(), refetchAgents: vi.fn(), liveRuns: vi.fn(), openWork, projectTasks: openWork, pathname: "/COO/issues", collapsed: false, userId: "reviewer" as string | null, search: "", recentTasks: [] as Array<Record<string, unknown>>, taskSummaries: [] as Array<Record<string, unknown>>, projects: [] as Array<Record<string, unknown>>, enableCases: false, enableResponsibilities: false,
   preferences: vi.fn(), pushToast: vi.fn(),
-  chats: [] as Array<{ id?: string; isUnreadForMe: boolean; conversationAgentId?: string; conversationState?: "active" | "waiting" | null; updatedAt?: string; hasLiveChildTasks?: boolean; hasRunningSubagents?: boolean; runningSubagentsUntil?: string | null }>,
+  chats: [] as Array<{ id?: string; isUnreadForMe: boolean; conversationAgentId?: string; conversationSlot?: number; conversationState?: "active" | "waiting" | null; updatedAt?: string; hasLiveChildTasks?: boolean; hasRunningSubagents?: boolean; runningSubagentsUntil?: string | null }>,
   primaryAgentId: null as string | null, primaryCompanyId: "company",
   agents: [] as FixtureAgent[], agentsState: {} as { isError?: boolean; isPending?: boolean; fetchStatus?: string } }); });
 
@@ -526,6 +527,24 @@ describe("Coordinator agents section", () => {
     expect(byLabel("Zed").className).not.toContain("bg-sidebar-accent text-sidebar-accent-foreground");
     expect(byLabel("Zed").querySelector('[aria-label="1 unread chat"]')).not.toBeNull();
     expect(byLabel("amy").querySelector('[data-slot="badge"]')).toBeNull();
+  });
+
+  it("aggregates numbered Chats into one agent/recent row and reopens only the last still-open slot", async () => {
+    fixture.agents = roster;
+    fixture.pathname = "/COO/chats/zed/2";
+    fixture.chats = [
+      { id: "zed-2", conversationAgentId: "a-zed", conversationSlot: 2, isUnreadForMe: true, updatedAt: "2026-12-01T09:00:00Z" },
+      { id: "zed-1", conversationAgentId: "a-zed", conversationSlot: 1, isUnreadForMe: false, updatedAt: "2026-12-01T08:00:00Z" },
+    ];
+    recordAgentChatVisit("company", "reviewer", "a-zed", "zed-2", 2);
+    await renderSidebar();
+    const zed = () => rows().filter(row => row.textContent?.startsWith("Zed"));
+    expect(zed()).toHaveLength(1);
+    expect(zed()[0]!.getAttribute("href")).toBe("/chats/zed/2");
+    expect(zed()[0]!.querySelector('[aria-label="1 unread chat"]')).not.toBeNull();
+    expect([...container.querySelectorAll('[aria-label="Recents"] a')].filter(link => link.textContent === "Zed")).toHaveLength(1);
+    fixture.chats = fixture.chats.slice(1); await renderSidebar();
+    expect(zed()[0]!.getAttribute("href")).toBe("/chats/zed");
   });
 
   it("shows a native plan as pending on a working non-PM chat, then restores working", async () => {

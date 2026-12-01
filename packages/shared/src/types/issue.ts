@@ -941,6 +941,8 @@ export interface Issue {
   titleNeedsGeneration?: boolean;
   conversationAgentId?: string | null;
   conversationUserId?: string | null;
+  conversationSlot?: number;
+  conversationCloseDisabledReason?: string | null;
   /** Server-owned Slack lifecycle projection; not writable through task updates. */
   externalConversationState?: "active" | "waiting" | null;
   conversationState?: "active" | "waiting" | null;
