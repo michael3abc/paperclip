@@ -1,5 +1,6 @@
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { companies, heartbeatRuns, issues, type Db } from "@paperclipai/db";
+import { deriveDefaultIssueScope } from "@paperclipai/shared";
 import { conflict, notFound } from "../errors.js";
 import { conversationsWithLiveChildTasks } from "./agent-chat-live-tasks.js";
 import type { AuthorizationActor } from "./authorization.js";
@@ -40,6 +41,7 @@ export async function closeAgentConversation(db: Db, companyId: string, agentId:
     const reasons = await conversationCloseReasons(tx as unknown as Db, companyId, actor, [current]);
     if (reasons.has(current.id)) throw conflict(reasons.get(current.id)!);
     const [issue] = await tx.update(issues).set({ conversationAgentId: null, conversationUserId: null, conversationState: null,
+      scope: deriveDefaultIssueScope({ ...current, scope: null, conversationAgentId: null }),
       status: "done", completedAt: new Date(), updatedAt: new Date() }).where(eq(issues.id, current.id)).returning();
     const saved = await persistActivity(tx as unknown as Db, { companyId, actorType: "user", actorId: userId,
       action: "issue.conversation_closed", entityType: "issue", entityId: current.id, details: { agentId, conversationSlot: slot } });

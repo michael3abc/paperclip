@@ -324,7 +324,7 @@ export function localAiLoginService(db: Db) {
       return { status: "sign_in_required", authorizationUrl: login?.authorizationUrl, code: login?.code,
         ...(!login && intent.provider !== "xai" && intent.provider !== "antigravity"
           ? { error: "The server restarted during sign-in. Start sign-in again." }
-          : login?.outcome === "failure"
+          : login?.outcome
             ? { error: login.error ?? "Sign-in ended before the account was connected. Start sign-in again." }
             : {}) };
     }

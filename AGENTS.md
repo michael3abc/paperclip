@@ -14,7 +14,8 @@ Main settings: keep the main's concurrency control on Harness / Runtime even
 when Identity is hidden. Project main Chat POSTs create or adopt only their
 configured project's conversation; Chat GETs stay read-only. Bridge main Chats
 use positive conversation slots, with per-person open-tab limits from the main's
-heartbeat.maxConcurrentRuns. Chat 1 is permanent; closing another slot preserves
+heartbeat.maxConcurrentRuns. Conversation creation/adoption writes scope `chat`; closing a secondary slot
+derives its ordinary task scope from creation provenance. Chat 1 is permanent; closing another slot preserves
 its history as a done task and refuses pending runs or unfinished handoffs. See
 `docs/agents/main-agents.md`.
 

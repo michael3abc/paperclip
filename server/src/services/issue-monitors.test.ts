@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { agentIssueMonitorsDisabled, assertCanManageIssueMonitor } from "./issue-monitors.js";
+import { agentIssueMonitorsDisabled, assertCanManageIssueMonitor, scheduledIssueMonitorWait, verifyIssueMonitorWake } from "./issue-monitors.js";
 
 const companyId = "11111111-1111-4111-8111-111111111111";
 const agentId = "22222222-2222-4222-8222-222222222222";
@@ -10,6 +10,26 @@ const boardReq = { actor: { type: "board", userId: "owner" } } as never;
 describe("agent issue monitor host flag", () => {
   afterEach(() => {
     delete process.env.PAPERCLIP_AGENT_ISSUE_MONITORS;
+  });
+
+  it("does not admit a saved agent monitor after the host disables it", async () => {
+    process.env.PAPERCLIP_AGENT_ISSUE_MONITORS = "disabled";
+    const nextCheckAt = new Date("2026-12-06T00:00:00Z");
+    const issue = { assigneeAgentId: agentId, assigneeUserId: null, status: "in_progress",
+      monitorNextCheckAt: nextCheckAt, monitorWakeRequestedAt: nextCheckAt,
+      executionPolicy: { monitor: { nextCheckAt: nextCheckAt.toISOString(), scheduledBy: "assignee" } } } as never;
+    expect(scheduledIssueMonitorWait(issue, agentId)).toBeNull();
+    expect(await verifyIssueMonitorWake({} as never, { companyId, issueId: "fixture", agentId, issue,
+      contextSnapshot: { source: "issue.monitor", wakeReason: "issue_monitor_due", nextCheckAt: nextCheckAt.toISOString() } })).toBe(false);
+  });
+
+  it("still admits a saved board monitor when agent monitors are disabled", () => {
+    process.env.PAPERCLIP_AGENT_ISSUE_MONITORS = "disabled";
+    const nextCheckAt = new Date("2026-12-06T00:00:00Z");
+    expect(scheduledIssueMonitorWait({ assigneeAgentId: agentId, assigneeUserId: null, status: "in_progress",
+      monitorNextCheckAt: nextCheckAt,
+      executionPolicy: { monitor: { nextCheckAt: nextCheckAt.toISOString(), scheduledBy: "board" } } } as never, agentId))
+      .toBe(nextCheckAt.toISOString());
   });
 
   it("is off unless the host sets disabled", () => {

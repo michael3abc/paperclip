@@ -11,7 +11,6 @@ import { useCompany } from "../context/CompanyContext";
 import { queryKeys } from "../lib/queryKeys";
 import { InboxAgentPolicyControl } from "@/components/InboxAgentPolicyControl";
 import { PushNotificationSettings } from "@/components/PushNotificationSettings";
-import { ProductAnalyticsSetting } from "@/components/ProductAnalyticsSetting";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -293,7 +292,6 @@ export function ProfileSettings() {
         <InboxAgentPolicyControl companyId={selectedCompanyId} />
         <PushNotificationSettings userId={sessionQuery.data.user.id} companyId={selectedCompanyId} />
 
-        <ProductAnalyticsSetting config={sessionQuery.data.browserAnalytics} />
       </section>
     </div>
   );

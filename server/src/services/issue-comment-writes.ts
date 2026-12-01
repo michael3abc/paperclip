@@ -7,7 +7,10 @@ import { enqueuePushSource } from "./web-push-events.js";
 
 type WriteDb = Db | Parameters<Parameters<Db["transaction"]>[0]>[0];
 
-export function insertIssueComment(db: WriteDb, input: PgInsertValue<typeof issueComments> & { companyId: string }) {
+export function insertIssueComment(
+  db: WriteDb,
+  input: PgInsertValue<typeof issueComments> & { companyId: string },
+): Promise<Array<typeof issueComments.$inferSelect>> {
   return db.transaction(async tx => {
     await notifyStatusCardIssueChange(tx, input.companyId);
     await notifyIssueRecovery(tx, { companyId: input.companyId,

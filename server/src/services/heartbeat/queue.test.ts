@@ -308,7 +308,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     ["fresh", "wrong locked issue"], ["busy", "wrong locked issue"],
   ] as const)("rolls back a %s chat admission on %s without publishing", async (kind, failure) => {
     const { user, company, agent, issue, deps, queue } = await waitingConversationFixture();
-    await db.update(issues).set({ conversationAgentId: null, conversationUserId: null, conversationState: null, status: "todo" })
+    await db.update(issues).set({ scope: "board", conversationAgentId: null, conversationUserId: null, conversationState: null, status: "todo" })
       .where(eq(issues.id, issue.id));
     if (kind === "busy") {
       const [active] = await db.insert(heartbeatRuns).values({ companyId: company.id, agentId: agent.id,
@@ -380,7 +380,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
 
   it("delivers a comment behind concurrent resolved recovery history to one run on repeated admission", async () => {
     const { user, company, agent, issue, deps, queue } = await waitingConversationFixture();
-    await db.update(issues).set({ conversationAgentId: null, conversationUserId: null, conversationState: null, status: "todo" })
+    await db.update(issues).set({ scope: "board", conversationAgentId: null, conversationUserId: null, conversationState: null, status: "todo" })
       .where(eq(issues.id, issue.id));
     const [comment] = await db.insert(issueComments).values({
       companyId: company.id, issueId: issue.id, authorType: "user", authorUserId: user.id, body: "Please continue.",
@@ -442,7 +442,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
 
   it("uses issue changes written by durable chat authorization before admission", async () => {
     const { user, company, agent, issue, queue } = await waitingConversationFixture();
-    await db.update(issues).set({ conversationAgentId: null, conversationUserId: null, conversationState: null, status: "todo" })
+    await db.update(issues).set({ scope: "board", conversationAgentId: null, conversationUserId: null, conversationState: null, status: "todo" })
       .where(eq(issues.id, issue.id));
     const [comment] = await db.insert(issueComments).values({ companyId: company.id, issueId: issue.id,
       authorType: "user", authorUserId: user.id, body: "Please continue" }).returning();
@@ -664,7 +664,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
         interactionKind: interaction.kind, interactionStatus: interaction.status });
       Object.assign(payload, { mutation: "interaction", interactionId: interaction.id });
     } else {
-      await db.update(issues).set({ conversationAgentId: null, conversationUserId: null,
+      await db.update(issues).set({ scope: "board", conversationAgentId: null, conversationUserId: null,
         conversationState: null, status: "in_progress" }).where(eq(issues.id, f.issue.id));
     }
     const admitted = await f.queue.enqueueWakeup(f.agent.id, { source: "automation", triggerDetail: "system",
@@ -790,7 +790,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
 
   it.each([true, false])("adopts only eligible saved comments from the exact reassignment source (%s)", async (matchingIssue) => {
     const { user, company, agent, issue, deps } = await waitingConversationFixture();
-    await db.update(issues).set({ conversationAgentId: null, conversationUserId: null,
+    await db.update(issues).set({ scope: "board", conversationAgentId: null, conversationUserId: null,
       conversationState: null, status: "todo" }).where(eq(issues.id, issue.id));
     const [previousAgent] = await db.insert(agents).values({ companyId: company.id,
       name: "Previous assignee", adapterType: "process" }).returning();
@@ -850,7 +850,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
       companyId: company.id, routineId: routine.id, source: "schedule", responsibleUserId: "original-routine-owner",
     }).returning();
     await db.update(issues).set({
-      conversationAgentId: null, conversationUserId: null, conversationState: null, status: "todo",
+      scope: "board", conversationAgentId: null, conversationUserId: null, conversationState: null, status: "todo",
       originKind: "routine_execution", originId: routine.id,
     }).where(eq(issues.id, issue.id));
 

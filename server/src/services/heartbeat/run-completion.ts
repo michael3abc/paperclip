@@ -33,7 +33,7 @@ import { findReusableSandboxResumeError } from "../reusable-sandbox-resume-error
 import { findPluginWorkerUnavailableError, PLUGIN_WORKER_UNAVAILABLE_CODE } from "../plugin-worker-unavailable-error.js";
 import { ENVIRONMENT_PROVIDER_UNAVAILABLE_CODE, findEnvironmentProviderUnavailableError } from "../environment-provider-unavailable-error.js";
 import { REPOSITORY_CATALOG_UNAVAILABLE_CODE, findRepositoryCatalogUnavailableError } from "../repository-catalog-unavailable-error.js";
-import { findWorkspaceProviderFailure } from "../workspace-provider-failure.js";
+import { findWorkspaceProviderFailure, findWorkspaceStoragePendingFailure, WORKSPACE_STORAGE_PENDING_CODE } from "../workspace-provider-failure.js";
 import { isRunnerRevisionMismatch, RUNNER_REVISION_MISMATCH_CODE, RUNNER_REVISION_MISMATCH_RETRY } from "../runner-revision-mismatch.js";
 import { readPluginTaskError } from "../environment-task-runtime.js";
 import { isStorageUnavailableError, STORAGE_CREDENTIALS_REJECTED_MESSAGE, STORAGE_UNAVAILABLE_CODE, STORAGE_UNAVAILABLE_EXHAUSTED_MESSAGE, STORAGE_UNAVAILABLE_MESSAGE, STORAGE_UNAVAILABLE_RETRY, storageUnavailableHeldMessage, storageUnavailableMessage } from "../../storage/storage-unavailable.js";
@@ -1795,6 +1795,11 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
     // bootstrap budget; the worker is restarted or replaced meanwhile.
     const pluginWorkerUnavailableFailure = !providerDispatchStarted && run.runtimeMode === "legacy"
       && run.nativeSessionId === null && run.runnerInstanceId === null ? findPluginWorkerUnavailableError(outerErr) : null;
+    // The workspace provider answered that project storage is still being
+    // prepared. It gives that answer before any workspace effect, so the same
+    // workspace is retried within the bootstrap budget.
+    const workspaceStoragePending = !providerDispatchStarted && run.runtimeMode === "legacy"
+      && run.nativeSessionId === null && run.runnerInstanceId === null && findWorkspaceStoragePendingFailure(outerErr) !== null;
     // The environment provider refused lease acquisition with a transient
     // status (HTTP 5xx/429/timeout) before dispatch. Each retry is a new,
     // separately owned creation attempt; an unconfirmed provisional allocation
@@ -1822,6 +1827,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
       reusableSandboxResumeFailure?.code ??
       remoteWorkspaceRestoreFailure?.code ??
       pluginWorkerUnavailableFailure?.code ??
+      (workspaceStoragePending ? WORKSPACE_STORAGE_PENDING_CODE : null) ??
       environmentProviderUnavailable?.code ??
       repositoryCatalogUnavailable?.code ??
       reviewedChatBindingNotReady?.code ??
@@ -1843,6 +1849,8 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
     // a provider outage is reported only after that retry decision.
     const sandboxResumeOutage = setupFailureErrorCode === reusableSandboxResumeFailure?.code
       && reusableSandboxResumeFailure.providerOutage;
+    // Pending project storage is reported only when no bounded retry owns it.
+    const storagePendingRetry = setupFailureErrorCode === WORKSPACE_STORAGE_PENDING_CODE;
     // Bounded kind and reason only: a workspace provider's own text never crosses into Core.
     const workspaceProviderFailure = findWorkspaceProviderFailure(outerErr)?.summary() ?? null;
     // A wrapped query error hides its driver cause (for example
@@ -1935,6 +1943,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
       // The Sentry report waits for the bounded retry decision below.
       ...(reviewedChatBindingNotReady ? { reviewedChatRetry: "pending" as const } : {}),
       ...(sandboxResumeOutage ? { sandboxResumeRetry: "pending" as const } : {}),
+      ...(storagePendingRetry ? { workspaceStoragePendingRetry: "pending" as const } : {}),
     }, { setupFailure: true }).catch(() => ({ run: null, updated: false as const }));
     let setupRetryScheduled = false;
     if (!setupFailureWrite.updated) {
@@ -2008,6 +2017,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
         if (livenessRun.errorCode !== PROJECT_ACCESS_DENIED) {
           const retry = await (async () => {
             const interactionOwnsRetry = (livenessRun.errorCode === PLUGIN_WORKER_UNAVAILABLE_CODE
+              || livenessRun.errorCode === WORKSPACE_STORAGE_PENDING_CODE
               || livenessRun.errorCode === ENVIRONMENT_PROVIDER_UNAVAILABLE_CODE
               || livenessRun.errorCode === REPOSITORY_CATALOG_UNAVAILABLE_CODE
               || livenessRun.errorCode === REVIEWED_CHAT_BINDING_NOT_READY)
@@ -2064,12 +2074,13 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
       );
     }
     // This path owned the failed-status write, which deferred the report.
-    const deferredReportRun = (reviewedChatBindingNotReady || sandboxResumeOutage) && setupFailureWrite.updated
+    const deferredReportRun = (reviewedChatBindingNotReady || sandboxResumeOutage || storagePendingRetry) && setupFailureWrite.updated
       ? failedRun ?? setupFailureWrite.run : null;
     if (deferredReportRun) {
       const retryDecision = setupRetryScheduled ? "scheduled" as const : "not_scheduled" as const;
       void reportRunFailure(db, deferredReportRun, { error: outerErr, phase: "setup", secretValues: readFailureReportSecrets(),
-        ...(reviewedChatBindingNotReady ? { reviewedChatRetry: retryDecision } : { sandboxResumeRetry: retryDecision }) });
+        ...(reviewedChatBindingNotReady ? { reviewedChatRetry: retryDecision }
+          : storagePendingRetry ? { workspaceStoragePendingRetry: retryDecision } : { sandboxResumeRetry: retryDecision }) });
     }
     // Ensure the agent is not left stuck in "running" if the setup-failure
     // path owned the terminal transition. If another path already finalized

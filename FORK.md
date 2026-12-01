@@ -37,7 +37,7 @@ for example, a remote company uses remote-host-a through a finite SSH collector.
 Credentials remain remote;
 cache keys include company and source, without local fallback. See doc/DEVELOPING.md.
 
-Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `629281b1e8a4bae014d682a99aa6cd790508414d` (2026-11-29 integration). Previous sync base: `c72c4687083db82348baa03a7d57cb6963245f44`.
+Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `b63445c8f1ec7c6dafe25fb7f7e1a72c9eba319e` (2026-12-02 integration branch only). Previous sync base: `3621d7204d`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
 
 ## 2026-12-01 release qualification repairs (HOM-851)
@@ -72,7 +72,7 @@ Bridge main agents support personal numbered Chat tabs capped by their own
 `heartbeat.maxConcurrentRuns`. Default/onboarding/proactive delivery remains on
 Chat 1. Secondary Chats close into ordinary done tasks after execution/handoff
 checks; records and assignees remain intact. Agent sidebar rows aggregate slots.
-Migration `0524_fresh_morg.sql` adds a positive default-1 `conversation_slot` and
+Migration `0526_fresh_morg.sql` adds a positive default-1 `conversation_slot` and
 replaces upstream's three-column `issues_conversation_identity_idx` with
 `issues_conversation_slot_identity_idx` over company/agent/person/slot. The new
 index builds before the old one drops; prior-release inserts keep slot-1
@@ -647,3 +647,18 @@ HOM-624 (`michael/chat-picker-host`, trailer HOM-411): agent-pinned host model
 discovery and same-host saves use server-verified catalog context without
 widening company host membership. Requires paired CC Pocket adapter change.
 Development branches only; no merge or deployment in this task.
+
+## 2026-12-02 upstream integration (HOM-875)
+
+Wednesday integration only; not merged into michael/main. Fixed upstream tip
+`b63445c8f1ec7c6dafe25fb7f7e1a72c9eba319e` adds 50 commits after
+`3621d7204d`; fork baseline is `f817e0c1eb5b3c4105c77558cc3fa7d0eef7b999`.
+Keep upstream migrations 0511/0512 and renumber the 14 fork migrations
+0511–0524 to 0513–0526 without changing SQL bytes or journal timestamps.
+Owned empty/old-release upgrade checks cover scope backfill for numbered Chats,
+closed Chat history and agent/board tasks; the upgrade applies only the two new
+upstream migrations with zero fork replay. Preserve numbered Chat and liveness-first
+contracts while integrating headless channels, SDK/pc CLI, onboarding and recovery
+fixes. Migration hashes and conflict choices are recorded in HOM-875
+`sync-decisions`. Sunday release must add the reviewed services renumber profile;
+this integration neither changes services nor deploys.

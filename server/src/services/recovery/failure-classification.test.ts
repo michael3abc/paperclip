@@ -13,6 +13,15 @@ import { createHostCircuitBreaker, hostCircuitKeyForAgent } from "../host-circui
 import { transientFailureNoticeKey } from "./transient-failure-notice.js";
 
 describe("liveness-first run failure classification", () => {
+  it("classifies upstream setup, native hello and prompt hook failures centrally", () => {
+    for (const code of ["workspace_storage_pending", "codex_hello_probe_timeout", "opencode_hello_probe_timeout", "codex_hello_probe_timed_out", "harness_probe_timed_out"]) {
+      expect(classifyRunFailure(code), code).toBe("transient");
+      expect(shouldAutoRetryRunFailure(code, 500), code).toBe(true);
+    }
+    expect(classifyRunFailure("claude_prompt_blocked_by_hook")).toBe("deterministic");
+    expect(shouldAutoRetryRunFailure("claude_prompt_blocked_by_hook", 1)).toBe(false);
+    expect(classifyRunFailure("opencode_hello_probe_timeout_extra")).toBe("unknown");
+  });
   it("treats adapter liveness codes and every former ccpocket uncertain code as transient", () => {
     for (const code of [
       "bridge_unavailable", "host_unavailable", "inactivity_timeout", "session_busy",
