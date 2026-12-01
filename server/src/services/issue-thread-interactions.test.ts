@@ -207,11 +207,20 @@ describe("issueThreadInteractionService", () => {
 
     const db: any = {
       // Governance and delegation reads must not consume the idempotent row.
-      select: vi.fn(() => createSelectChain(table =>
-        getTableName(table as never) === "issue_thread_interactions" ? [existingRow] : [],
-      )),
+      select: vi.fn(() => createSelectChain(table => {
+        if (getTableName(table as never) === "issue_thread_interactions") return [existingRow];
+        if (getTableName(table as never) === "issues") return [{
+          id: existingRow.issueId, companyId: existingRow.companyId,
+          assigneeAgentId: existingRow.createdByAgentId, conversationAgentId: null,
+        }];
+        if (getTableName(table as never) === "agents") return [{
+          id: existingRow.createdByAgentId, companyId: existingRow.companyId, permissions: {},
+        }];
+        return [];
+      })),
       insert: vi.fn(),
       update: vi.fn(),
+      transaction: vi.fn(async (callback: (tx: any) => unknown) => callback(db)),
     };
 
     const svc = issueThreadInteractionService(db as never);
