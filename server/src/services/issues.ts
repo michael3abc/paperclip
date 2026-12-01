@@ -10834,7 +10834,8 @@ export function issueService(db: Db) {
           if (!chatAgent) throw notFound("Conversation agent not found");
           if (slot > 1 && !isMultiChatAgent(chatAgent)) throw conflict("Only Bridge main agents support multiple Chats");
           const limit = agentChatSlotLimit(chatAgent);
-          if (slot > limit || conversations.length >= limit) throw conflict(`Chat limit is ${limit}. Change 同時執行數 in the agent's Harness / Runtime settings.`);
+          // Chat 1 is the permanent default (proactive messages, onboarding, old links), so the cap never blocks it.
+          if (slot > 1 && (slot > limit || conversations.length >= limit)) throw conflict(`Chat limit is ${limit}. Change 同時執行數 in the agent's Harness / Runtime settings.`);
         }
         const idempotencyKey = rawIdempotencyKey?.trim() || null;
         const normalizedTitle = normalizeCreateIssueTitle(resolvedTitle);

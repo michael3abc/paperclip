@@ -248,6 +248,23 @@ import {
         values ($1, 'Old client', $2, $2, 'local-board', 'waiting', 'in_review')`, [companyId, mainId])).rejects.toMatchObject({ code: "23505" });
       await expect(db.$client.unsafe(`insert into issues (company_id, title, conversation_slot) values ($1, 'Invalid slot', 0)`, [companyId])).rejects.toMatchObject({ code: "23514" });
     });
+    it("always lets Chat 1 be created even when higher Chats fill a lowered cap", async () => {
+      const mainId = randomUUID();
+      await db.insert(agents).values({ id: mainId, companyId, name: "Chat one main", status: "idle", adapterType: "ccpocket_bridge",
+        adapterConfig: { role: "main" }, runtimeConfig: { heartbeat: { maxConcurrentRuns: 3 } } });
+      const app = express(); app.use(express.json()); app.use(actorMiddleware(db, { deploymentMode: "local_trusted" }));
+      app.use("/api", issueRoutes(db, { wakeup: async () => null } as never)); app.use(errorHandler);
+      const route = `/api/companies/${companyId}/chats/${mainId}`;
+      expect((await request(app).post(`${route}/2`)).status).toBe(200);
+      expect((await request(app).post(`${route}/3`)).status).toBe(200);
+      await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 2 } } }).where(eq(agents.id, mainId));
+      // Proactive messages, onboarding and old links always target Chat 1.
+      const first = await request(app).post(route);
+      expect(first.status, JSON.stringify(first.body)).toBe(200);
+      expect(first.body.conversationSlot).toBe(1);
+      expect((await issueService(db).getConversation(companyId, mainId, "local-board"))?.id).toBe(first.body.id);
+      expect((await request(app).post(`${route}/4`)).status).toBe(409);
+    });
     it("refuses to close main Chat with pending execution or unfinished handed-off tasks", async () => {
       const mainId = randomUUID();
       await db.insert(agents).values({ id: mainId, companyId, name: "Busy main", status: "idle", adapterType: "ccpocket_bridge",
