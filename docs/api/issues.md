@@ -699,6 +699,8 @@ isolated per track: `host_not_available`, `path_rejected`, `not_found`,
 Board-user-only company routes resolve Chats for the current person. Existing
 company and issue-read permissions apply; an agent or another person cannot close
 the owner's Chat.
+The OpenAPI document includes both default-slot and numbered-slot GET/POST paths,
+the secondary-slot close path, and the list's `conversationSlot` contract.
 
 - `GET|POST /api/companies/:companyId/chats/:agentRef` resolves slot 1.
 - `GET|POST /api/companies/:companyId/chats/:agentRef/:slot` resolves a positive

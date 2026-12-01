@@ -28,7 +28,9 @@ See `docs/agents/execution-semantics.md` for retry and input rules.
 Automatic project-move bindings avoid the direct workspace-edit holder gate;
 explicit workspace edits keep it. Moves reconcile unbound project-derived selections; active
 uncancelled runs retain their binding, while terminal/cancellation-requested runs
-never gate reconciliation on finalization or cleanup. See
+never gate reconciliation on finalization or cleanup. Project moves use their
+reconciler without cooperative assignment derivation; saving an unchanged assignee
+does not select a workspace or advance its binding revision. See
 `docs/agents/workspace-admission.md`.
 
 Workspace = directory: resolve run cwd > agent fixed cwd > project default > per-agent

@@ -204,31 +204,35 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     return { companyId, agentId, issueId, sourceId, leaseId: lease!.id, runId, now };
   }
 
-  it("keeps one scheduled retry through cleanup and promotes it once after release", async () => {
+  it("promotes one scheduled retry while terminal-run cleanup continues in the background", async () => {
     const f = await seedCleanupRetry();
     let adapter = createPostgresRunDispatchAdapter(db);
+    const outcomes = await Promise.all([
+      adapter.promoteOrCancelDueRetry(f), adapter.promoteOrCancelDueRetry(f),
+    ]);
+    expect(outcomes.filter(o => o.outcome === "promoted")).toHaveLength(1);
     for (let attempt = 0; attempt < 4; attempt++) {
       expect(await adapter.promoteOrCancelDueRetry({ ...f, now: new Date(f.now.getTime() + attempt * 60_000) }))
         .toMatchObject({ outcome: "not_promoted" });
-      // Reconstruct the service to prove the wait survives controller restart.
+      // Reconstruct the service to prove promotion remains idempotent after restart.
       adapter = createPostgresRunDispatchAdapter(db);
     }
     const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.runId));
-    expect(run).toMatchObject({ status: "scheduled_retry", startedAt: null, finishedAt: null,
+    expect(run).toMatchObject({ status: "queued", startedAt: null, finishedAt: null,
       retryOfRunId: f.sourceId, scheduledRetryAttempt: 1,
       contextSnapshot: { executionRetryAccounting: { failureRetries: 1 } },
     });
     expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.companyId))).toHaveLength(2);
     expect(await db.select().from(issueRecoveryActions)).toHaveLength(0);
     const events = await db.select().from(heartbeatRunEvents).where(eq(heartbeatRunEvents.runId, f.runId));
-    expect(events.filter(e => e.message?.includes("waiting for execution cleanup"))).toHaveLength(1);
+    expect(events.filter(e => e.message?.includes("waiting for execution cleanup"))).toHaveLength(0);
     await db.update(environmentLeases).set({ status: "released", cleanupStatus: "success", releasedAt: new Date() })
       .where(eq(environmentLeases.id, f.leaseId));
     const now = new Date(f.now.getTime() + 300_000);
-    const outcomes = await Promise.all([
+    const afterCleanup = await Promise.all([
       adapter.promoteOrCancelDueRetry({ ...f, now }), adapter.promoteOrCancelDueRetry({ ...f, now }),
     ]);
-    expect(outcomes.filter(o => o.outcome === "promoted")).toHaveLength(1);
+    expect(afterCleanup.filter(o => o.outcome === "promoted")).toHaveLength(0);
     const [resumed] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.runId));
     expect(resumed).toMatchObject({ status: "queued", scheduledRetryAttempt: 1 });
     expect(resumed.resultJson).not.toHaveProperty("executionWait");
@@ -236,13 +240,13 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
       .toMatchObject({ outcome: "not_stale" });
   });
 
-  it("parks the same unstarted retry if cleanup becomes pending after promotion", async () => {
+  it("keeps the same unstarted retry queued while terminal-run cleanup is pending", async () => {
     const f = await seedCleanupRetry("queued");
     const adapter = createPostgresRunDispatchAdapter(db);
     expect(await adapter.cancelStaleQueuedRun({ ...f, expectedStatus: "queued" }))
-      .toMatchObject({ outcome: "deferred" });
+      .toMatchObject({ outcome: "not_stale" });
     const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.runId));
-    expect(run).toMatchObject({ status: "scheduled_retry", scheduledRetryAttempt: 1, startedAt: null, finishedAt: null });
+    expect(run).toMatchObject({ status: "queued", scheduledRetryAttempt: 1, startedAt: null, finishedAt: null });
     expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0].executionRunId).toBe(f.runId);
   });
 
@@ -262,7 +266,7 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
       .toMatchObject({ outcome: "gate_suppressed", errorCode: "issue_reassigned" });
   });
 
-  it("abandons a no-replay hold once cleanup releases ownership and continues the same retry", async () => {
+  it("ignores a resolved no-replay record while terminal-run cleanup continues", async () => {
     const f = await seedCleanupRetry();
     const adapter = createPostgresRunDispatchAdapter(db);
     const [hold] = await db.insert(issueRecoveryActions).values({
@@ -271,19 +275,19 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
       evidence: { automaticRecovery: { replay: "blocked" } }, fingerprint: f.sourceId,
       nextAction: "Verify the external action before continuing.",
     }).returning();
-    // A live retained environment (ownership) still parks the same retry.
-    expect(await adapter.promoteOrCancelDueRetry(f)).toMatchObject({ outcome: "not_promoted" });
+    // Terminal releases admission immediately; resolved bookkeeping grants no hold.
+    expect(await adapter.promoteOrCancelDueRetry(f)).toMatchObject({ outcome: "promoted" });
     await db.update(environmentLeases).set({ status: "released", cleanupStatus: "success", releasedAt: new Date() })
       .where(eq(environmentLeases.id, f.leaseId));
     const now = new Date(f.now.getTime() + 60_000);
-    expect(await adapter.promoteOrCancelDueRetry({ ...f, now })).toMatchObject({ outcome: "promoted" });
+    expect(await adapter.promoteOrCancelDueRetry({ ...f, now })).toMatchObject({ outcome: "not_promoted" });
     // Liveness-first rule 1: the unknown outcome is abandoned, not reconciled by the Owner.
     expect(await adapter.cancelStaleQueuedRun({ ...f, now, expectedStatus: "queued" }))
       .toMatchObject({ outcome: "not_stale" });
     expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
     const [closed] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, hold!.id));
-    expect(closed).toMatchObject({ status: "cancelled", outcome: "cancelled", fingerprint: f.sourceId,
-      evidence: { automaticRecovery: { replay: "abandoned_prior" }, abandonedPrior: { byRunId: f.runId } } });
+    expect(closed).toMatchObject({ status: "resolved", fingerprint: f.sourceId,
+      evidence: { automaticRecovery: { replay: "blocked" } } });
     expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.runId)))[0]).toMatchObject({ status: "queued" });
   });
 
@@ -293,7 +297,7 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
       : mode === "started" ? { startedAt: f.now } : { resultJson: {} })
       .where(eq(heartbeatRuns.id, f.runId));
     expect(await createPostgresRunDispatchAdapter(db).cancelStaleQueuedRun({ ...f, expectedStatus: "queued" }))
-      .toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
+      .toMatchObject({ outcome: "not_stale" });
   });
 
   async function seedContinuationSummary(input: {
@@ -1012,15 +1016,12 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
         runId: f.runId, reservationId: f.reservation.id, recoveryLeaseOwner: f.owner, expectedStatus: "running",
         enforceContinuationOwnership: true, now: new Date(), dispatch });
       const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.runId));
-      if (mode === "own-resume") {
-        expect({ dispatched: gate.dispatched, status: run!.status, errorCode: run!.errorCode })
-          .toEqual({ dispatched: true, status: "running", errorCode: null });
-        if (gate.dispatched) expect(await gate.resultPromise).toBe("settled the saved governed wait");
-      } else {
-        // Any other reconciliation hold on the task still stops this run.
-        expect(gate).toMatchObject({ dispatched: false, cancellation: { outcome: "cancelled", errorCode: "execution_reconciliation_required" } });
-        expect(dispatch).not.toHaveBeenCalled();
-      }
+      // Automatic reconciliation records cannot fence a current authorized run.
+      // Explicit pause, cancellation, approval and lease gates are tested separately.
+      expect({ dispatched: gate.dispatched, status: run!.status, errorCode: run!.errorCode })
+        .toEqual({ dispatched: true, status: "running", errorCode: null });
+      if (gate.dispatched) expect(await gate.resultPromise).toBe("settled the saved governed wait");
+      expect(dispatch).toHaveBeenCalledOnce();
     });
 
   it("rechecks recovery lease expiry after waiting for the issue lock", async () => {
@@ -1568,21 +1569,27 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
       15_000,
     );
   });
-  it.each(["active", "resolved"])("abandons a %s no-replay disposition and dispatches the generic retry", async status => {
+  it.each(["active", "resolved"])("does not fence dispatch on a %s no-replay disposition", async status => {
     const { companyId, agentId } = await seedCompanyAndAgent();
     const issueId = randomUUID(), runId = randomUUID();
     await db.insert(issues).values({ id: issueId, companyId, title: "Uncertain email", status: "in_progress", assigneeAgentId: agentId });
     await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, status: "queued", contextSnapshot: { issueId, wakeReason: "retry_failed_run" } });
     const [hold] = await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId: issueId, kind: "active_run_watchdog", ownerType: "board", cause: "uncertain_external_action", status, evidence: status === "resolved" ? { automaticRecovery: { replay: "blocked" } } : {}, fingerprint: runId, nextAction: "Verify whether email-1 was sent before continuing." }).returning();
-    expect(await getExecutionBlocker(db, companyId, issueId)).toMatchObject({ cause: "uncertain_external_action", nextAction: "Verify whether email-1 was sent before continuing." });
+    if (status === "active") {
+      expect(await getExecutionBlocker(db, companyId, issueId)).toMatchObject({ cause: "uncertain_external_action", nextAction: "Verify whether email-1 was sent before continuing." });
+    } else {
+      expect(await getExecutionBlocker(db, companyId, issueId)).toBeNull();
+    }
     expect(await getExecutionBlocker(db, randomUUID(), issueId)).toBeNull();
     const adapter = createPostgresRunDispatchAdapter(db);
     await expect(adapter.cancelStaleQueuedRun({ companyId, runId, expectedStatus: "queued", now: new Date() })).resolves.toMatchObject({ outcome: "not_stale" });
     expect(await getExecutionBlocker(db, companyId, issueId)).toBeNull();
     expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, hold!.id)))[0])
-      .toMatchObject({ status: "cancelled", resolutionNote: expect.stringContaining("Liveness-first") });
+      .toMatchObject(status === "active"
+        ? { status: "cancelled", resolutionNote: expect.stringContaining("Liveness-first") }
+        : { status: "resolved", evidence: { automaticRecovery: { replay: "blocked" } } });
     const events = await db.select().from(heartbeatRunEvents).where(eq(heartbeatRunEvents.runId, runId));
-    expect(events.filter(e => e.message?.includes("Closed an execution-reconciliation hold"))).toHaveLength(1);
+    expect(events.filter(e => e.message?.includes("Closed an execution-reconciliation hold"))).toHaveLength(status === "active" ? 1 : 0);
   });
 
   describe("auto-abandon of the prior execution (liveness-first)", () => {
@@ -1667,7 +1674,7 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     const issueId = randomUUID(), previousRunId = randomUUID(), runId = randomUUID();
     await seedIssue({ companyId, issueId, status: "blocked", assigneeAgentId: agentId });
     await db.insert(heartbeatRuns).values([
-      { id: previousRunId, companyId, agentId, status: "interrupted", errorCode: "server_shutdown_interrupted", contextSnapshot: { issueId } },
+      { id: previousRunId, companyId, agentId, status: "interrupted", errorCode: "server_shutdown_interrupted", contextSnapshot: { issueId }, nextEventSeq: 2 },
       { id: runId, companyId, agentId, status: "queued", contextSnapshot: { issueId, wakeReason: "issue_commented" } },
     ]);
     await db.insert(heartbeatRunEvents).values({ companyId, agentId, runId: previousRunId,
@@ -1693,13 +1700,15 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0].status).toBe("blocked");
   });
 
-  it.each(["process", "http", null])("keeps a historical %s hold after switching to a conversation adapter", async historicalAdapter => {
+  it.each(["process", "http", null])("settles historical %s evidence without retaining admission holds after an adapter switch", async historicalAdapter => {
     const { companyId, agentId } = await seedCompanyAndAgent();
     await db.update(agents).set({ adapterType: "codex_local" }).where(eq(agents.id, agentId));
     const issueId = randomUUID(), previousRunId = randomUUID();
     await seedIssue({ companyId, issueId, status: "blocked", assigneeAgentId: agentId });
     await db.insert(heartbeatRuns).values({ id: previousRunId, companyId, agentId,
-      status: "interrupted", errorCode: "server_shutdown_interrupted", contextSnapshot: { issueId } });
+      // Historical dispatch occurred; this is not a never-started interruption.
+      status: "interrupted", startedAt: new Date(), errorCode: "server_shutdown_interrupted",
+      contextSnapshot: { issueId }, nextEventSeq: historicalAdapter ? 2 : 1 });
     if (historicalAdapter) await db.insert(heartbeatRunEvents).values({ companyId, agentId, runId: previousRunId,
       seq: 1, eventType: "adapter.invoke", payload: { adapterType: historicalAdapter } });
     const [action] = await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId: issueId,
@@ -1709,9 +1718,13 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     }).returning();
     expect(await getExecutionBlocker(db, companyId, issueId)).toMatchObject({ recoveryActionId: action!.id });
     await settleUnrecoverableExecutions(db);
-    expect(await getExecutionBlocker(db, companyId, issueId)).toMatchObject({ recoveryActionId: action!.id });
+    // Historical execution evidence is preserved, but a resolved row grants no hold.
+    expect(await getExecutionBlocker(db, companyId, issueId)).toBeNull();
     const [retained] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action!.id));
+    expect(retained).toMatchObject({ status: "resolved", outcome: "cancelled" });
     expect(retained.evidence.automaticRecovery).toMatchObject({ replay: "blocked", actionOutcome: "unknown" });
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, previousRunId))).toHaveLength(0);
+    expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0].status).toBe("blocked");
   });
 
   it("links the stopped run's agent instead of its return owner, within the same company", async () => {

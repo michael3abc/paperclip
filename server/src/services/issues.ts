@@ -42,7 +42,7 @@ import { assertNoCaseHandoffMutation, cancelCaseHandoffsForIssue, completeTermin
 import { measureRunPhase } from "./execution-preparation-timing.js";
 import { automaticReadRecoveryCleanupCondition, directHumanCommentCondition, humanCreatedIssueCondition, pendingUserRequestCondition, pendingUserRequestRowCondition, touchedByUserCondition, userParticipationActivityCondition } from "./issue-participation.js";
 import { resolveProjectDefaultWorkspaceId } from "./project-default-workspace.js";
-import { deriveProjectDefaultWorkspaceBinding, hasActiveTaskWorkspaceRunHolder } from "./project-move-workspace-reconciliation.js";
+import { deriveProjectDefaultWorkspaceBinding } from "./project-move-workspace-reconciliation.js";
 import { type AuthorizationActor, canActorReadIssuePrivacy, executionWorkspaceReadSqlCondition, projectReadSqlCondition } from "./authorization.js";
 import { assertExecutionWorkspaceRecordAccess, assertTaskWorkspaceSourceProjectAccess } from "./task-workspace-access.js";
 import { resolveCooperativeTaskWorkspace } from "./cooperative-task-workspace.js";
@@ -12272,13 +12272,10 @@ export function issueService(db: Db) {
           issueData.executionWorkspaceSettings !== undefined;
         const automaticProjectMove = patch.projectId !== undefined &&
           patch.projectId !== receiptExisting.projectId && !explicitWorkspaceFieldsChanged;
-        // A project move is allowed while the task is running. Keep all binding
-        // fields intact until the existing admission reconciliation can apply it.
-        const deferProjectMoveBinding = automaticProjectMove && await hasActiveTaskWorkspaceRunHolder(tx, {
-          companyId: receiptExisting.companyId, issueId: receiptExisting.id,
-          executionRunId: receiptExisting.executionRunId,
-        });
-        if (!deferProjectMoveBinding && ((issueData.assigneeAgentId !== undefined && issueData.assigneeAgentId !== null) || issueData.projectId !== undefined ||
+        // Project moves use the reconciliation below, which preserves explicit,
+        // bound and active-run selections before deriving a new project default.
+        if (!automaticProjectMove && ((issueData.assigneeAgentId !== undefined && issueData.assigneeAgentId !== null &&
+          issueData.assigneeAgentId !== receiptExisting.assigneeAgentId) || issueData.projectId !== undefined ||
           issueData.executionWorkspaceSettings?.sessionOnly !== undefined)) {
           Object.assign(patch, await resolveCooperativeTaskWorkspace(tx as unknown as Db, {
             companyId: receiptExisting.companyId, projectId: patch.projectId ?? receiptExisting.projectId,

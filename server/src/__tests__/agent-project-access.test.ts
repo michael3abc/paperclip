@@ -96,7 +96,7 @@ describe("additive project access", () => {
     } else {
       await executionWorkspaceService(db).selectTaskWorkspace({ companyId: f.companyId, issueId: f.issue.id, actor: board,
         selection: { kind: "configured_source", projectWorkspaceId: source!.id, mode: "managed_isolated" },
-        expectedBindingRevision: 0, requestKey: randomUUID() });
+        expectedBindingRevision: moved!.workspaceBindingRevision, requestKey: randomUUID() });
     }
     expect(await taskInterruptionPresentation(db, moved!)).toMatchObject({ canRetry: true, projectAccess: { ready: true } });
     // The original denied source was not granted, and presentation creates no execution.
@@ -119,7 +119,7 @@ describe("additive project access", () => {
       mode: "isolated_workspace", strategyType: "git_worktree" }).returning();
     const service = executionWorkspaceService(db);
     await service.selectTaskWorkspace({ companyId: f.companyId, issueId: f.issue.id, actor: board,
-      selection: { kind: "existing", workspaceId: workspace!.id }, expectedBindingRevision: 0, requestKey: randomUUID() });
+      selection: { kind: "existing", workspaceId: workspace!.id }, expectedBindingRevision: task!.workspaceBindingRevision, requestKey: randomUUID() });
     expect(await taskInterruptionPresentation(db, task!)).toMatchObject({ canRetry: true, projectAccess: { ready: true } });
     expect(await service.archiveWorkspaceUnderLifecycleLock({ id: workspace!.id, patch: {}, closedAt: new Date() }))
       .toMatchObject({ outcome: "archived" });

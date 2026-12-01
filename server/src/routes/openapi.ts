@@ -4633,6 +4633,25 @@ registry.registerPath({
 
 // ─── Issues ──────────────────────────────────────────────────────────────────
 
+for (const path of ["/api/companies/{companyId}/chats/{agentRef}", "/api/companies/{companyId}/chats/{agentRef}/{slot}"]) {
+  const params = z.object({ companyId: z.string(), agentRef: z.string(),
+    ...(path.endsWith("/{slot}") ? { slot: z.string().describe("Positive conversation slot; defaults to 1 when omitted.") } : {}) });
+  registry.registerPath({
+    method: "get", path, tags: ["issues"],
+    summary: "Read the board user's existing agent Chat slot",
+    description: "Read-only: returns the caller's existing conversation or null without creating a Chat or changing its project binding. Secondary slots are supported only by Bridge main agents.",
+    request: { params },
+    responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+  });
+  registry.registerPath({
+    method: "post", path, tags: ["issues"],
+    summary: "Open or adopt the board user's agent Chat slot",
+    description: "Creates or adopts a personal agent Chat. A project main uses only its configured project conversation. Bridge mains can open secondary slots up to heartbeat.maxConcurrentRuns per person; Chat 1 can always be established. Opening a Chat starts no agent turn. Returns a conflict when a secondary slot exceeds the runtime limit or a retained conversation belongs to another project.",
+    request: { params },
+    responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+  });
+}
+
 registry.registerPath({
   method: "post",
   path: "/api/companies/{companyId}/chats/{agentRef}/onboarding",
@@ -4654,11 +4673,21 @@ registry.registerPath({
 });
 
 registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/chats/{agentRef}/{slot}/close",
+  tags: ["issues"],
+  summary: "Close the board user's secondary main-agent Chat",
+  description: "Requires company access and ownership of the conversation. Chat 1 is permanent. Refuses Chats with pending runs or unfinished handoffs. Closing a secondary slot preserves its history as a done task and releases its conversation identity.",
+  request: { params: z.object({ companyId: z.string(), agentRef: z.string(), slot: z.string() }) },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+
+registry.registerPath({
   method: "get",
   path: "/api/companies/{companyId}/chats",
   tags: ["issues"],
   summary: "List the current board user's agent conversations",
-  description: "Requires Agent Chat to be enabled. Returns accessible conversations in the company, ordered by most recent activity. Each agent has one conversation per user. hasLiveChildTasks is true while a readable task the chat created in its current session, or a direct subtask, has a queued, running or scheduled-retry run. hasRunningSubagents is true while native subagents (Claude Agent tool, background tasks) that the chat's latest succeeded run started have no completion in the run logs; Paperclip hears nothing about them after a run ends, so it is a bounded estimate that is false once the next run starts, when the latest run did not succeed, or after runningSubagentsUntil (ISO time, null when false).",
+  description: "Requires Agent Chat to be enabled. Returns accessible conversations in the company, ordered by most recent activity, with conversationSlot on each row. A Bridge main agent can have multiple personal Chats up to heartbeat.maxConcurrentRuns; other agents use Chat 1. hasLiveChildTasks is true while a readable task the chat created in its current session, or a direct subtask, has a queued, running or scheduled-retry run. hasRunningSubagents is true while native subagents (Claude Agent tool, background tasks) that the chat's latest succeeded run started have no completion in the run logs; Paperclip hears nothing about them after a run ends, so it is a bounded estimate that is false once the next run starts, when the latest run did not succeed, or after runningSubagentsUntil (ISO time, null when false).",
   request: { params: z.object({ companyId: z.string() }) },
   responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
 });

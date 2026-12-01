@@ -40,6 +40,32 @@ cache keys include company and source, without local fallback. See doc/DEVELOPIN
 Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `629281b1e8a4bae014d682a99aa6cd790508414d` (2026-11-29 integration). Previous sync base: `c72c4687083db82348baa03a7d57cb6963245f44`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
 
+## 2026-12-01 release qualification repairs (HOM-851)
+
+The project-move preservation cases fail at both upstream-sync integration
+`2384214337` and Chat candidate `4d54832769`. Upstream's `e7ed0c2f93` project-move
+reconciler arrived through `cee99f91d7`; the fork's earlier cooperative assignment
+derivation cleared explicit/bound selections before reconciliation. `44d88f892e`
+protected active runs but did not protect these other selections. Project moves
+now use the reconciler directly, preserving explicit/bound/live-run bindings and
+re-deriving only unbound project sources. Direct workspace edits retain their gate.
+Saving the same assignee also leaves bindings unchanged, so native review status
+transitions do not accidentally request a new workspace.
+
+Document default/numbered Chat reads and opens, secondary-slot close and the
+per-person `conversationSlot` list in OpenAPI. The route inventory now includes
+the already-mounted progress reader. No coverage exclusions are added.
+
+Baseline tests also retained pre-liveness-first cleanup/no-replay admission
+expectations. Keep every case while asserting terminal cleanup is background
+work, automatic reconciliation cannot fence authorized dispatch, resolved records
+do not reactivate holds, and genuine historical executions remain distinguishable
+from never-started interruptions. Proven non-conversation, Owner cancellation/pause,
+governed approval and workspace-restore protections remain covered. Historical
+execution fixtures record their start; seeded events reserve the next sequence
+after their explicit event, and workspace-selection fixtures use the observed
+binding revision. These corrections change no migrations or provider contracts.
+
 ## 2026-12-01 main Chat tabs (HOM-848)
 
 Bridge main agents support personal numbered Chat tabs capped by their own
