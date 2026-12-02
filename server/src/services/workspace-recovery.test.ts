@@ -1883,7 +1883,11 @@ describe("automatic retained workspace recovery", () => {
         const response = await request(app).post(`/api/issues/${f.issueId}/comments`)
           .send({ body: "Is this fixed?" }).expect(201);
         commentId = response.body.id;
-        expect(await successors()).toHaveLength(0);
+        // A user message is reconsidered independently of the file/resource cleanup
+        // obligation (doc/execution-semantics.md, remote cleanup; liveness-first): it is
+        // admitted at once, and the periodic cleanup sweep keeps driving the Stop.
+        await expect.poll(async () => (await successors()).length, { timeout: 20_000 }).toBe(1);
+        await heartbeat.sweepOrphanedActiveLeases({ backoffMs: 0 });
       } else {
         const [comment] = await db.insert(issueComments).values({ companyId: f.companyId, issueId: f.issueId,
           authorType: "user", authorUserId: "board", body: "Is this fixed?" }).returning();
@@ -1907,7 +1911,10 @@ describe("automatic retained workspace recovery", () => {
         if (requestId) await heartbeat.resumeTaskRetry(f.companyId, requestId);
         else await heartbeat.resumeQueuedRuns();
       }
-      expect(await successors()).toHaveLength(0);
+      // Liveness-first: Retry, a user message and the cleanup wake are admitted without
+      // waiting for the Stop; only the manual (unverified executor) admission holds.
+      if (manual) expect(await successors()).toHaveLength(0);
+      else await expect.poll(async () => (await successors()).length, { timeout: 20_000 }).toBe(1);
       expect(await hasVerifiedWorkspaceRepair(db, await run(f.runId))).toBe(false);
       expect((await db.select().from(environmentLeases).where(eq(environmentLeases.id, f.lease.id)))[0].metadata)
         .not.toHaveProperty("remoteExecutionTermination");
@@ -1918,11 +1925,13 @@ describe("automatic retained workspace recovery", () => {
       await expect.poll(async () => (await successors()).length, { timeout: 20_000 }).toBe(1);
       const [successor] = await successors();
       if (commentId) expect(successor.contextSnapshot?.wakeCommentIds).toContain(commentId);
-      expect(await hasVerifiedWorkspaceRepair(db, await run(f.runId))).toBe(true);
+      // The preservation obligation still completes once the Stop is verified.
+      await expect.poll(async () => hasVerifiedWorkspaceRepair(db, await run(f.runId)), { timeout: 20_000 }).toBe(true);
       expect(await readFile(path.join(f.host, "saved.txt"), "utf8")).toBe("finished work\n");
       expect(await readFile(path.join(f.host, "newer.txt"), "utf8")).toBe("newer local work\n");
       if (requestId) expect(await readFreshWorkspaceReadiness(db, successor)).toMatchObject({ mode: "resume_preserved_workspace" });
-      else expect(successor.contextSnapshot?.previousRunId).toBe(f.runId);
+      // A user message is admitted on its own authority (wakeCommentIds above), not as a
+      // continuation of the failed run, so it carries no previousRunId link.
       await Promise.all([requestId ? heartbeat.resumeTaskRetry(f.companyId, requestId) : heartbeat.resumeQueuedRuns(),
         heartbeat.resumeRemoteStopComments(await run(f.runId))]);
       expect(await successors()).toHaveLength(1);
@@ -3536,7 +3545,12 @@ describe("automatic retained workspace recovery", () => {
       // Ordinary admission already owns this exact input. Finishing rescue
       // cannot authorize a second successor for the same message.
       expect(admitted).toBeNull();
-      expect((await action(f.actionId)).evidence).toMatchObject({ automaticRecovery: { replay: "explicit_user_continuation" } });
+      // The saved message is admitted on its own authority, so finishing rescue never
+      // relabels the preservation record as a user continuation: the provider turn stays
+      // not replayed (preserve_without_replay_v1) and the rescue ledger stays exhausted
+      // with its cancelled-export evidence.
+      expect((await action(f.actionId)).evidence).toMatchObject({
+        automaticRecovery: { policy: "preserve_without_replay_v1", replay: "blocked" } });
       expect(await getExecutionBlocker(db, f.companyId, f.issueId, { conversationResetCommentId: reset.id })).toBeNull();
       expect(Date.now() - at).toBeLessThan(30_000);
       expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
