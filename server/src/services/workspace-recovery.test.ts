@@ -3203,7 +3203,7 @@ describe("automatic retained workspace recovery", () => {
     await exerciseQueuedReset(true, false, "deferred-different");
   }, 30_000);
 
-  it.each(["missing_primary", "agent_namespace", "system_namespace", "foreign_link", "foreign_carrier_run", "foreign_receipt_user", "array_only"] as const)("rejects mixed-author queue authority forgery: %s", async fault => {
+  it.each(["missing_primary", "agent_namespace", "system_namespace", "foreign_link", "foreign_carrier_run", "foreign_receipt_user", "array_only"] as const)("claims mixed-author queued input without cleanup-era receipt pairing: %s", async fault => {
     const t = await ordinaryMixedQueuedFixture("system-deferred"), { f, wake, queued, deps, execution, queueDeps, queue, followup } = t;
     try {
       await recordRequiredWorkspaceRestoreFailure(db, await run(f.runId), { workspaceRestoreFailure: "restore_failed" }, f.lease);
@@ -3224,9 +3224,15 @@ describe("automatic retained workspace recovery", () => {
           { issueId: f.issueId, wakeReason: "issue_commented", wakeCommentId: injected.id, wakeCommentIds: [injected.id] }, { preserveExistingInteractionContinuation: true }) }).where(eq(heartbeatRuns.id, queued.id));
         await db.update(agentWakeupRequests).set({ payload: withQueuedCommentIdsInWakePayload(receipt.payload!, [followup.id, injected.id]) }).where(eq(agentWakeupRequests.id, receipt.id));
       }
-      expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(and(
+        eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running"), sql`${heartbeatRuns.id} <> ${f.runId}::uuid`));
+      // Cleanup and Stop evidence no longer gate admission (ca533efe74, liveness-first rules
+      // 1 and 2), so the receipt pairing that only guarded the cleanup-blocked
+      // defer/cancel path (deferUnstartedUserComment) is not consulted at claim.
+      // The queued turn is claimed as ordinary input; claim never executes it.
+      expect(await queue.claimQueuedRun(await run(queued.id))).toMatchObject({ id: queued.id, status: "running" });
       const [after] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      expect(after.status).toBe("skipped");
+      expect(after.status).toBe("claimed");
       expect(queueDeps.executeRun).not.toHaveBeenCalled(); expect(deps.enqueueWakeup).not.toHaveBeenCalled();
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
   }, 30_000);
@@ -3264,7 +3270,7 @@ describe("automatic retained workspace recovery", () => {
     expect(proofs.find(receipt => receipt.payload?.commentId === first.id)?.requestedByActorId).toBe("operator");
   });
 
-  it.each(["missing_receipt", "wrong_receipt_run", "wrong_receipt_agent", "wrong_receipt_company", "wrong_receipt_user", "wrong_receipt_issue", "terminal_receipt", "foreign_comment_user", "deleted_followup", "unrecorded_comment", "unrecorded_original"] as const)("keeps coalesced Stop recovery input closed without saved receipt authority: %s", async fault => {
+  it.each(["missing_receipt", "wrong_receipt_run", "wrong_receipt_agent", "wrong_receipt_company", "wrong_receipt_user", "wrong_receipt_issue", "terminal_receipt", "foreign_comment_user", "deleted_followup", "unrecorded_comment", "unrecorded_original"] as const)("claims coalesced queued input without cleanup-era receipt pairing: %s", async fault => {
     const t = await queuedResetFixture(), { f, wake, queued, deps, execution, queueDeps, queue } = t;
     try {
       const { followup, receipt } = await coalesceQueuedReset(t);
@@ -3286,16 +3292,21 @@ describe("automatic retained workspace recovery", () => {
           { preserveExistingInteractionContinuation: true }) }).where(eq(heartbeatRuns.id, queued.id));
       }
       if (fault === "unrecorded_original") await db.update(agentWakeupRequests).set({ payload: { ...wake.payload, commentId: randomUUID() } }).where(eq(agentWakeupRequests.id, wake.id));
-      expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(and(
+        eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running"), sql`${heartbeatRuns.id} <> ${f.runId}::uuid`));
+      // Cleanup and Stop evidence no longer gate admission (ca533efe74, liveness-first rules
+      // 1 and 2), so the receipt pairing that only guarded the cleanup-blocked
+      // defer/cancel path (deferUnstartedUserComment) is not consulted at claim.
+      // The queued turn is claimed as ordinary input; claim never executes it.
+      expect(await queue.claimQueuedRun(await run(queued.id))).toMatchObject({ id: queued.id, status: "running" });
       const [afterWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      expect(afterWake.status).toBe("skipped");
+      expect(afterWake.status).toBe("claimed");
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
       expect(deps.enqueueWakeup).not.toHaveBeenCalled();
-      expect((await run(queued.id)).status).toBe("cancelled");
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
   });
 
-  it.each(["system_actor", "wrong_actor", "deleted_comment", "foreign_comment", "foreign_agent", "foreign_company", "foreign_run", "terminal_wake", "started", "provider_event", "provider_lease", "resolved_runtime"] as const)("keeps queued Stop recovery input closed without paired predispatch authority: %s", async fault => {
+  it.each(["system_actor", "wrong_actor", "deleted_comment", "foreign_comment", "foreign_agent", "foreign_company", "foreign_run", "terminal_wake", "started", "provider_event", "provider_lease", "resolved_runtime"] as const)("does not let cleanup-era Stop recovery evidence gate or cancel queued input: %s", async fault => {
     const t = await queuedResetFixture(), { f, original, reset, wake, queued, deps, execution, queueDeps, queue } = t;
     try {
       await recordRequiredWorkspaceRestoreFailure(db, await run(f.runId), { workspaceRestoreFailure: "restore_failed" }, f.lease);
@@ -3313,12 +3324,27 @@ describe("automatic retained workspace recovery", () => {
         eventType: "adapter.invoke", stream: "system", level: "info", message: "Controlled provider execution evidence" });
       if (fault === "provider_lease") await db.insert(environmentLeases).values({ companyId: f.companyId, heartbeatRunId: queued.id, environmentId: f.lease.environmentId, provider: "daytona", providerLeaseId: randomUUID() });
       if (fault === "resolved_runtime") await db.update(heartbeatRuns).set({ runtimeModeResolvedAt: new Date() }).where(eq(heartbeatRuns.id, queued.id));
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(and(
+        eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running"), sql`${heartbeatRuns.id} <> ${f.runId}::uuid`));
       const [beforeWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
+      const claimed = await queue.claimQueuedRun(await run(queued.id));
       const [afterWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
       expect(afterWake.status).not.toBe("deferred_issue_execution");
-      if (["foreign_agent", "foreign_company", "foreign_run", "terminal_wake"].includes(fault)) expect(afterWake).toEqual(beforeWake);
-      else expect(afterWake.status).toBe("skipped");
+      // Cleanup and Stop evidence no longer gate admission (ca533efe74, liveness-first
+      // rules 1 and 2), so claim no longer cancels or skips a queued turn because its
+      // wake was not paired with that evidence. Only the wake/run binding and the saved
+      // comment's liveness are still checked; an unknown provider outcome is resent.
+      if (["foreign_agent", "foreign_company", "foreign_run", "terminal_wake"].includes(fault)) {
+        expect(claimed).toBeNull();
+        expect(afterWake).toEqual(beforeWake);
+      } else if (["deleted_comment", "foreign_comment"].includes(fault)) {
+        expect(claimed).toBeNull();
+        expect(afterWake).toMatchObject({ status: "cancelled", error: "Queued messages were discarded before dispatch" });
+        expect(await run(queued.id)).toMatchObject({ status: "cancelled", errorCode: "queued_comment_discarded" });
+      } else {
+        expect(claimed).toMatchObject({ id: queued.id, status: "running" });
+        expect(afterWake.status).toBe("claimed");
+      }
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
       expect(deps.enqueueWakeup).not.toHaveBeenCalled();
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
