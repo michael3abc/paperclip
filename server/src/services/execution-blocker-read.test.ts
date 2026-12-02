@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { agents, companies, createDb, heartbeatRuns, issueRecoveryActions, issues, type Db } from "@paperclipai/db";
+import { agents, companies, createDb, heartbeatRuns, issueComments, issueRecoveryActions, issues, type Db } from "@paperclipai/db";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded-postgres.js";
@@ -30,7 +30,9 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
     }).returning();
     await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId: issueId, kind: "active_run_watchdog",
       cause: "legacy_execution_requires_reconciliation", fingerprint: run.id, status: "active", nextAction: "Inspect the source run.",
-      evidence: { runId: run.id, ...extraEvidence } });
+      // A pure file-cleanup obligation never blocks (liveness-first). These
+      // hold fixtures also carry an uncertain effect so they exercise repair.
+      evidence: { runId: run.id, ...(extraEvidence.workspaceRestoreFailure ? { actionOutcome: "unknown" } : {}), ...extraEvidence } });
     return { companyId, agentId, issueId, run };
   }
 
@@ -68,6 +70,62 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
     expect(Buffer.byteLength(JSON.stringify(baseline.reads))).toBeGreaterThan(128 * 1024);
     return result;
   }
+
+  it("starts independent hold and issue reads together", async () => {
+    const f = await fixture();
+    let release!: () => void, issueStarted!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { issueStarted = resolve; });
+    let holdStarted = false;
+    const recorded = new Proxy(db, { get(target, key) {
+      if (key !== "select") return Reflect.get(target, key);
+      return (...fields: Parameters<Db["select"]>) => {
+        const builder = target.select(...fields), from = builder.from.bind(builder);
+        builder.from = ((...args: Parameters<typeof from>) => {
+          const query = from(...args), execute = query.execute.bind(query);
+          query.execute = async (...executeArgs: Parameters<typeof execute>) => {
+            if (args[0] === issues) { issueStarted(); await gate; }
+            if (args[0] === issueRecoveryActions) holdStarted = true;
+            return execute(...executeArgs);
+          };
+          return query;
+        }) as typeof builder.from;
+        return builder;
+      };
+    }});
+    const pending = getExecutionBlocker(recorded, f.companyId, f.issueId);
+    try {
+      await started;
+      await Promise.resolve();
+      expect(holdStarted).toBe(true);
+    } finally { release(); await pending; }
+  });
+
+  it.each(["recovery", "hold", "ownership", "continuation", "boundary", "reset"])(
+    "preserves the blocker projection and scoped issue reuse (%s)", async kind => {
+      const f = await fixture(kind === "ownership" || kind === "continuation" ? {
+        status: "interrupted", errorCode: "process_lost", processPid: kind === "ownership" ? process.pid : null,
+        runnerProfileJson: { adapterDispatch: { adapterType: "codex_local" } },
+      } : {}, kind === "hold" ? { workspaceRestoreFailure: "restore_unsafe_archive" } : {});
+      let resetId: string | undefined;
+      if (["boundary", "reset"].includes(kind)) {
+        const [comment] = await db.insert(issueComments).values({ companyId: f.companyId, issueId: f.issueId,
+          authorType: "user", authorUserId: "fixture-person", body: kind === "reset" ? "/new" : "Boundary" }).returning();
+        resetId = kind === "reset" ? comment.id : undefined;
+        await db.update(issues).set({ conversationAgentId: f.agentId, conversationUserId: "fixture-person", conversationState: "waiting",
+          ...(kind === "boundary" ? { conversationBoundaryCommentId: comment.id } : {}) }).where(eq(issues.id, f.issueId));
+      }
+      const [issue] = await db.select().from(issues).where(eq(issues.id, f.issueId));
+      const expected = await getExecutionBlocker(db, f.companyId, f.issueId, { conversationResetCommentId: resetId });
+      if (["continuation", "boundary", "reset"].includes(kind)) expect(expected).toBeNull();
+      else expect(expected).toMatchObject({ cause: kind === "ownership" ? "execution_owner_active" : "legacy_execution_requires_reconciliation" });
+      if (kind === "hold") expect(expected).toMatchObject({ workspaceRepairRequired: true, canRetry: false });
+      expect(await getExecutionBlocker(db, f.companyId, f.issueId, { lockedIssue: issue, conversationResetCommentId: resetId })).toEqual(expected);
+      expect(await getExecutionBlocker(db, f.companyId, f.issueId, { issue, conversationResetCommentId: resetId })).toEqual(expected);
+      expect(await getExecutionBlocker(db, randomUUID(), f.issueId, { lockedIssue: issue })).toBeNull();
+      expect(await getExecutionBlocker(db, randomUUID(), f.issueId, { issue })).toBeNull();
+    },
+  );
 
   it("preserves blocker and retry decisions without returning prompts, profiles, or output", async () => {
     const f = await fixture();

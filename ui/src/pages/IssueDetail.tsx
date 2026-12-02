@@ -3465,6 +3465,9 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     ...getIssueCoreQueryOptions(queryClient, issueId!, { shareBootstrap: conversationBootstrap }),
     enabled: !!issueId,
   });
+  // The thread uses core/bootstrap. Recovery banners and Retry use the full
+  // projection once it arrives; neither starts competing with the first paint.
+  const secondaryReadsReady = usePageSettled(undefined, issueId);
   const { historyExpanded, expandHistory, recent: recentComments, retainComment, acknowledgedComments } = useIssueHistoryWindow(
     issueId,
     // Classic settings can resolve before the personal workspace preference.
@@ -3483,7 +3486,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           }
         : null,
     }),
-    enabled: !!issueId && (coreIssueQuery.isFetched || !!queryClient.getQueryData(queryKeys.issues.detail(issueId))),
+    enabled: !!issueId && secondaryReadsReady && (coreIssueQuery.isFetched || !!queryClient.getQueryData(queryKeys.issues.detail(issueId))),
   });
   const {
     data: queriedIssue,
@@ -3787,7 +3790,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         descendantOf: issue!.id,
         includeBlockedBy: true,
       }),
-    enabled: !!resolvedCompanyId && !!issue?.id && !issue.id.startsWith("chat:"),
+    enabled: secondaryReadsReady && !!resolvedCompanyId && !!issue?.id && !issue.id.startsWith("chat:"),
     placeholderData: keepPreviousDataForSameQueryTail<Issue[]>(
       issue?.id ?? "pending",
     ),
@@ -3802,7 +3805,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       createdFromIssueId: issue!.id,
       includeRoutineExecutions: true,
     }),
-    enabled: !!resolvedCompanyId && !!issue?.id && !issue.id.startsWith("chat:") && (
+    enabled: secondaryReadsReady && !!resolvedCompanyId && !!issue?.id && !issue.id.startsWith("chat:") && (
       (taskChatShellEnabled && !conversation) || (streamlinedTaskDetailEnabled && !tasksTab)
     ),
   });
@@ -3821,7 +3824,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         parentId: issue!.parentId!,
         includeBlockedBy: true,
       }),
-    enabled: !!resolvedCompanyId && !!issue?.parentId,
+    enabled: secondaryReadsReady && !!resolvedCompanyId && !!issue?.parentId,
   });
   const rawSiblingIssues: Issue[] = rawSiblingIssuesData ?? EMPTY_ISSUES;
   const companyLiveRunsQueryKey = resolvedCompanyId
@@ -3866,7 +3869,6 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   // The picker filters this list client-side by identifier/title. It is a large
   // read (full rows) that never affects the first chat frame, so it starts once
   // the page's own reads have finished.
-  const mentionPoolReady = usePageSettled();
   const { data: mentionIssues = EMPTY_ISSUES } = useQuery({
     queryKey: resolvedCompanyId
       ? queryKeys.issues.mentionPool(resolvedCompanyId)
@@ -3877,7 +3879,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         sortField: "updated",
         sortDir: "desc",
       }),
-    enabled: !!resolvedCompanyId && mentionPoolReady,
+    enabled: !!resolvedCompanyId && secondaryReadsReady,
     staleTime: 60_000,
     placeholderData: keepPreviousDataForSameQueryTail<Issue[]>(
       resolvedCompanyId ?? "pending",
