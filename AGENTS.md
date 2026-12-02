@@ -232,6 +232,17 @@ Progress documents use the shared JSONL v1 contract and the company/issue-author
 bounded reads and per-track errors without raw logs. See `docs/api/issues.md` and
 `docs/agents/ui-features.md` (Classic exposes the panel only).
 
+Agent Chat warmup uses the existing account-scoped task bootstrap cache, at most
+five recent saved Chat slots. Warmup never creates issues; draft/onboarding cold
+opens keep their existing paths. Recent/comment-input activity projections omit the full current
+reference list; full activity and writes retain it. See `docs/agents/ui-features.md`
+and `docs/api/issues.md`.
+Task and Agent Chat first paint uses core/bootstrap without execution projections.
+Full detail and task-sidebar reads start after paint/idle (bounded by five seconds);
+saved completed Chat transcripts follow the same deferral. Live or missing-answer
+transcripts remain immediate. Known UUID/identifier aliases share the canonical
+in-flight detail query. Recovery revalidation still precedes blocker projection.
+
 ## 10. Fixing a Bug
 
 When you are asked to fix a bug, attempt to use test-driven development and prove the fix red-green:

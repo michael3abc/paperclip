@@ -2,6 +2,7 @@
 import { clearLegacyChatMessageRequests } from "./chat-message-request";
 import { describe, expect, it, vi } from "vitest";
 import {
+  recentAgentChatWarmupTargets,
   preferredAgentChatSlot,
   orderChatAgents,
   parseRecentAgentChats,
@@ -128,4 +129,26 @@ describe("agent chat navigation and session markers", () => {
       commentsToTaskChatItems([{ ...comment, body: "/new" }])[0].kind,
     ).toBe("message");
   });
+});
+
+it("warms only the five most recent saved chats in visit order, using their preferred slot", () => {
+  const company = crypto.randomUUID();
+  const chats = Array.from({ length: 8 }, (_, i) => ({ id: `chat-${i}`, companyId: company, conversationAgentId: `agent-${i}`, conversationSlot: 1 })) as import("@paperclipai/shared").Issue[];
+  const secondary = { ...chats[0]!, id: "secondary", conversationSlot: 2 };
+  recordAgentChatVisit(company, "viewer", "agent-0", secondary.id, 2);
+  const targets = recentAgentChatWarmupTargets(company, "viewer", [...chats, secondary], ["draft-agent", "agent-7", "agent-0", "agent-0", "agent-5", "agent-4", "agent-3", "agent-2"]);
+  expect(targets.map(chat => chat.id)).toEqual(["chat-7", "secondary", "chat-5", "chat-4", "chat-3"]);
+  expect(recentAgentChatWarmupTargets("foreign", "viewer", chats, ["agent-1"])).toEqual([]);
+});
+
+it("indexes a large Chat list once before choosing the recent five", () => {
+  let reads = 0;
+  const count = 2_000;
+  const chats = Array.from({ length: count }, (_, i) => ({
+    id: `scale-${i}`, companyId: "scale", conversationSlot: 1,
+    get conversationAgentId() { if (++reads > count * 3) throw new Error("Repeated Chat scan"); return `agent-${i}`; },
+  })) as import("@paperclipai/shared").Issue[];
+  const result = recentAgentChatWarmupTargets("scale", "viewer", chats, ["agent-1999", "agent-1998", "agent-1997", "agent-1996", "agent-1995", "agent-1994"]);
+  expect(result.map(chat => chat.id)).toEqual(["scale-1999", "scale-1998", "scale-1997", "scale-1996", "scale-1995"]);
+  expect(reads).toBeLessThanOrEqual(count * 3);
 });

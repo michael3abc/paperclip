@@ -41,16 +41,16 @@ let root: Root;
 let queryClient: QueryClient;
 let visibility: DocumentVisibilityState;
 
-function Probe(props: { companyId: string | null; userId: string | null; tasks: RecentTaskOpenWarmupTask[]; navigationKey?: string }) {
+function Probe(props: { companyId: string | null; userId: string | null; tasks: RecentTaskOpenWarmupTask[]; navigationKey?: string; limit?: number }) {
   useRecentTaskOpenWarmup(props);
   return null;
 }
 
-function render(props: { companyId?: string | null; userId?: string | null; tasks: RecentTaskOpenWarmupTask[]; navigationKey?: string }) {
+function render(props: { companyId?: string | null; userId?: string | null; tasks: RecentTaskOpenWarmupTask[]; navigationKey?: string; limit?: number }) {
   act(() => {
     root.render(
       <QueryClientProvider client={queryClient}>
-        <Probe companyId={props.companyId === undefined ? "company-1" : props.companyId} userId={props.userId ?? "user-1"} tasks={props.tasks} navigationKey={props.navigationKey} />
+        <Probe companyId={props.companyId === undefined ? "company-1" : props.companyId} userId={props.userId ?? "user-1"} tasks={props.tasks} navigationKey={props.navigationKey} limit={props.limit} />
       </QueryClientProvider>,
     );
   });
@@ -79,6 +79,15 @@ afterEach(() => {
 });
 
 describe("useRecentTaskOpenWarmup", () => {
+  it("caps Agent Chat warmup at five targets and reuses the background deduplication", async () => {
+    render({ tasks: tasks(12), limit: 5 });
+    await settle();
+    expect(chatBootstrap.mock.calls[0]![1]).toEqual(tasks(5).map(task => task.id));
+    render({ tasks: tasks(12), limit: 5, navigationKey: "/chats/next" });
+    await settle();
+    expect(chatBootstrap).toHaveBeenCalledTimes(1);
+  });
+
   it("warms tasks added to Recents after the initial preload", async () => {
     render({ tasks: tasks(2) });
     await settle();

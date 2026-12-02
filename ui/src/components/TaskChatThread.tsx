@@ -165,6 +165,7 @@ import { heartbeatsApi, type RuntimeRequestResolution } from "@/api/heartbeats";
 import { issuesApi } from "@/api/issues";
 import { queryKeys } from "@/lib/queryKeys";
 import { useQueryClient } from "@tanstack/react-query";
+import { usePageSettled } from "@/hooks/usePageSettled";
 import { TaskChatPresentationProvider } from "@/components/task-chat/presentation-mode";
 import { isRunStopConfirmed } from "@/lib/wait-for-stopped-runs";
 import { safeNavigableUrl } from "@/lib/safe-url";
@@ -1017,7 +1018,10 @@ export function TaskChatThread(props: TaskChatThreadProps) {
   const slowTranscriptsForIssue = slowTranscripts && slowTranscripts.issueId === issueId ? slowTranscripts : null;
   const slowTranscriptRunIds = slowTranscriptsForIssue?.ids ?? EMPTY_RUN_IDS;
   const slowSettledTranscriptRunIds = slowTranscriptsForIssue?.deferred ?? EMPTY_RUN_IDS;
-  const compactTranscriptDeferral = Boolean(props.compactHistory && !conversationMode && props.onExpandHistory && !scrollNavigation.hash);
+  const backgroundTranscriptsReady = usePageSettled(undefined, issueId);
+  const compactTranscriptDeferral = Boolean(props.compactHistory && !scrollNavigation.hash && (
+    conversationMode ? !backgroundTranscriptsReady : props.onExpandHistory
+  ));
   const deferredTranscriptRunIds = useMemo(() => {
     const deferred = new Set<string>();
     if (!compactTranscriptDeferral) return deferred;

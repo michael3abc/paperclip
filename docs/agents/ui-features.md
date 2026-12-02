@@ -254,3 +254,38 @@ pages and completed/declared-only tracks do not poll. Relative ETA and update ag
 recalculate locally each minute. Empty documents, invalid records and read
 failures remain explicit in the Progress tab. No custom HTML, notifications,
 sidebar badges, migrations or automatic LRH declarations are added.
+
+## Agent Chat switching (HOM-889)
+
+The already-loaded personal agent-chat list feeds the existing recent-task warmup.
+After the page settles, it warms at most five recently visited agents' preferred
+saved Chat slots in visit order. Fresh, in-flight and background-preloaded (five
+minutes) entries share the existing account-scoped bootstrap cache. Drafts are
+never created by warmup. Sidebar rows, the agent picker/switcher and Chat tabs
+warm saved destinations on pointer hover, focus and press. Listing any saved
+Chat also warms the AgentChat lazy chunk and task-detail dependencies through
+`useWarmTaskDetailCode` and the existing build preload event.
+
+A persisted Agent Chat shares one bootstrap across its core and first-frame
+queries, including after a light header warmup. Each surface open starts it at
+most once; expiry while mounted leaves refreshes to the owning queries. Unsaved and onboarding Chats
+keep their existing paths. Conversation-only reads (comment-associated runs,
+earlier pages, documents and other metadata) remain separate when required.
+
+Task and Agent Chat first paint uses core/bootstrap without waiting for full
+detail, execution blocker or interruption projection. Recovery banners and Retry
+appear only when their authoritative projection arrives; failures keep the saved
+thread visible with an explicit detail-load error. Full detail and descendant,
+created-task and sibling sidebar reads start after paint and idle, with a
+five-second maximum wait. The wait resets on task navigation. The company task
+mention pool shares that wait. Activity/history tabs remain demand-loaded; the
+recent activity/run window stays in the single bootstrap.
+
+UUID/identifier full-detail readers join the canonical UUID query once an
+authenticated core/cache snapshot identifies both refs. Their existing query keys
+retain invalidation behavior; errors remain errors and later refreshes read again.
+Removing a route observer keeps the shared read alive; cancellation of the
+canonical query or account-cache removal prevents its late response from seeding aliases.
+Completed compact Agent Chat runs with saved visible answers defer their native
+events/logs until idle. Live runs, missing answers, yielded results, pending
+interactions and explicit transcript links keep immediate hydration.

@@ -7,8 +7,9 @@ import { PAGE_SETTLED_MAX_WAIT_MS, usePageSettled } from "./usePageSettled";
 
 let root: Root, container: HTMLDivElement, client: QueryClient;
 let settled: boolean[] = [];
+let scope = "first";
 function Probe() {
-  settled.push(usePageSettled());
+  settled.push(usePageSettled(undefined, scope));
   return null;
 }
 async function render() {
@@ -24,6 +25,7 @@ beforeEach(() => {
   vi.stubGlobal("cancelIdleCallback", (id: number) => clearTimeout(id));
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   settled = [];
+  scope = "first";
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
 });
@@ -48,5 +50,16 @@ it("turns true after the maximum wait on a page that keeps reading", async () =>
   await act(async () => { await vi.advanceTimersByTimeAsync(PAGE_SETTLED_MAX_WAIT_MS - 10); });
   expect(settled.at(-1)).toBe(false);
   await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+  expect(settled.at(-1)).toBe(true);
+});
+
+it("waits for another paint and idle window when the task changes", async () => {
+  await render();
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(settled.at(-1)).toBe(true);
+  scope = "second";
+  await render();
+  expect(settled.at(-1)).toBe(false);
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
   expect(settled.at(-1)).toBe(true);
 });

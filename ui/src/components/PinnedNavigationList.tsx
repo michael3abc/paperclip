@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import type { Project } from "@paperclipai/shared";
 import { SidebarProjectTasks } from "./SidebarProjectTasks";
 
-export type PinnedNavigationItem = { key: string; label: string } & (
+export type PinnedNavigationItem = { key: string; label: string; onWarm?: () => void } & (
   | { project: Pick<Project, "id" | "companyId" | "name"> }
   | { project?: never; to: string; icon: ReactNode; task?: { id: string; identifier: string | null; isUnreadForMe?: boolean } }
 );
@@ -49,7 +49,7 @@ function PinnedItem({ item, userId, onUnpin }: { item: PinnedNavigationItem; use
           renderRow={toggle => row(toggle, handle)} />;
       }
       const link = { to: item.to, label: item.label, iconNode: item.icon, className: rowClassName };
-      return row(item.task ? <RecentTaskNavItem {...link} task={item.task} /> : <SidebarNavItem {...link} />, handle);
+      return row(item.task ? <RecentTaskNavItem {...link} task={item.task} /> : <SidebarNavItem {...link} linkHandlers={item.onWarm ? { onMouseEnter: item.onWarm, onFocus: item.onWarm, onPointerDown: item.onWarm, onClickCapture: item.onWarm } : undefined} />, handle);
     }}
   </SortablePinnedRow>;
 }

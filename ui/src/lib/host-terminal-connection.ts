@@ -1,4 +1,4 @@
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type ILink } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import type { HostTerminalClientFrame, HostTerminalServerFrame, HostTerminalSession } from "@paperclipai/shared";
@@ -10,6 +10,35 @@ const reasons: Record<string, string> = {
   auth_timeout: "連線授權逾時。", startup_failed: "終端啟動失敗。請檢查主機設定。",
   process_error: "終端程序失敗。", input_overflow: "輸入超過連線容量。", output_overflow: "輸出超過連線容量。",
 };
+
+const mac = /Mac|iP(hone|ad|od)/.test(navigator.platform);
+const pasteKey = mac ? "⌘V" : "Ctrl+V";
+const linkHint = mac ? "⌘+點擊開啟連結" : "Ctrl+點擊開啟連結";
+/** Keys typed after a right-click paste wait this long for the clipboard. */
+const PASTE_WAIT_MS = 10_000;
+/** Rows scanned on each side of the hovered row for a wrapped URL. */
+const LINK_SCAN_ROWS = 64;
+const urlPattern = /https?:\/\/[^\s"'<>`]+/g;
+const closers: Record<string, string> = { ")": "(", "]": "[", "}": "{" };
+const count = (text: string, char: string) => text.split(char).length - 1;
+
+/** Drops sentence punctuation and unbalanced closing brackets after a URL. */
+function trimUrl(text: string) {
+  for (;;) {
+    const last = text.at(-1) ?? "";
+    const opener = closers[last];
+    if (".,;:!?".includes(last) || (opener && count(text, opener) < count(text, last))) text = text.slice(0, -1);
+    else return text;
+  }
+}
+function openLink(text: string) {
+  try {
+    const url = new URL(text);
+    if (url.protocol === "http:" || url.protocol === "https:") window.open(url.href, "_blank", "noopener,noreferrer");
+  } catch {
+    // Not a URL.
+  }
+}
 
 export type HostTerminalPhase = "connecting" | "ready" | "closed";
 export type HostTerminalStatus = { phase: HostTerminalPhase; message: string };
@@ -28,11 +57,17 @@ export class HostTerminalConnection {
   private opened = false;
   private ready = false;
   private ended = false;
+  /** Keys typed while a right-click paste waits for the clipboard; they follow the pasted text. */
+  private held: string[] | null = null;
+  /** The view showing this terminal reports clipboard problems. */
+  private notify: ((message: string) => void) | null = null;
 
   constructor(session: HostTerminalSession, private onStatus: (status: HostTerminalStatus) => void) {
     this.element.className = "h-full w-full";
     this.term.loadAddon(this.addon);
     this.term.onData(data => this.input(data));
+    // Ctrl+click (⌘+click) opens a URL, including one wrapped across rows.
+    this.term.registerLinkProvider({ provideLinks: (y, callback) => callback(this.links(y)) });
     // Ctrl+V is the browser's paste. Ctrl+C always reaches the shell as an interrupt;
     // copy with the right mouse button instead.
     this.term.attachCustomKeyEventHandler(event => {
@@ -87,24 +122,95 @@ export class HostTerminalConnection {
     if (this.ready) this.send({ type: "resize", cols: Math.min(500, Math.max(2, this.term.cols)), rows: Math.min(300, Math.max(1, this.term.rows)) });
   }
 
+  private links(y: number): ILink[] | undefined {
+    const buffer = this.term.buffer.active;
+    const row = y - 1;
+    let first = row, last = row;
+    while (first > 0 && row - first < LINK_SCAN_ROWS && buffer.getLine(first)?.isWrapped) first--;
+    while (last - row < LINK_SCAN_ROWS && buffer.getLine(last + 1)?.isWrapped) last++;
+    // One entry per UTF-16 unit of `text`, so a match index maps back to its cell.
+    const cells: { x: number; y: number; width: number }[] = [];
+    const reuse = buffer.getNullCell();
+    let text = "";
+    for (let lineY = first; lineY <= last; lineY++) {
+      const line = buffer.getLine(lineY);
+      if (!line) break;
+      for (let x = 0; x < line.length; x++) {
+        const cell = line.getCell(x, reuse);
+        const width = cell?.getWidth() ?? 1;
+        if (width === 0) continue;
+        const chars = cell?.getChars() || " ";
+        for (let i = 0; i < chars.length; i++) cells.push({ x, y: lineY, width });
+        text += chars;
+      }
+    }
+    const links: ILink[] = [];
+    for (const match of text.matchAll(urlPattern)) {
+      const url = trimUrl(match[0]);
+      const start = cells[match.index], end = cells[match.index + url.length - 1];
+      if (!start || !end || start.y > row || end.y < row) continue;
+      links.push({
+        text: url,
+        range: { start: { x: start.x + 1, y: start.y + 1 }, end: { x: end.x + end.width, y: end.y + 1 } },
+        activate: (event, link) => { if (event.ctrlKey || event.metaKey) openLink(link); },
+        hover: () => { this.element.title = linkHint; },
+        leave: () => { this.element.removeAttribute("title"); },
+      });
+    }
+    return links.length ? links : undefined;
+  }
+
   private async rightClick() {
-    try {
-      if (this.term.hasSelection()) {
+    if (this.term.hasSelection()) {
+      try {
         await navigator.clipboard.writeText(this.term.getSelection());
         this.term.clearSelection();
-      } else if (this.ready) {
-        const text = await navigator.clipboard.readText();
-        if (text) this.term.paste(text);
+      } catch {
+        this.notify?.("無法複製到剪貼簿。");
       }
-    } catch {
-      // Clipboard access denied or unavailable; Ctrl+V still pastes.
-    }
+    } else if (this.ready && !this.held) await this.pasteClipboard();
     this.focus();
   }
 
-  input(data: string) { if (this.ready) this.send({ type: "input", data }); }
+  /**
+   * Reading the clipboard is asynchronous and may wait for the browser's
+   * permission prompt. Keys typed meanwhile, such as Enter, are held so they
+   * reach the shell after the pasted text, not before it.
+   */
+  private async pasteClipboard() {
+    const held: string[] = [];
+    this.held = held;
+    const timer = setTimeout(() => {
+      if (this.held !== held) return;
+      this.release(held);
+      this.notify?.(`等候剪貼簿逾時，這次沒有貼上。請再貼一次，或按 ${pasteKey}。`);
+    }, PASTE_WAIT_MS);
+    let text = "";
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      if (this.held === held) this.notify?.(`無法讀取剪貼簿，這次沒有貼上。請按 ${pasteKey}，或在瀏覽器的網站設定允許剪貼簿。`);
+    } finally {
+      clearTimeout(timer);
+    }
+    // After a timeout the held keys already went out; a late paste would land after them.
+    if (this.held !== held) return;
+    this.release(held, text);
+  }
+  private release(held: string[], text = "") {
+    this.held = null;
+    if (text) this.term.paste(text);
+    for (const data of held) this.input(data);
+  }
+
+  input(data: string) {
+    if (!this.ready) return;
+    if (this.held) this.held.push(data);
+    else this.send({ type: "input", data });
+  }
   focus() { if (this.opened && this.element.clientWidth && this.element.clientHeight) this.term.focus(); }
-  attach(node: HTMLElement) {
+  attach(node: HTMLElement, notify?: (message: string) => void) {
+    this.notify = notify ?? null;
     node.appendChild(this.element);
     if (!this.opened) {
       const style = getComputedStyle(this.element);
@@ -122,9 +228,13 @@ export class HostTerminalConnection {
     this.fit();
     this.focus();
   }
-  detach(node: HTMLElement) { if (this.element.parentNode === node) node.removeChild(this.element); }
+  detach(node: HTMLElement) {
+    if (this.element.parentNode !== node) return;
+    node.removeChild(this.element);
+    this.notify = null;
+  }
   dispose() {
-    this.ended = true; this.ready = false;
+    this.ended = true; this.ready = false; this.held = null; this.notify = null;
     this.observer.disconnect();
     this.ws.close(1000, "operator_closed");
     this.element.remove();

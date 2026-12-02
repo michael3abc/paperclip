@@ -4,7 +4,7 @@ import { skillAccessService } from "./skill-access.js";
 import { credentialAccessConnectionNameSql } from "./credential-access-visibility.js";
 import { acceptedFirstTurnCommentIdsSql } from "./queued-comment-delivery.js";
 import { executionProjectionsForRuns } from "./execution-projection.js";
-import { and, asc, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   activityLog,
@@ -97,6 +97,12 @@ export function describeRunRetry(
 }
 
 export function activityService(db: Db) {
+  // First-frame views need the reference diff, not a copy of the full current list.
+  // Project at read time so stored audit facts and the full activity API stay intact.
+  const compactActivityColumns = {
+    ...getTableColumns(activityLog),
+    details: sql<Record<string, unknown> | null>`${activityLog.details} - 'currentReferencedIssues'`.as("details"),
+  };
   const scheduledLivenessBackfills = new Set<string>();
   // Issues whose last backfill pass left no missing liveness, keyed like
   // `scheduledLivenessBackfills`. Values are the time the skip window ends.
@@ -468,7 +474,7 @@ export function activityService(db: Db) {
     inputFactsForIssue: async (companyId: string, issueId: string, commentIds: string[]) => {
       if (!commentIds.length) return [];
       const commentId = sql<string>`${activityLog.details}->>'commentId'`;
-      return db.selectDistinctOn([commentId, activityLog.action])
+      return db.selectDistinctOn([commentId, activityLog.action], compactActivityColumns)
         .from(activityLog)
         .where(and(
           eq(activityLog.companyId, companyId),
@@ -498,7 +504,7 @@ export function activityService(db: Db) {
 
     forIssue: (issueId: string, limit?: number) => {
       const query = db
-        .select()
+        .select(limit === undefined ? getTableColumns(activityLog) : compactActivityColumns)
         .from(activityLog)
         .where(
           or(

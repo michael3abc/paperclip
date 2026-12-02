@@ -10,6 +10,7 @@ export interface AgentChatPickerProps {
   agents: Agent[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onWarm?: (agent: Agent) => void;
   onSelect: (agent: Agent, signal?: AbortSignal) => void | Promise<void>;
   loading?: boolean;
   error?: Error | null;
@@ -36,7 +37,7 @@ export function AgentChatPicker({ open, onOpenChange, trigger, ...props }: Agent
   );
 }
 
-function AgentChatPickerResults({ agents, onSelect, onComplete, loading, error, onRetry, existingChatAgentIds, unreadMessageCounts, renderAgentIcon }: Omit<AgentChatPickerProps, "open" | "onOpenChange"> & { onComplete: () => void }) {
+function AgentChatPickerResults({ agents, onWarm, onSelect, onComplete, loading, error, onRetry, existingChatAgentIds, unreadMessageCounts, renderAgentIcon }: Omit<AgentChatPickerProps, "open" | "onOpenChange"> & { onComplete: () => void }) {
   const existingIds = useMemo(() => new Set(existingChatAgentIds), [existingChatAgentIds]);
   const mounted = useRef(false);
   const selection = useRef<AbortController | null>(null);
@@ -98,7 +99,10 @@ function AgentChatPickerResults({ agents, onSelect, onComplete, loading, error, 
                   key={agent.id}
                   value={agent.id}
                   keywords={[agent.name, agent.title ?? "", agent.role]}
-                  onSelect={() => { void selectAgent(agent); }}
+                  onPointerEnter={() => onWarm?.(agent)}
+                  onFocus={() => onWarm?.(agent)}
+                  onPointerDown={() => onWarm?.(agent)}
+                  onSelect={() => { onWarm?.(agent); void selectAgent(agent); }}
                   disabled={openingId !== null}
                   className="gap-3 px-3 py-3"
                 >

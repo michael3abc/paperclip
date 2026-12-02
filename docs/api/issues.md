@@ -85,6 +85,15 @@ GET /api/issues/{issueId}
 
 Returns the issue with `project`, `goal`, and `ancestors` (parent chain with their projects and goals).
 
+`?view=core` returns the authorized issue row, saved document projection and work
+products without execution blocker/interruption or related-task enrichment. Omitted
+execution fields mean not loaded, rather than a confirmed absence of a blocker.
+The UI uses core (or the existing chat bootstrap) for first paint and requests full
+detail after paint/idle. Full reads still revalidate recovery before projecting
+execution state; independent reads run concurrently and reuse the scoped issue row.
+`Server-Timing` reports the existing closed phase names. The total
+`paperclip_issue` duration includes interruption projection before the response.
+
 Execution ownership lookup uses the existing company/origin-issue index as a
 prefilter, then applies the original native-ID/legacy-issue-ID predicate. This
 keeps native-ID precedence and exact legacy spelling; `taskId`/`taskKey` aliases
@@ -736,3 +745,11 @@ Chat 1, queued/running/scheduled-retry execution, or unfinished current-session
 handoffs/direct children. It clears `conversationAgentId`, `conversationUserId`
 and `conversationState`, keeps `conversationSlot`/assignee/history, and completes
 the task. Missing/foreign-owner Chats return 404. Invalid slots return 400.
+
+### Compact activity projections
+
+`GET /api/issues/:id/activity?view=recent` and `view=comment-inputs` omit
+`details.currentReferencedIssues`, while preserving `addedReferencedIssues`,
+`removedReferencedIssues` and all other details. Single-issue and company batch
+`chat-bootstrap` responses use these same projections. The full activity endpoint
+(without `view`) and stored activity records retain the complete details.

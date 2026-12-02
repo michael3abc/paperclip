@@ -296,6 +296,15 @@ in sync-decisions; these fixes do not certify every historical test as passing.
 
 ## Custom history
 
+- Agent Chat switch speed (HOM-411, measured in HOM-893): `97d076902d` (HOM-889,
+  branch `michael/agent-chat-switch-speed`) prefetches recent main Chats from the
+  sidebar, opens a cold Chat with one compact bootstrap read and drops the
+  duplicated TODO reference list from it; `7d6819fd34` (HOM-896, branch
+  `michael/chat-render-cost`) reuses cached `Intl.DateTimeFormat` formatters for
+  Chat timestamps and relative-time labels (identical text) and removes
+  synchronous layout reads from `TaskMessageScroller` mount and scroll ticks. UI
+  only apart from the bootstrap route; no schema change.
+
 - HOM-543 (`michael/lrh-completion-wake`, server HOM-544): additive `0512`
   `issue_external_waits`, assignee/board APIs and one completion wake through
   ordinary heartbeat admission. Outstanding LRH waits are durable recovery and

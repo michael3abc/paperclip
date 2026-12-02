@@ -12,7 +12,13 @@ export function pinDocumentScrollToZero(
   doc: Document = document,
   win: Window = window,
 ): () => void {
-  const onScroll = () => {
+  const onScroll = (event: Event) => {
+    // The listener is capture-phase on window, so it also sees every inner
+    // scroller's scroll event (the Chat thread ticks on each programmatic or
+    // user scroll). Only viewport/root scrolls can shift the shell; skipping
+    // element scrolls avoids a scrollTop read, and its forced layout, per tick.
+    const target = event.target;
+    if (target instanceof Element && target !== doc.documentElement && target !== doc.body) return;
     if (doc.documentElement.scrollTop !== 0) {
       doc.documentElement.scrollTop = 0;
     }

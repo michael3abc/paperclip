@@ -7,6 +7,7 @@ import { useBreadcrumbs } from "@/context/BreadcrumbContext";
 import { useHostTerminalAccess } from "@/hooks/useHostTerminalAccess";
 import { Button } from "@/components/ui/button";
 import { HostTerminalKeys } from "@/components/host-terminal/HostTerminalKeys";
+import { useHostTerminalNotice } from "@/components/host-terminal/useHostTerminalNotice";
 import { HostTerminalConnection, type HostTerminalStatus } from "@/lib/host-terminal-connection";
 
 type Tab = { session: HostTerminalSession; hostId: string; label: string };
@@ -15,12 +16,13 @@ function TerminalPane({ tab, active, reconnect }: { tab: Tab; active: boolean; r
   const element = useRef<HTMLDivElement>(null);
   const connection = useRef<HostTerminalConnection | null>(null);
   const [status, setStatus] = useState<HostTerminalStatus>({ phase: "connecting", message: "連線中…" });
+  const notice = useHostTerminalNotice();
   useEffect(() => {
     const current = new HostTerminalConnection(tab.session, setStatus);
     connection.current = current;
-    current.attach(element.current!);
+    current.attach(element.current!, notice);
     return () => { current.dispose(); connection.current = null; };
-  }, [tab.session]);
+  }, [tab.session, notice]);
   useEffect(() => { if (active) connection.current?.focus(); }, [active]);
   const closed = status.phase === "closed";
   return <section hidden={!active} aria-label={tab.label} className="space-y-3">

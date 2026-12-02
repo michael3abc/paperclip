@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { Issue } from "@paperclipai/shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { issuesApi } from "@/api/issues";
@@ -12,6 +12,7 @@ import {
 import {
   fetchIssueDetail,
   getCachedIssueDetail,
+  getIssueDetailQueryOptions,
   prefetchIssueDetail,
   prefetchIssueDetailForNavigation,
   seedIssueDetailCache,
@@ -106,6 +107,67 @@ describe("issueDetailCache", () => {
     expect(getCachedIssueDetail(queryClient, issue.id)).toEqual(issue);
     expect(queryClient.getQueryData(queryKeys.issues.detail(issue.identifier!))).toEqual(issue);
     expect(queryClient.getQueryData(queryKeys.issues.detail(issue.id))).toEqual(issue);
+  });
+
+  it("shares an in-flight detail read across authenticated core aliases", async () => {
+    const issue = createIssue();
+    queryClient.setQueryData([...queryKeys.issues.detail(issue.id), "core"], issue);
+    let finish!: (issue: Issue) => void;
+    vi.mocked(issuesApi.get).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const byId = queryClient.fetchQuery(getIssueDetailQueryOptions(queryClient, issue.id));
+    const byIdentifier = queryClient.fetchQuery(getIssueDetailQueryOptions(queryClient, issue.identifier!));
+    finish(issue);
+    expect(await byId).toEqual(issue);
+    expect(await byIdentifier).toEqual(issue);
+    expect(issuesApi.get).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces shared failures and reads again after invalidation", async () => {
+    const issue = createIssue();
+    queryClient.setQueryData([...queryKeys.issues.detail(issue.id), "core"], issue);
+    vi.mocked(issuesApi.get).mockRejectedValueOnce(new Error("Access denied"));
+    const reads = await Promise.allSettled([issue.id, issue.identifier!].map(ref =>
+      queryClient.fetchQuery(getIssueDetailQueryOptions(queryClient, ref))));
+    expect(reads).toEqual([expect.objectContaining({ status: "rejected" }), expect.objectContaining({ status: "rejected" })]);
+    expect(issuesApi.get).toHaveBeenCalledTimes(1);
+    vi.mocked(issuesApi.get).mockResolvedValue(issue);
+    await queryClient.invalidateQueries({ queryKey: queryKeys.issues.detail(issue.identifier!) });
+    expect(await queryClient.fetchQuery(getIssueDetailQueryOptions(queryClient, issue.identifier!))).toEqual(issue);
+    expect(issuesApi.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the shared request through UUID route replacement", async () => {
+    const issue = createIssue();
+    queryClient.setQueryData([...queryKeys.issues.detail(issue.id), "core"], issue);
+    let finish!: (issue: Issue) => void;
+    vi.mocked(issuesApi.get).mockImplementation((_ref, options) => new Promise((resolve, reject) => {
+      finish = resolve;
+      options?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+    }));
+    const uuid = new QueryObserver(queryClient, getIssueDetailQueryOptions(queryClient, issue.id));
+    const stop = uuid.subscribe(() => {});
+    const identifier = new QueryObserver(queryClient, getIssueDetailQueryOptions(queryClient, issue.identifier!));
+    const stopIdentifier = identifier.subscribe(() => {});
+    try {
+      stop();
+      finish(issue);
+      await vi.waitFor(() => expect(identifier.getCurrentResult().data).toEqual(issue));
+      expect(issuesApi.get).toHaveBeenCalledTimes(1);
+    } finally { stopIdentifier(); }
+  });
+
+  it.each(["detail", "prefetch"])("does not repopulate a cleared account cache with a late full read (%s)", async reader => {
+    const issue = createIssue();
+    let finish!: (issue: Issue) => void;
+    vi.mocked(issuesApi.get).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+    const pending = (reader === "detail"
+      ? queryClient.fetchQuery(getIssueDetailQueryOptions(queryClient, issue.id))
+      : prefetchIssueDetail(queryClient, issue.id)).catch(error => error);
+    queryClient.clear();
+    finish(issue);
+    await pending;
+    await Promise.resolve();
+    expect(queryClient.getQueryData(queryKeys.issues.detail(issue.id))).toBeUndefined();
   });
 
   it("prefetches with the provided issue snapshot without forcing a fresh fetch", async () => {

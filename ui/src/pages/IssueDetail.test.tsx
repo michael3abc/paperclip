@@ -40,6 +40,7 @@ import {
   readRecoveryReconcileWorkspaceId,
   shouldScrollIssueDetailToTopOnNavigation,
 } from "./IssueDetail";
+import { resetIssueChatBootstrapsForTest } from "../lib/issue-chat-bootstrap";
 import { queryKeys } from "../lib/queryKeys";
 import { TaskCancellationProvider } from "../context/TaskCancellationContext";
 import { prefetchIssueDetailForNavigation } from "../lib/issueDetailCache";
@@ -63,7 +64,8 @@ import type { issuesApi } from "../api/issues";
 const coordinatorPreference = vi.hoisted(() => ({ enabled: false, loaded: true }));
 const inlineEditorFixture = vi.hoisted(() => ({ real: false }));
 // Reads deferred until the page settles start at once in these tests.
-vi.mock("@/hooks/usePageSettled", () => ({ usePageSettled: () => true, PAGE_SETTLED_MAX_WAIT_MS: 0 }));
+const secondaryReadState = vi.hoisted(() => ({ ready: true }));
+vi.mock("@/hooks/usePageSettled", () => ({ usePageSettled: () => secondaryReadState.ready, PAGE_SETTLED_MAX_WAIT_MS: 0 }));
 vi.mock("../hooks/useCoordinatorWorkspaceEnabled", () => ({
   useCoordinatorWorkspaceEnabled: () => coordinatorPreference,
 }));
@@ -72,6 +74,7 @@ const mockGrokBotApi = vi.hoisted(() => ({ stop: vi.fn().mockResolvedValue({ sto
 vi.mock("../api/grokBot", () => ({ grokBotApi: mockGrokBotApi }));
 
 const mockIssuesApi = vi.hoisted(() => ({
+  chatBootstrap: vi.fn(),
   get: vi.fn(),
   getCore: vi.fn(),
   getComment: vi.fn(),
@@ -1355,6 +1358,9 @@ describe("IssueDetail", () => {
   }
 
   beforeEach(() => {
+    secondaryReadState.ready = true;
+    resetIssueChatBootstrapsForTest();
+    mockIssuesApi.chatBootstrap.mockReset();
     Object.assign(coordinatorPreference, { enabled: false, loaded: true });
     inlineEditorFixture.real = false;
     mockTaskPluginPanels.panels = []; mockTaskPluginPanels.isLoading = false;
@@ -1918,7 +1924,7 @@ describe("IssueDetail", () => {
     coordinatorPreference.loaded = false;
     const first = createIssue();
     const second = createIssue({ id: "issue-2", identifier: "PAP-2", title: "Cached second task" });
-    mockIssuesApi.get.mockImplementation(async (id) => id === "PAP-2" ? second : first);
+    mockIssuesApi.get.mockImplementation(async (id) => id === "PAP-2" || id === second.id ? second : first);
     mockIssuesApi.update.mockReset();
     mockAuthApi.getSession.mockResolvedValue({ user: { id: "pending-route-user" } });
     queryClient.setQueryData(queryKeys.auth.session, { user: { id: "pending-route-user" } });
@@ -2073,6 +2079,45 @@ describe("IssueDetail", () => {
     } finally { release(); cancel.mockRestore(); }
   });
 
+  it.each([false, true])("opens a cold Agent Chat with one bootstrap and no duplicate first-frame reads (header warmed: %s)", async headerWarmed => {
+    const agent = createAgent();
+    const issue = createIssue({ conversationAgentId: agent.id, conversationUserId: "user-1" });
+    mockIssuesApi.get.mockResolvedValue(issue);
+    // AgentChat resolves its signed-in viewer before mounting this surface.
+    mockAuthApi.getSession.mockResolvedValue({ user: { id: "user-1" } });
+    queryClient.setQueryData(queryKeys.auth.session, { user: { id: "user-1" } });
+    queryClient.setDefaultOptions({ queries: { retry: false, staleTime: 30_000 } });
+    if (headerWarmed) queryClient.setQueryData([...queryKeys.issues.detail(issue.id), "core"], issue);
+    const comment = createIssueComment();
+    mockIssuesApi.recentComments.mockResolvedValue({ comments: [comment], hasMore: false, oldestCommentId: comment.id, latestCommentId: comment.id });
+    mockIssuesApi.chatBootstrap.mockResolvedValue({ items: [{ ref: issue.id, issue,
+      recentComments: { comments: [comment], hasMore: false, oldestCommentId: comment.id, latestCommentId: comment.id },
+      commentInputFacts: [], recentActivity: [], recentRuns: [], interactions: [], attachments: [], liveRuns: [], activeRun: null,
+    }] });
+    await act(async () => renderIssueView(<TaskDetailSurface conversation={{ agent, issue, ensureIssue: async () => issue }} />));
+    for (let i = 0; i < 6; i++) await flushReact();
+    await waitForAssertion(() => expect(mockIssuesApi.chatBootstrap).toHaveBeenCalledTimes(1));
+    expect(mockIssuesApi.chatBootstrap).toHaveBeenCalledWith("company-1", [issue.id]);
+    for (const read of [mockIssuesApi.getCore, mockIssuesApi.recentComments, mockIssuesApi.listAttachments,
+      mockIssuesApi.listInteractions, mockActivityApi.recentForIssue, mockActivityApi.inputFactsForIssue,
+      mockActivityApi.recentRunsForIssue, mockHeartbeatsApi.liveRunsForIssue, mockHeartbeatsApi.activeRunForIssue]) {
+      expect(read).not.toHaveBeenCalled();
+    }
+    // Expiring the preload cache must not turn a mounted conversation into polling.
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31_000);
+    await act(async () => renderIssueView(<TaskDetailSurface conversation={{ agent, issue, ensureIssue: async () => issue }} />));
+    for (let i = 0; i < 6; i++) await flushReact();
+    expect(mockIssuesApi.chatBootstrap).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not bootstrap an onboarding conversation", async () => {
+    const agent = createAgent();
+    const issue = createIssue({ conversationAgentId: agent.id, originKind: "onboarding_chat" });
+    mockIssuesApi.get.mockResolvedValue(issue);
+    await act(async () => renderIssueView(<TaskDetailSurface conversation={{ agent, issue, ensureIssue: async () => issue }} />));
+    expect(mockIssuesApi.chatBootstrap).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])("keeps an existing conversation on its agent-addressed route (Coordinator %s)", async (coordinator) => {
     coordinatorPreference.enabled = coordinator;
     const agent = createAgent();
@@ -2146,7 +2191,7 @@ describe("IssueDetail", () => {
     };
     if (kind !== "attachment") {
       await act(async () => { await props.onAdd("Clarify this goal"); });
-      expect(mockIssuesApi.addComment).toHaveBeenCalledWith(canonical.id, "Clarify this goal", undefined, undefined, undefined, expect.any(String));
+      expect(mockIssuesApi.addComment.mock.calls[0]?.slice(0, 6)).toEqual([canonical.id, "Clarify this goal", undefined, undefined, undefined, expect.any(String)]);
       expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.issues.comments(canonical.id) });
     } else {
       const file = new File(["image"], "first.png", { type: "image/png" });
@@ -2198,7 +2243,7 @@ describe("IssueDetail", () => {
     expect(mockIssuesApi.getCore).toHaveBeenCalledWith(canonical.id, { cache: "no-store", fresh: true });
     expect(ensureIssue).toHaveBeenCalledOnce();
     expect(mockIssuesApi.update).toHaveBeenCalledWith(canonical.id, { assigneeAdapterOverrides: { useProjectWorkspace: true, adapterConfig: { chrome: true, command: "preserved-command", model: "gpt-6-astra", modelReasoningEffort: "high" } } });
-    expect(mockIssuesApi.addComment).toHaveBeenCalledWith(canonical.id, "Outline the launch", undefined, undefined, undefined, "model-message");
+    expect(mockIssuesApi.addComment.mock.calls[0]?.slice(0, 6)).toEqual([canonical.id, "Outline the launch", undefined, undefined, undefined, "model-message"]);
     expect(calls).toEqual(["settings", "comment"]);
   });
 
@@ -2574,6 +2619,36 @@ describe("IssueDetail", () => {
     expect(mockIssuesApi.listComments).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])("paints core before secondary reads and adds Retry only after projection arrives (Agent Chat: %s)", async conversationMode => {
+    secondaryReadState.ready = false;
+    queryClient.setQueryData(["issues", "history-expanded", "PAP-1"], false);
+    const agent = createAgent();
+    const core = createIssue({ status: "blocked", ...(conversationMode ? { conversationAgentId: agent.id, conversationUserId: "user-1" } : {}) });
+    const pending = createDeferred<Issue>();
+    mockIssuesApi.getCore.mockResolvedValue(core);
+    mockIssuesApi.get.mockReturnValue(pending.promise);
+    const comment = createIssueComment({ body: "Saved first frame" });
+    mockIssuesApi.recentComments.mockResolvedValue({ comments: [comment], hasMore: false });
+    mockAuthApi.getSession.mockResolvedValue({ user: { id: "user-1" } });
+    queryClient.setQueryData(queryKeys.auth.session, { user: { id: "user-1" } });
+    mockIssuesApi.chatBootstrap.mockResolvedValue({ items: [{ ref: conversationMode ? core.id : "PAP-1", issue: core,
+      recentComments: { comments: [comment], hasMore: false }, commentInputFacts: [], recentActivity: [], recentRuns: [],
+      interactions: [], attachments: [], liveRuns: [], activeRun: null }] });
+    const surface = () => conversationMode ? <TaskDetailSurface conversation={{ agent, issue: core, ensureIssue: async () => core }} /> : undefined;
+    await act(async () => renderIssueView(surface()));
+    await waitForAssertion(() => expect(mockIssueChatThreadRender.mock.calls.at(-1)?.[0]).toMatchObject({ initialHistoryPending: false }));
+    expect(mockIssuesApi.get).not.toHaveBeenCalled();
+    expect(mockIssuesApi.listAll).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="task-execution-retry"]')).toBeNull();
+    secondaryReadState.ready = true;
+    await act(async () => renderIssueView(surface()));
+    await waitForAssertion(() => expect(mockIssuesApi.get).toHaveBeenCalledTimes(1));
+    expect(container.querySelector('[data-testid="task-execution-retry"]')).toBeNull();
+    await act(async () => pending.resolve({ ...core, interruption: { intentId: "fixture-retry", responsibility: "system", state: "failed",
+      canRetry: true, observedRunId: "stopped-run", sourceRunIds: ["stopped-run"], nextRetryAt: null, userAction: null } }));
+    await waitForAssertion(() => expect(container.querySelector('[data-testid="task-execution-retry"]')).not.toBeNull());
+  });
+
   it("reveals a cold task and recent exchange while full detail and older history are stalled", async () => {
     queryClient.setQueryData(["issues", "history-expanded", "PAP-1"], false);
     const stalled = createDeferred<Issue>();
@@ -2932,14 +3007,14 @@ describe("IssueDetail", () => {
         });
         expect(mockIssuesApi.addComment).not.toHaveBeenCalled();
       } else {
-        expect(mockIssuesApi.addComment).toHaveBeenCalledWith(
+        expect(mockIssuesApi.addComment.mock.calls[0]?.slice(0, 6)).toEqual([
           issue.identifier,
           "Inspect the new file",
           undefined,
           undefined,
           [id],
           expect.any(String),
-        );
+        ]);
         expect(mockIssuesApi.update).not.toHaveBeenCalled();
       }
     },
@@ -7574,9 +7649,9 @@ describe("IssueDetail", () => {
       await act(async () => {
         await composerProps().onAdd("Keep working");
       });
-      expect(mockIssuesApi.addComment).toHaveBeenCalledWith(
+      expect(mockIssuesApi.addComment.mock.calls[0]?.slice(0, 6)).toEqual([
         "PAP-1", "Keep working", undefined, undefined, undefined, expect.any(String),
-      );
+      ]);
       expect(queryClient.getQueryState(treeControlKey)?.status).toBe("pending");
 
       response.resolve({ activePauseHold: null });

@@ -7,6 +7,8 @@ import type { Agent, Issue } from "@paperclipai/shared";
 import { AgentChatTabs } from "./AgentChatTabs";
 import { TooltipProvider } from "./ui/tooltip";
 
+const prefetch = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/issueDetailCache", () => ({ prefetchIssueDetailForNavigation: prefetch }));
 const fixture = vi.hoisted(() => ({ chats: [] as Issue[], navigate: vi.fn(), close: vi.fn(), company: "tabs-tests" }));
 vi.mock("@/hooks/useAgentChatNavigation", () => ({ useAgentChatNavigation: () => ({ companyId: fixture.company, userId: "viewer", chats: { data: fixture.chats, isSuccess: true } }) }));
 vi.mock("./CoordinatorAgentSwitcher", () => ({ CoordinatorAgentSwitcher: () => null }));
@@ -25,6 +27,17 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 async function render(slot = 2, agent = main) { await act(async () => root.render(<QueryClientProvider client={client}><TooltipProvider><AgentChatTabs agent={agent} currentSlot={slot} currentIssue={fixture.chats.find(c => c.conversationSlot === slot)} /></TooltipProvider></QueryClientProvider>)); }
 const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 describe("main Chat tabs", () => {
+  it.each(["pointerover", "focusin", "pointerdown"])("warms the saved slot on %s without creating a draft", async event => {
+    await render();
+    const link = container.querySelector<HTMLAnchorElement>('a[href="/chats/main"]')!;
+    await act(async () => link.dispatchEvent(new Event(event, { bubbles: true })));
+    expect(prefetch).toHaveBeenCalledWith(client, "chat-1", { issue: fixture.chats[0], history: true });
+    await act(async () => button("新增 Chat")!.click());
+    prefetch.mockClear();
+    await act(async () => container.querySelector('a[href="/chats/main/3"]')!.dispatchEvent(new Event(event, { bubbles: true })));
+    expect(prefetch).not.toHaveBeenCalled();
+  });
+
   it("highlights the selected route, shows title, running and unread state, and never closes Chat 1", async () => {
     fixture.chats[1] = chat(2, { conversationState: "active", isUnreadForMe: true });
     await render();

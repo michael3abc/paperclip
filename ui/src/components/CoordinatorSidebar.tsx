@@ -70,13 +70,14 @@ export function buildPinnedNavigationItems(
   tasks: readonly IssueSummary[] = [],
   projects: readonly Project[] = [],
   chatSlots: ReadonlyMap<string, number> = new Map(),
+  warmChat?: (agent: Agent) => void,
 ): PinnedNavigationItem[] {
   if (!pins.length) return [];
   const keys = new Set(pins);
   const items = new Map<string, PinnedNavigationItem>(destinations.map(item => [item.to, { key: item.to, to: item.to, label: item.label, icon: <item.icon className="size-4" /> }]));
   for (const agent of agents) {
     const key = agentChatPinKey(agent.companyId, agent.id);
-    if (keys.has(key)) items.set(key, { key, to: agentChatPath(agentRouteRef(agent), chatSlots.get(agent.id) ?? 1), label: agent.name, icon: <AgentAvatar agent={agent} size={16} /> });
+    if (keys.has(key)) items.set(key, { key, to: agentChatPath(agentRouteRef(agent), chatSlots.get(agent.id) ?? 1), label: agent.name, icon: <AgentAvatar agent={agent} size={16} />, ...(warmChat ? { onWarm: () => warmChat(agent) } : {}) });
   }
   for (const task of tasks) {
     const key = taskPinKey(task.companyId, task.id);
@@ -134,7 +135,7 @@ function RecentNavigationList({ children }: { children: ReactNode }) {
 /** The navigation is a view of the existing records; it never creates a chat
  * or task just because someone visits or switches agents. */
 export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
-  const { companyId, userId, agents, chats, session } = useAgentChatNavigation();
+  const { companyId, userId, agents, chats, session, warmChat } = useAgentChatNavigation();
   const primaryAgentId = usePrimaryAgentPresentation(companyId)?.primaryAgentId;
   const unreadChatCount = chats.data?.filter(chat => chat.isUnreadForMe).length ?? 0;
   const pinnedNavigation = usePinnedNavigation(userId);
@@ -173,8 +174,8 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
   const { data: projects } = useQuery({ ...companyProjectsQuery(companyId!), enabled: !!companyId });
   const orderedPins = useMemo(() => buildPinnedNavigationItems(pinnedNavigation.pins, agents.data ?? [], destinations,
     pinnedTasks, session.isSuccess ? projects : undefined,
-    new Map((agents.data ?? []).map(agent => [agent.id, preferredAgentChatSlot(companyId!, userId, agent.id, chats.data ?? [])]))),
-    [pinnedNavigation.pins, agents.data, destinations, pinnedTasks, projects, session.isSuccess, chats.data, companyId, userId, location.pathname]);
+    new Map((agents.data ?? []).map(agent => [agent.id, preferredAgentChatSlot(companyId!, userId, agent.id, chats.data ?? [])])), warmChat),
+    [pinnedNavigation.pins, agents.data, destinations, pinnedTasks, projects, session.isSuccess, chats.data, companyId, userId, location.pathname, warmChat]);
   // Only project IDs and visit times are kept in memory. Labels and task lists
   // always come from the authorized API, scoped to the current person/company.
   const scope = `${companyId}:${userId}`;
@@ -286,6 +287,7 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
           : agentsLoading && !agentRows.length
             ? <p role="status" className="px-4 py-1.5 text-xs text-muted-foreground">Loading agents…</p>
             : agentRows.map(({ agent, unread, status }) => <SidebarNavItem className="design-sidebar-item" key={agent.id}
+              linkHandlers={{ onMouseEnter: () => warmChat(agent), onFocus: () => warmChat(agent), onPointerDown: () => warmChat(agent), onClickCapture: () => warmChat(agent) }}
               to={agentChatPath(agentRouteRef(agent), preferredAgentChatSlot(companyId!, userId, agent.id, chats.data ?? []))} label={agent.name}
               iconNode={<AgentAvatar agent={agent} size={20} />}
               active={activeChatRef !== undefined && (activeChatRef === agent.id || activeChatRef === encodeURIComponent(agentRouteRef(agent)))}
@@ -299,7 +301,7 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
           ? <RecentTaskPinRow key={`${scope}:${item.id}`} task={item.task} pins={pinnedNavigation} />
           : item.kind === "chat"
             ? <RecentPinRow key={item.id} pinKey={agentChatPinKey(item.agent.companyId, item.agent.id)} label={item.agent.name} pins={pinnedNavigation}>
-                <SidebarNavItem className="design-sidebar-item" to={agentChatPath(agentRouteRef(item.agent), preferredAgentChatSlot(companyId!, userId, item.agent.id, chats.data ?? []))} label={item.agent.name} iconNode={<AgentAvatar agent={item.agent} size={16} />} />
+                <SidebarNavItem linkHandlers={{ onMouseEnter: () => warmChat(item.agent), onFocus: () => warmChat(item.agent), onPointerDown: () => warmChat(item.agent), onClickCapture: () => warmChat(item.agent) }} className="design-sidebar-item" to={agentChatPath(agentRouteRef(item.agent), preferredAgentChatSlot(companyId!, userId, item.agent.id, chats.data ?? []))} label={item.agent.name} iconNode={<AgentAvatar agent={item.agent} size={16} />} />
               </RecentPinRow>
             : <SidebarProjectTasks key={`${scope}:${item.id}`} project={item.project} userId={userId}
                 renderTask={task => <RecentTaskPinRow task={task} pins={pinnedNavigation} />}

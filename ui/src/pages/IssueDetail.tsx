@@ -3478,17 +3478,27 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   // chat history saved, so it opens like a cold one.
   const bootstrapCompanyId = companies.find((company) => company.issuePrefix === companyPrefix?.toUpperCase())?.id ?? selectedCompanyId;
   const coreIssueKey = issueId ? [...queryKeys.issues.detail(issueId), "core"] : null;
-  if (issueId && coreIssueKey && !conversation
-    && (queryClient.getQueryData(coreIssueKey) === undefined || isRestoredSavedRead(queryClient, coreIssueKey))) {
+  const conversationBootstrap = persistedAgentChat && conversation?.issue?.originKind !== "onboarding_chat";
+  // Bootstrap once per conversation open, including a header-only warm. Later
+  // renders refresh through their owning queries, not another bootstrap.
+  const bootstrappedConversationRef = useRef<string | null>(null);
+  if (!conversationBootstrap) bootstrappedConversationRef.current = null;
+  const coldConversation = conversationBootstrap && bootstrappedConversationRef.current !== issueId;
+  if (issueId && coreIssueKey && (!conversation || coldConversation)
+    && (coldConversation || queryClient.getQueryData(coreIssueKey) === undefined || isRestoredSavedRead(queryClient, coreIssueKey))) {
+    if (coldConversation) bootstrappedConversationRef.current = issueId;
     const restoredIssue = queryClient.getQueryData<Issue>(coreIssueKey);
     startIssueChatBootstrap(queryClient, bootstrapCompanyId, issueId, [restoredIssue?.id, restoredIssue?.identifier]);
   }
-  // The core issue keeps its own small, fast read so the header never waits
-  // for the larger chat bootstrap; a preloaded task already has it cached.
+  // Ordinary task headers keep their small independent read. Persisted Agent
+  // Chats share the bootstrap; preloaded headers already have their core cached.
   const coreIssueQuery = useQuery({
-    ...getIssueCoreQueryOptions(queryClient, issueId!),
+    ...getIssueCoreQueryOptions(queryClient, issueId!, { shareBootstrap: conversationBootstrap }),
     enabled: !!issueId,
   });
+  // The thread uses core/bootstrap. Recovery banners and Retry use the full
+  // projection once it arrives; neither starts competing with the first paint.
+  const secondaryReadsReady = usePageSettled(undefined, issueId);
   const { historyExpanded, expandHistory, recent: recentComments, retainComment, acknowledgedComments } = useIssueHistoryWindow(
     issueId,
     // Classic settings can resolve before the personal workspace preference.
@@ -3507,7 +3517,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           }
         : null,
     }),
-    enabled: !!issueId && (coreIssueQuery.isFetched || !!queryClient.getQueryData(queryKeys.issues.detail(issueId))),
+    enabled: !!issueId && secondaryReadsReady && (coreIssueQuery.isFetched || !!queryClient.getQueryData(queryKeys.issues.detail(issueId))),
   });
   const {
     data: queriedIssue,
@@ -3811,7 +3821,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         descendantOf: issue!.id,
         includeBlockedBy: true,
       }),
-    enabled: !!resolvedCompanyId && !!issue?.id && !issue.id.startsWith("chat:"),
+    enabled: secondaryReadsReady && !!resolvedCompanyId && !!issue?.id && !issue.id.startsWith("chat:"),
     placeholderData: keepPreviousDataForSameQueryTail<Issue[]>(
       issue?.id ?? "pending",
     ),
@@ -3826,7 +3836,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       createdFromIssueId: issue!.id,
       includeRoutineExecutions: true,
     }),
-    enabled: !!resolvedCompanyId && !!issue?.id && !issue.id.startsWith("chat:") && (
+    enabled: secondaryReadsReady && !!resolvedCompanyId && !!issue?.id && !issue.id.startsWith("chat:") && (
       (taskChatShellEnabled && !conversation) || (streamlinedTaskDetailEnabled && !tasksTab)
     ),
   });
@@ -3845,7 +3855,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         parentId: issue!.parentId!,
         includeBlockedBy: true,
       }),
-    enabled: !!resolvedCompanyId && !!issue?.parentId,
+    enabled: secondaryReadsReady && !!resolvedCompanyId && !!issue?.parentId,
   });
   const rawSiblingIssues: Issue[] = rawSiblingIssuesData ?? EMPTY_ISSUES;
   const companyLiveRunsQueryKey = resolvedCompanyId
@@ -3890,7 +3900,6 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   // The picker filters this list client-side by identifier/title. It is a large
   // read (full rows) that never affects the first chat frame, so it starts once
   // the page's own reads have finished.
-  const mentionPoolReady = usePageSettled();
   const { data: mentionIssues = EMPTY_ISSUES } = useQuery({
     queryKey: resolvedCompanyId
       ? queryKeys.issues.mentionPool(resolvedCompanyId)
@@ -3901,7 +3910,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         sortField: "updated",
         sortDir: "desc",
       }),
-    enabled: !!resolvedCompanyId && mentionPoolReady,
+    enabled: !!resolvedCompanyId && secondaryReadsReady,
     staleTime: 60_000,
     placeholderData: keepPreviousDataForSameQueryTail<Issue[]>(
       resolvedCompanyId ?? "pending",

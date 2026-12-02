@@ -336,6 +336,15 @@ const blockerIssueFields = {
   executionRunId: issues.executionRunId, checkoutRunId: issues.checkoutRunId,
 };
 
+// Immutable SQL trees: compiling a query still binds its own parameters, while
+// both hold reads reuse the same large reconciliation/receipt expression.
+// Built on first use: its helpers live in modules that import this one, so a
+// module-level value would hit their uninitialized bindings at import time.
+let effectiveBlockerPredicateTree: SQL | undefined;
+function effectiveBlockerPredicate(): SQL {
+  return effectiveBlockerPredicateTree ??= and(executionBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()))!;
+}
+
 export async function getExecutionOwnershipBlocker(db: Db, companyId: string, issueId: string): Promise<ExecutionBlocker | null> {
   const ownership = await getConversationOwnershipBlocker(db, companyId, issueId);
   return ownership ? { ...ownership, recoveryActionId: null } : null;
@@ -345,25 +354,27 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
   conversationResetCommentId?: string | null;
   /** The current issue row held under this transaction's issue lock. */
   lockedIssue?: Pick<typeof issues.$inferSelect, keyof typeof blockerIssueFields>;
+  /** Scoped row already read for a detail projection; grants no dispatch authority. */
+  issue?: Pick<typeof issues.$inferSelect, keyof typeof blockerIssueFields>;
   /** The native run being dispatched; its own scheduled resume does not block it. */
   resumingNativeRunId?: string | null;
   recoveryHoldOnly?: boolean;
 }): Promise<ExecutionBlocker | null> {
-  const lockedIssue = options?.lockedIssue;
-  const conversation = lockedIssue?.id === issueId && lockedIssue.companyId === companyId
-    ? lockedIssue
-    : (await db.select(blockerIssueFields).from(issues).where(and(
-      eq(issues.companyId, companyId), eq(issues.id, issueId),
-    )).limit(1))[0];
-  // Resetting model context cannot repair or recover a workspace. This hold
-  // survives conversation boundaries until the existing repair/reconciliation path clears it.
-  const [restoreHold] = await db.select().from(issueRecoveryActions).where(and(
-    eq(issueRecoveryActions.companyId, companyId),
-    eq(issueRecoveryActions.sourceIssueId, issueId),
-    executionBlockerPredicate(),
-    not(restoreHoldReleasedForCurrentOwnerPredicate()),
-    restoreHoldPredicate(),
-  )).orderBy(desc(issueRecoveryActions.updatedAt)).limit(1);
+  const knownIssue = options?.lockedIssue ?? options?.issue;
+  const [conversation, [restoreHold]] = await Promise.all([
+    knownIssue?.id === issueId && knownIssue.companyId === companyId
+      ? Promise.resolve(knownIssue)
+      : db.select(blockerIssueFields).from(issues).where(and(
+        eq(issues.companyId, companyId), eq(issues.id, issueId),
+      )).limit(1).then(rows => rows[0]),
+    // Resetting context cannot repair a workspace: this hold survives boundaries.
+    db.select().from(issueRecoveryActions).where(and(
+      eq(issueRecoveryActions.companyId, companyId),
+      eq(issueRecoveryActions.sourceIssueId, issueId),
+      effectiveBlockerPredicate(),
+      restoreHoldPredicate(),
+    )).orderBy(desc(issueRecoveryActions.updatedAt)).limit(1),
+  ]);
   // A persisted user /new is an ordered context command, not a retry of uncertain work.
   // The normal issue execution lock still serializes it behind any active turn.
   if (!restoreHold && conversation?.conversationAgentId && options?.conversationResetCommentId) {
@@ -373,29 +384,39 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
     )).limit(1);
     if (command?.authorUserId && !command.deletedAt && command.body.trim() === "/new") return null;
   }
-  const [boundary] = conversation?.conversationAgentId && conversation.conversationBoundaryCommentId
-    ? await db.select({ createdAt: issueComments.createdAt }).from(issueComments).where(and(
-      eq(issueComments.companyId, companyId), eq(issueComments.issueId, issueId),
-      eq(issueComments.id, conversation.conversationBoundaryCommentId),
-    )).limit(1) : [];
+  const [ownership, [action]] = await Promise.all([
+    options?.recoveryHoldOnly ? Promise.resolve(null) : getExecutionOwnershipBlocker(db, companyId, issueId),
+    (async () => {
+      if (restoreHold) return [restoreHold];
+      const [boundary] = conversation?.conversationAgentId && conversation.conversationBoundaryCommentId
+        ? await db.select({ createdAt: issueComments.createdAt }).from(issueComments).where(and(
+          eq(issueComments.companyId, companyId), eq(issueComments.issueId, issueId),
+          eq(issueComments.id, conversation.conversationBoundaryCommentId),
+        )).limit(1) : [];
 
-  const ownership = options?.recoveryHoldOnly ? null : await getExecutionOwnershipBlocker(db, companyId, issueId);
+      return db.select().from(issueRecoveryActions).where(and(
+        eq(issueRecoveryActions.companyId, companyId),
+        eq(issueRecoveryActions.sourceIssueId, issueId),
+        effectiveBlockerPredicate(),
+        boundary ? or(gt(issueRecoveryActions.createdAt, boundary.createdAt), nativeExecutionRecoveryActionPredicate()) : undefined,
+        options?.resumingNativeRunId ? not(ownNativeResumePredicate(options.resumingNativeRunId)) : undefined,
+      )).orderBy(desc(issueRecoveryActions.updatedAt), desc(issueRecoveryActions.id)).limit(1);
+    })(),
+  ]);
   if (ownership) return ownership;
-  const [action] = restoreHold ? [restoreHold] : await db.select().from(issueRecoveryActions).where(and(
-    eq(issueRecoveryActions.companyId, companyId),
-    eq(issueRecoveryActions.sourceIssueId, issueId),
-    executionBlockerPredicate(),
-    not(restoreHoldReleasedForCurrentOwnerPredicate()),
-    boundary ? or(gt(issueRecoveryActions.createdAt, boundary.createdAt), nativeExecutionRecoveryActionPredicate()) : undefined,
-    options?.resumingNativeRunId ? not(ownNativeResumePredicate(options.resumingNativeRunId)) : undefined,
-  )).orderBy(desc(issueRecoveryActions.updatedAt), desc(issueRecoveryActions.id)).limit(1);
   if (!action) return null;
   const obligationScope = executionObligationScope(action.cause, action.evidence);
   const parsedRunId = z.string().guid().safeParse(action.evidence.runId ?? action.evidence.sourceRunId);
   const runId = parsedRunId.success ? parsedRunId.data : null;
-  const [run] = runId ? await db.select(blockerRunFields).from(heartbeatRuns).where(and(
-    eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, runId),
-  )).limit(1) : [];
+  const [[run], queue] = await Promise.all([
+    runId ? db.select(blockerRunFields).from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, runId),
+    )).limit(1) : Promise.resolve([]),
+    db.select({ payload: agentWakeupRequests.payload }).from(agentWakeupRequests).where(and(
+      eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.status, "deferred_issue_execution"),
+      sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+    )),
+  ]);
   const withoutWorkspace = Boolean(run?.driverKind === "grok_bot_mcp" && nativeRunHasNoWorkspaceAccess(run));
   const workspaceRepairRequired = Boolean(restoreHold && !withoutWorkspace && (!run || !await hasVerifiedWorkspaceRepair(db, run)));
   const workspaceRecoveryState = workspaceRecoveryDisplay(action.evidence, runId);
@@ -411,10 +432,6 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
     && !conversation.executionRunId && !conversation.checkoutRunId && conversation.assigneeAgentId === run?.agentId);
   const reconstructionPending = Boolean((action.evidence.executionReconciliation as { workspaceReconstruction?: unknown } | undefined)?.workspaceReconstruction
     && action.evidence.continuationDelivery === "pending");
-  const queue = await db.select({ payload: agentWakeupRequests.payload }).from(agentWakeupRequests).where(and(
-    eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.status, "deferred_issue_execution"),
-    sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
-  ));
   const savedIds = [...new Set(queue.flatMap(entry => {
     const context = entry.payload?._paperclipWakeContext as Record<string, unknown> | undefined;
     return [...queuedCommentIdsFromWakePayload(entry.payload), entry.payload?.commentId, context?.wakeCommentId]
@@ -453,17 +470,20 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
       ? "Execution was cancelled; its source was not recorded."
       // Rows written before SQL text was kept out of run errors still carry it.
       : run?.error ? withoutSqlStatementText(run.error, readRunFailureCause(run.resultJson)) : run?.error);
-  const [chatBinding] = eligibleContinuation || canRetry ? await db.select({
-    state: chatConversations.state, endpointStatus: chatEndpoints.status,
-    connectionStatus: toolConnections.status, connectionEnabled: toolConnections.enabled,
-  }).from(chatConversations).leftJoin(chatEndpoints, and(
-    eq(chatEndpoints.companyId, companyId), eq(chatEndpoints.id, chatConversations.endpointId),
-  )).leftJoin(toolConnections, and(
-    eq(toolConnections.companyId, companyId), eq(toolConnections.id, chatEndpoints.connectionId),
-  )).where(and(
-    eq(chatConversations.companyId, companyId), eq(chatConversations.issueId, issueId),
-  )).limit(1) : [];
-  const heldRefusal = canRetry ? (await heldTaskRetryRefusals(db, companyId, [issueId])).get(issueId) : undefined;
+  const [[chatBinding], heldRefusals] = await Promise.all([
+    eligibleContinuation || canRetry ? db.select({
+      state: chatConversations.state, endpointStatus: chatEndpoints.status,
+      connectionStatus: toolConnections.status, connectionEnabled: toolConnections.enabled,
+    }).from(chatConversations).leftJoin(chatEndpoints, and(
+      eq(chatEndpoints.companyId, companyId), eq(chatEndpoints.id, chatConversations.endpointId),
+    )).leftJoin(toolConnections, and(
+      eq(toolConnections.companyId, companyId), eq(toolConnections.id, chatEndpoints.connectionId),
+    )).where(and(
+      eq(chatConversations.companyId, companyId), eq(chatConversations.issueId, issueId),
+    )).limit(1) : Promise.resolve([]),
+    canRetry ? heldTaskRetryRefusals(db, companyId, [issueId]) : Promise.resolve(undefined),
+  ]);
+  const heldRefusal = heldRefusals?.get(issueId);
   const retryOffered = canRetry && (!chatBinding || recoveredFailure) && heldRetryOffersRetry(heldRefusal);
   const workspaceRecovery = workspaceRecoveryState?.status === "recovered"
     ? { ...workspaceRecoveryState, message: recoveredWorkMessage(run?.status, retryOffered) }

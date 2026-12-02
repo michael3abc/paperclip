@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { HostTerminalKeys } from "@/components/host-terminal/HostTerminalKeys";
+import { useHostTerminalNotice } from "@/components/host-terminal/useHostTerminalNotice";
 import { openHostTerminal, useHostTerminals } from "@/lib/host-terminal-store";
 
 export function TaskTerminalPanel({ terminalId, companyId, userId, canOpen, hostId, label }: {
@@ -9,12 +10,13 @@ export function TaskTerminalPanel({ terminalId, companyId, userId, canOpen, host
   const terminal = useHostTerminals().find(item => item.id === terminalId && item.companyId === companyId && item.userId === userId);
   const connection = terminal?.connection ?? null;
   const element = useRef<HTMLDivElement>(null);
+  const notice = useHostTerminalNotice();
   useLayoutEffect(() => {
     const node = element.current;
     if (!node || !connection) return;
-    connection.attach(node);
+    connection.attach(node, notice);
     return () => connection.detach(node);
-  }, [connection]);
+  }, [connection, notice]);
   // A reload ends the shell. Opening another one is always the person's action.
   const closed = !terminal || terminal.phase === "closed";
   return <section aria-label={label} className="flex h-full min-h-0 flex-col gap-2 p-2">

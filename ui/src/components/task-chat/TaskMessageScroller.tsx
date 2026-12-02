@@ -92,14 +92,16 @@ export function TaskMessageScroller({ children, contentKey, className, scrolling
   const showScrollbarWhileScrolling = useCallback(() => {
     const el = ref.current;
     if (!el) return;
-    el.dataset.scrollActive = "true";
-    if (scrollbarIdleTimerRef.current !== null) {
-      window.clearTimeout(scrollbarIdleTimerRef.current);
-    }
+    // Read the token before writing the attribute: a style read after the
+    // write forces a synchronous style recalculation of the whole thread.
     const idleDelay = scrollbarIdleDelayRef.current ?? parseCssTimeMs(
       getComputedStyle(document.documentElement).getPropertyValue("--motion-scrollbar-idle-delay"),
     );
     scrollbarIdleDelayRef.current = idleDelay;
+    el.dataset.scrollActive = "true";
+    if (scrollbarIdleTimerRef.current !== null) {
+      window.clearTimeout(scrollbarIdleTimerRef.current);
+    }
     scrollbarIdleTimerRef.current = window.setTimeout(() => {
       delete el.dataset.scrollActive;
       scrollbarIdleTimerRef.current = null;
@@ -202,34 +204,39 @@ export function TaskMessageScroller({ children, contentKey, className, scrolling
       hidePill();
       return;
     }
-    if ((scrollingUp || upwardIntent.current) && top <= 192 && !easingRef.current) requestEarlierHistory();
-    showScrollbarWhileScrolling();
-    // A growing composer shrinks this viewport. Some browsers dispatch the
-    // resulting scroll event before ResizeObserver, so preserve the previous
-    // pinned state here instead of mistaking the layout change for a user
-    // scroll away from the bottom.
-    if (followViewportResize()) {
-      rememberAnchor(false);
-      if (pinnedRef.current) hidePill();
-      return;
-    }
-    const pinned = requestingHistory.current ? false : isPinned();
-    if (easingRef.current) {
-      // Smooth re-follow in flight: intermediate scroll events must not
-      // unpin/re-show the pill. Only act once we arrive within the threshold.
-      if (pinned) {
-        easingRef.current = false;
-        pinnedRef.current = true;
-        hidePill();
+    // The scrollbar-activity attribute write goes last (finally below), after
+    // every geometry read, so scroll ticks never read layout after a write.
+    try {
+      if ((scrollingUp || upwardIntent.current) && top <= 192 && !easingRef.current) requestEarlierHistory();
+      // A growing composer shrinks this viewport. Some browsers dispatch the
+      // resulting scroll event before ResizeObserver, so preserve the previous
+      // pinned state here instead of mistaking the layout change for a user
+      // scroll away from the bottom.
+      if (followViewportResize()) {
+        rememberAnchor(false);
+        if (pinnedRef.current) hidePill();
+        return;
       }
+      const pinned = requestingHistory.current ? false : isPinned();
+      if (easingRef.current) {
+        // Smooth re-follow in flight: intermediate scroll events must not
+        // unpin/re-show the pill. Only act once we arrive within the threshold.
+        if (pinned) {
+          easingRef.current = false;
+          pinnedRef.current = true;
+          hidePill();
+        }
+        rememberAnchor(moved);
+        return;
+      }
+      pinnedRef.current = pinned;
+      if (pinned) upwardIntent.current = false;
       rememberAnchor(moved);
-      return;
+      if (pinned) hidePill();
+      else showPill();
+    } finally {
+      showScrollbarWhileScrolling();
     }
-    pinnedRef.current = pinned;
-    if (pinned) upwardIntent.current = false;
-    rememberAnchor(moved);
-    if (pinned) hidePill();
-    else showPill();
   }, [
     rememberAnchor,
     followViewportResize,
@@ -295,7 +302,21 @@ export function TaskMessageScroller({ children, contentKey, className, scrolling
     clientHeightRef.current = el.clientHeight;
     clientWidthRef.current = el.clientWidth;
     if (typeof ResizeObserver === "undefined") return;
+    let initialDelivery = true;
     const observer = new ResizeObserver(() => {
+      if (initialDelivery) {
+        initialDelivery = false;
+        // Observing always queues one notification for the geometry the layout
+        // effect below reconciles in this same commit. When nothing moved since
+        // then it would repeat that work (an anchor scan plus rect reads when
+        // reading history), so skip it.
+        if (
+          el.clientHeight > 0 &&
+          el.clientHeight === clientHeightRef.current &&
+          el.clientWidth === clientWidthRef.current &&
+          el.scrollHeight === previousScrollHeight.current
+        ) return;
+      }
       if (followViewportResize() && pinnedRef.current) hidePill();
       reconcileContent();
     });
@@ -317,7 +338,8 @@ export function TaskMessageScroller({ children, contentKey, className, scrolling
     const target = pendingHashTarget.current ? document.getElementById(pendingHashTarget.current) : null;
     if (el && el.clientHeight > 0 && navigation.ready &&
       (!initialPositionApplied.current || (target && el.contains(target)))) {
-      const top = navigation.initialPosition(el, el.getBoundingClientRect().top, el.scrollTop, { restore: !initialPositionApplied.current });
+      // The viewport top is measured only if a saved anchor or hash target needs it.
+      const top = navigation.initialPosition(el, () => el.getBoundingClientRect().top, el.scrollTop, { restore: !initialPositionApplied.current });
       if (top !== null) {
         el.scrollTop = top;
         pinnedRef.current = isPinned();

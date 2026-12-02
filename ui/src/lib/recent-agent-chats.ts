@@ -120,3 +120,24 @@ export function preferredAgentChatSlot(company: string, user: string | null | un
   const slot = Number(raw);
   return Number.isSafeInteger(slot) && slot > 0 ? slot : 1;
 }
+
+/** Most recently visited saved Chats, at most one preferred slot per agent. Never creates a draft. */
+export function recentAgentChatWarmupTargets(company: string, user: string | null, chats: readonly Issue[], recent: readonly string[]) {
+  const byAgent = new Map<string, Map<number, Issue>>();
+  for (const chat of chats) {
+    if (chat.companyId !== company || !chat.conversationAgentId) continue;
+    let slots = byAgent.get(chat.conversationAgentId);
+    if (!slots) byAgent.set(chat.conversationAgentId, slots = new Map());
+    slots.set(chat.conversationSlot ?? 1, chat);
+  }
+  const targets: Issue[] = [];
+  for (const agentId of new Set(recent)) {
+    const slots = byAgent.get(agentId);
+    if (!slots) continue;
+    const slot = preferredAgentChatSlot(company, user, agentId, [...slots.values()]);
+    const chat = slots.get(slot);
+    if (chat) targets.push(chat);
+    if (targets.length === 5) break;
+  }
+  return targets;
+}

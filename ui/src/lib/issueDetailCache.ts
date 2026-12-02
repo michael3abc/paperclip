@@ -156,16 +156,17 @@ export function seedIssueDetailProjections(
   }
 }
 
-export function getIssueCoreQueryOptions(queryClient: QueryClient, issueRef: string) {
+export function getIssueCoreQueryOptions(queryClient: QueryClient, issueRef: string, options?: { shareBootstrap?: boolean }) {
   return {
     queryKey: [...queryKeys.issues.detail(issueRef), "core"] as const,
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
       const key = [...queryKeys.issues.detail(issueRef), "core"];
       const read = () => issuesApi.getCore(issueRef, { signal });
       // The header shows a restored task at once, so its revalidation can
-      // wait for the page's chat bootstrap. Otherwise this small read keeps
+      // wait for the page's chat bootstrap. Agent Chats also share that read.
+      // Otherwise this small read keeps
       // the header from waiting on the larger bootstrap.
-      const issue = isRestoredSavedRead(queryClient, key)
+      const issue = options?.shareBootstrap || isRestoredSavedRead(queryClient, key)
         ? await readFromIssueChatBootstrap(queryClient, key, issueRef, (item) => item.issue, read)
         : await read();
       seedIssueDetailProjections(queryClient, issue, issueRef);
@@ -177,9 +178,28 @@ export function getIssueCoreQueryOptions(queryClient: QueryClient, issueRef: str
 export async function fetchIssueDetail(
   queryClient: QueryClient,
   issueRef: string,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; querySignal?: () => AbortSignal },
 ): Promise<Issue> {
-  const issue = options ? await issuesApi.get(issueRef, options) : await issuesApi.get(issueRef);
+  // Core/bootstrap has already authenticated these aliases. Route replacement
+  // (UUID -> identifier) must join the UUID query instead of sending a second
+  // full GET. Keep the outer ref's key for existing invalidation consumers;
+  // the canonical query owns account cache lifetime.
+  const known = queryClient.getQueriesData<Issue>({ queryKey: ISSUE_DETAIL_QUERY_PREFIX })
+    .map(([, value]) => value)
+    .find(value => value?.id && matchesIssueRef(value, [issueRef]));
+  if (known && known.id !== issueRef) {
+    return queryClient.fetchQuery({
+      queryKey: queryKeys.issues.detail(known.id),
+      queryFn: context => fetchIssueDetail(queryClient, known.id, { querySignal: () => context.signal }),
+      staleTime: 0,
+    });
+  }
+  const issue = options?.signal ? await issuesApi.get(issueRef, { signal: options.signal }) : await issuesApi.get(issueRef);
+  // Consume the Query signal only after transport completes: removing the
+  // UUID observer on route replacement must not abort the alias's shared read.
+  // Explicit cancellation/cache removal still aborts it; check before seeding
+  // aliases so a response from the previous account cannot recreate its cache.
+  options?.querySignal?.().throwIfAborted();
   seedIssueDetailProjections(queryClient, issue, issueRef);
   return seedIssueDetailCache(queryClient, issue, { issueRef });
 }
@@ -193,7 +213,7 @@ export function getIssueDetailQueryOptions(
 ) {
   return {
     queryKey: queryKeys.issues.detail(issueRef),
-    queryFn: ({ signal }: { signal?: AbortSignal }) => fetchIssueDetail(queryClient, issueRef, { signal }),
+    queryFn: (context: { signal: AbortSignal }) => fetchIssueDetail(queryClient, issueRef, { querySignal: () => context.signal }),
     placeholderData: getCachedIssueDetail(queryClient, issueRef, options?.placeholderIssue ?? undefined),
   };
 }
@@ -211,7 +231,7 @@ export function prefetchIssueDetail(
 
   return queryClient.prefetchQuery({
     queryKey: queryKeys.issues.detail(issueRef),
-    queryFn: () => fetchIssueDetail(queryClient, issueRef),
+    queryFn: context => fetchIssueDetail(queryClient, issueRef, { querySignal: () => context.signal }),
     staleTime: ISSUE_DETAIL_STALE_TIME_MS,
   });
 }
@@ -255,8 +275,9 @@ export function prefetchIssueDetailForNavigation(
   issueRef: string,
   options?: { issue?: Issue | null; history?: boolean },
 ) {
-  const fullHistory = queryClient.getQueryData(["issues", "history-expanded", issueRef]) === true
-    || queryClient.getQueryData<InstanceExperimentalSettings>(queryKeys.instance.experimentalSettings)?.enableClassicTaskInterface === true;
+  const conversation = !!options?.issue?.conversationAgentId;
+  const fullHistory = !conversation && (queryClient.getQueryData(["issues", "history-expanded", issueRef]) === true
+    || queryClient.getQueryData<InstanceExperimentalSettings>(queryKeys.instance.experimentalSettings)?.enableClassicTaskInterface === true);
   if (fullHistory) {
     return Promise.all([
       prefetchIssueDetail(queryClient, issueRef, options),
@@ -280,7 +301,7 @@ export function prefetchIssueDetailForNavigation(
   const history = !!options?.history && !coldChat;
   return Promise.all([
     queryClient.prefetchQuery({
-      ...getIssueCoreQueryOptions(queryClient, issueRef),
+      ...getIssueCoreQueryOptions(queryClient, issueRef, { shareBootstrap: conversation }),
       staleTime: ISSUE_COMMENTS_PREFETCH_STALE_TIME_MS,
     }),
     queryClient.prefetchQuery({
