@@ -521,9 +521,12 @@ export async function admitExplicitNativeContinuation(input: {
       (!taskRetry || await isPreDispatchExecutionWaitVerified(db, run));
     // An admission cancelled before dispatch has its own verified non-delivery
     // receipt; it must not wait for provider delivery evidence it cannot have.
+    // Liveness-first (Owner 2026-11-13, rule 1; same resolution as the Retry source
+    // check above, 23c0895526): Retry of a finished run with an unknown delivery
+    // outcome resends and the adapter adds the check-current-state note.
     if (taskRetry && run.id === taskRetry.sourceRunId && run.runtimeMode !== "native"
       && agentIsNative && !failedPreparation && !unusedAdmission)
-      return blocked("delivery_unknown", "The original input's delivery cannot be verified. Reconcile its receipt before retrying.");
+      return null;
     const sourceRunId = run.id;
     const strategyRequestId = input.taskRetryRequestId ?? input.queuedCommentRequestId ?? savedChatRequestId;
     const strategyEvidence = strategyRequestId && !Object.hasOwn(action.evidence, "systemRecovery")
@@ -680,7 +683,9 @@ export async function admitExplicitNativeContinuation(input: {
     if (retry && run.status === "cancelled" && !canContinueCancelledRun(run) && !cancelledStartup)
       return blocked("cancelled_by_operator", "Inspect the stopped run and send a new message to continue.");
     if (cancelledStartup) cancelledStartupIds.add(run.id);
-    if (run.runtimeMode !== "native" && !unusedAdmission && !legacyUserTurn && !cancelledStartup)
+    // Liveness-first (Owner 2026-11-13, rule 1; 23c0895526): an explicit Retry
+    // resends even when an earlier delivery's outcome is unknown.
+    if (run.runtimeMode !== "native" && !unusedAdmission && !legacyUserTurn && !cancelledStartup && !taskRetry)
       return blocked("delivery_unknown", "Reconcile the original provider delivery before retrying its input.");
     if (freshIntent && !await hasVerifiedWorkspaceRepair(db, run)) {
       const retained = await db.select({ id: environmentLeases.id }).from(environmentLeases).where(and(
