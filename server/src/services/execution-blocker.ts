@@ -338,7 +338,12 @@ const blockerIssueFields = {
 
 // Immutable SQL trees: compiling a query still binds its own parameters, while
 // both hold reads reuse the same large reconciliation/receipt expression.
-const effectiveBlockerPredicate = and(executionBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()));
+// Built on first use: its helpers live in modules that import this one, so a
+// module-level value would hit their uninitialized bindings at import time.
+let effectiveBlockerPredicateTree: SQL | undefined;
+function effectiveBlockerPredicate(): SQL {
+  return effectiveBlockerPredicateTree ??= and(executionBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()))!;
+}
 
 export async function getExecutionOwnershipBlocker(db: Db, companyId: string, issueId: string): Promise<ExecutionBlocker | null> {
   const ownership = await getConversationOwnershipBlocker(db, companyId, issueId);
@@ -366,7 +371,7 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
     db.select().from(issueRecoveryActions).where(and(
       eq(issueRecoveryActions.companyId, companyId),
       eq(issueRecoveryActions.sourceIssueId, issueId),
-      effectiveBlockerPredicate,
+      effectiveBlockerPredicate(),
       restoreHoldPredicate(),
     )).orderBy(desc(issueRecoveryActions.updatedAt)).limit(1),
   ]);
@@ -392,7 +397,7 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
       return db.select().from(issueRecoveryActions).where(and(
         eq(issueRecoveryActions.companyId, companyId),
         eq(issueRecoveryActions.sourceIssueId, issueId),
-        effectiveBlockerPredicate,
+        effectiveBlockerPredicate(),
         boundary ? or(gt(issueRecoveryActions.createdAt, boundary.createdAt), nativeExecutionRecoveryActionPredicate()) : undefined,
         options?.resumingNativeRunId ? not(ownNativeResumePredicate(options.resumingNativeRunId)) : undefined,
       )).orderBy(desc(issueRecoveryActions.updatedAt), desc(issueRecoveryActions.id)).limit(1);
