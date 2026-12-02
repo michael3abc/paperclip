@@ -1,6 +1,6 @@
 import express from "express";
 import request from "supertest";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockActivityService = vi.hoisted(() => ({
   list: vi.fn(),
@@ -119,6 +119,16 @@ async function requestApp(
 }
 
 describe("activity routes", () => {
+  // The first import of the middleware and route graph transforms and loads the
+  // whole server dependency tree once (about 30s cold). Do that one-time work
+  // here, under the hook timeout, so the first test's 30s timeout measures only
+  // route behavior. createApp still resets modules for every test, and no
+  // assertion below depends on this warm-up.
+  beforeAll(async () => {
+    await import("../middleware/index.js");
+    await import("../routes/activity.js");
+  }, 120_000);
+
   beforeEach(() => {
     for (const mock of Object.values(mockActivityService)) mock.mockReset();
     mockActivityService.withActorNames.mockImplementation(async (rows: unknown[]) => rows);
