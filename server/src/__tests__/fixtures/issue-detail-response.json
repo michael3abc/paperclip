@@ -3,6 +3,7 @@
   "companyId": "<id:1>",
   "conversationAgentId": null,
   "conversationUserId": null,
+  "conversationSlot": 1,
   "conversationState": null,
   "conversationSessionGeneration": 0,
   "conversationBoundaryCommentId": null,
@@ -219,6 +220,7 @@
       "pauseReason": null,
       "pausedAt": null,
       "executionWorkspacePolicy": null,
+      "workerPolicy": null,
       "archivedAt": null,
       "createdAt": "<time>",
       "updatedAt": "<time>",
@@ -276,5 +278,6 @@
     }
   ],
   "externalChannelBinding": null,
-  "createdFrom": null
+  "createdFrom": null,
+  "continuationCount": 0
 }
