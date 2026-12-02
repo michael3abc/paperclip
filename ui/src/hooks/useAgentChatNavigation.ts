@@ -1,6 +1,6 @@
 import { agentChatPath } from "@paperclipai/shared";
-import { preferredAgentChatSlot } from "@/lib/recent-agent-chats";
-import { useCallback, useEffect, useRef } from "react";
+import { recentAgentChatWarmupTargets, useRecentAgentChats, preferredAgentChatSlot } from "@/lib/recent-agent-chats";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import type { Agent, Issue } from "@paperclipai/shared";
@@ -12,11 +12,16 @@ import { mergeComposerRunSettings, type ComposerRunSettings } from "@/components
 import { useCompany } from "@/context/CompanyContext";
 import { useSidebar } from "@/context/SidebarContext";
 import { queryKeys } from "@/lib/queryKeys";
-import { useNavigate } from "@/lib/router";
+import { useLocation, useNavigate } from "@/lib/router";
 import { agentRouteRef } from "@/lib/utils";
+import { useWarmTaskDetailCode } from "./useWarmTaskDetailCode";
+import { useRecentTaskOpenWarmup } from "./useRecentTaskOpenWarmup";
+import { prefetchIssueDetailForNavigation } from "@/lib/issueDetailCache";
 import { useAgentChatEnabled } from "./useAgentChatEnabled";
 
 export function useAgentChatNavigation() {
+  const client = useQueryClient();
+  const location = useLocation();
   const { selectedCompanyId: companyId } = useCompany();
   const { enabled, loaded } = useAgentChatEnabled();
   const session = useQuery({ queryKey: queryKeys.auth.session, queryFn: () => authApi.getSession() });
@@ -29,7 +34,20 @@ export function useAgentChatNavigation() {
     queryKey: queryKeys.agentChats.list(companyId, userId), queryFn: () => agentChatsApi.list(companyId!),
     enabled: enabled && !!companyId && session.isSuccess,
   });
-  return { companyId, userId, enabled, loaded, agents, chats, session };
+  const recent = useRecentAgentChats(companyId ?? "", userId);
+  const recentKey = JSON.stringify(recent);
+  const targets = useMemo(() => companyId && session.isSuccess
+    ? recentAgentChatWarmupTargets(companyId, userId, chats.data ?? [], JSON.parse(recentKey) as string[]) : [],
+  [companyId, userId, session.isSuccess, chats.data, recentKey]);
+  useWarmTaskDetailCode(session.isSuccess && !!chats.data?.length);
+  useRecentTaskOpenWarmup({ companyId, userId, tasks: targets, navigationKey: location.key, limit: 5 });
+  const warmChat = useCallback((agent: Agent) => {
+    if (!companyId || !session.isSuccess) return;
+    const slot = preferredAgentChatSlot(companyId, userId, agent.id, chats.data ?? []);
+    const chat = chats.data?.find(item => item.conversationAgentId === agent.id && (item.conversationSlot ?? 1) === slot);
+    if (chat) void prefetchIssueDetailForNavigation(client, chat.id, { issue: chat, history: true });
+  }, [client, companyId, userId, chats.data, session.isSuccess]);
+  return { companyId, userId, enabled, loaded, agents, chats, session, warmChat };
 }
 
 /** Puts a resolved chat where the Chat pages read it, newest first in the list. */

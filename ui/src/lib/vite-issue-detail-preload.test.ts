@@ -10,7 +10,7 @@ function bootstrap(pathname: string, imports: Record<string, string[]> = {}, res
     type: "chunk", fileName: "assets/issue-detail-fixture.js", moduleIds: ["/app/src/pages/IssueDetail.tsx"],
     imports: imports["assets/issue-detail-fixture.js"] ?? [],
   }, ...Object.fromEntries(Object.entries(imports).filter(([fileName]) => fileName !== "assets/issue-detail-fixture.js").map(([fileName, dependencies]) => [fileName, {
-    type: "chunk", fileName, moduleIds: [], imports: dependencies,
+    type: "chunk", fileName, moduleIds: fileName === "assets/agent-chat.js" ? ["/app/src/pages/AgentChat.tsx"] : [], imports: dependencies,
   }])) } } as never) as { tag: string; children: string }[];
   const links: { rel: string; href: string; crossOrigin: string }[] = [];
   const fetches: unknown[][] = [];
@@ -31,7 +31,7 @@ function bootstrap(pathname: string, imports: Record<string, string[]> = {}, res
   } };
 }
 
-it.each(["/PAP/issues/PAP-1", "/PAP/issues/PAP-1/", "/issues/PAP-1", "/PAP/chats/helper"])("preloads a direct conversation at %s", pathname => {
+it.each(["/PAP/issues/PAP-1", "/PAP/issues/PAP-1/", "/issues/PAP-1", "/PAP/chats/helper", "/PAP/chats/helper/2", "/chats/helper/2"])("preloads a direct conversation at %s", pathname => {
   expect(bootstrap(pathname).links).toEqual([{ rel: "modulepreload", href: "/assets/issue-detail-fixture.js", crossOrigin: "" }]);
 });
 
@@ -89,8 +89,14 @@ it.each([["/PAP/issues/PAP-1", "PAP-1"], ["/issues/PAP-1/", "PAP-1"]])("starts t
   expect(page.win[EARLY_CHAT_BOOTSTRAP_GLOBAL]).toMatchObject({ ref });
 });
 
-it.each(["/PAP/chats/helper", "/PAP/issues", "/PAP/issues/all", "/PAP/inbox/mine"])("does not fetch chat data on a hard load of %s", pathname => {
+it.each(["/PAP/chats/helper", "/PAP/chats/helper/2", "/chats/helper/2", "/PAP/issues", "/PAP/issues/all", "/PAP/inbox/mine"])("does not fetch chat data on a hard load of %s", pathname => {
   const page = bootstrap(pathname);
   expect(page.fetches.filter(([url]) => String(url).includes("chat-bootstrap"))).toEqual([]);
   expect(page.win[EARLY_CHAT_BOOTSTRAP_GLOBAL]).toBeUndefined();
+});
+
+it("warms the lazy AgentChat chunk and its dependencies after the sidebar paints", () => {
+  const page = bootstrap("/PAP/inbox", { "assets/agent-chat.js": ["assets/issue-detail-fixture.js"] });
+  page.painted();
+  expect(page.fetches.map(([url]) => url)).toEqual(["/assets/issue-detail-fixture.js", "/assets/agent-chat.js"]);
 });

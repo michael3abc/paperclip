@@ -156,16 +156,17 @@ export function seedIssueDetailProjections(
   }
 }
 
-export function getIssueCoreQueryOptions(queryClient: QueryClient, issueRef: string) {
+export function getIssueCoreQueryOptions(queryClient: QueryClient, issueRef: string, options?: { shareBootstrap?: boolean }) {
   return {
     queryKey: [...queryKeys.issues.detail(issueRef), "core"] as const,
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
       const key = [...queryKeys.issues.detail(issueRef), "core"];
       const read = () => issuesApi.getCore(issueRef, { signal });
       // The header shows a restored task at once, so its revalidation can
-      // wait for the page's chat bootstrap. Otherwise this small read keeps
+      // wait for the page's chat bootstrap. Agent Chats also share that read.
+      // Otherwise this small read keeps
       // the header from waiting on the larger bootstrap.
-      const issue = isRestoredSavedRead(queryClient, key)
+      const issue = options?.shareBootstrap || isRestoredSavedRead(queryClient, key)
         ? await readFromIssueChatBootstrap(queryClient, key, issueRef, (item) => item.issue, read)
         : await read();
       seedIssueDetailProjections(queryClient, issue, issueRef);
@@ -255,8 +256,9 @@ export function prefetchIssueDetailForNavigation(
   issueRef: string,
   options?: { issue?: Issue | null; history?: boolean },
 ) {
-  const fullHistory = queryClient.getQueryData(["issues", "history-expanded", issueRef]) === true
-    || queryClient.getQueryData<InstanceExperimentalSettings>(queryKeys.instance.experimentalSettings)?.enableClassicTaskInterface === true;
+  const conversation = !!options?.issue?.conversationAgentId;
+  const fullHistory = !conversation && (queryClient.getQueryData(["issues", "history-expanded", issueRef]) === true
+    || queryClient.getQueryData<InstanceExperimentalSettings>(queryKeys.instance.experimentalSettings)?.enableClassicTaskInterface === true);
   if (fullHistory) {
     return Promise.all([
       prefetchIssueDetail(queryClient, issueRef, options),
@@ -280,7 +282,7 @@ export function prefetchIssueDetailForNavigation(
   const history = !!options?.history && !coldChat;
   return Promise.all([
     queryClient.prefetchQuery({
-      ...getIssueCoreQueryOptions(queryClient, issueRef),
+      ...getIssueCoreQueryOptions(queryClient, issueRef, { shareBootstrap: conversation }),
       staleTime: ISSUE_COMMENTS_PREFETCH_STALE_TIME_MS,
     }),
     queryClient.prefetchQuery({

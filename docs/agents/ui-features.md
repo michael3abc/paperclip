@@ -254,3 +254,20 @@ pages and completed/declared-only tracks do not poll. Relative ETA and update ag
 recalculate locally each minute. Empty documents, invalid records and read
 failures remain explicit in the Progress tab. No custom HTML, notifications,
 sidebar badges, migrations or automatic LRH declarations are added.
+
+## Agent Chat switching (HOM-889)
+
+The already-loaded personal agent-chat list feeds the existing recent-task warmup.
+After the page settles, it warms at most five recently visited agents' preferred
+saved Chat slots in visit order. Fresh, in-flight and background-preloaded (five
+minutes) entries share the existing account-scoped bootstrap cache. Drafts are
+never created by warmup. Sidebar rows, the agent picker/switcher and Chat tabs
+warm saved destinations on pointer hover, focus and press. Listing any saved
+Chat also warms the AgentChat lazy chunk and task-detail dependencies through
+`useWarmTaskDetailCode` and the existing build preload event.
+
+A persisted Agent Chat shares one bootstrap across its core and first-frame
+queries, including after a light header warmup. Each surface open starts it at
+most once; expiry while mounted leaves refreshes to the owning queries. Unsaved and onboarding Chats
+keep their existing paths. Conversation-only reads (comment-associated runs,
+earlier pages, documents and other metadata) remain separate when required.

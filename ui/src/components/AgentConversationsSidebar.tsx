@@ -19,7 +19,7 @@ const EMPTY_AGENTS: Agent[] = [];
 
 /** Account- and company-scoped data for the secondary chat navigation. */
 export function AgentConversationsSidebar({ compact = false, mobileSwitcher = false }: { compact?: boolean; mobileSwitcher?: boolean } = {}) {
-  const { companyId, userId, agents, chats, session } = useAgentChatNavigation();
+  const { companyId, userId, agents, chats, session, warmChat } = useAgentChatNavigation();
   const agentChatPins = useAgentChatPins();
   const unreadMessageCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -81,6 +81,7 @@ export function AgentConversationsSidebar({ compact = false, mobileSwitcher = fa
     return agentChatPins.orderedKeys.filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length));
   }, [companyId, agentChatPins.orderedKeys]);
   return <AgentConversationSidebar key={`${companyId}:${userId}`} agents={orderedAgents} availableAgents={roster}
+    onWarm={warmChat}
     compact={compact}
     mobileSwitcher={mobileSwitcher}
     existingChatAgentIds={existingChatAgentIds}

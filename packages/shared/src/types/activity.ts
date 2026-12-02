@@ -11,6 +11,7 @@ export interface ActivityEvent {
   agentId: string | null;
   runId: string | null;
   responsibleUserId?: string | null;
+  /** Recent and comment-inputs views omit currentReferencedIssues; full activity retains it. */
   details: Record<string, unknown> | null;
   createdAt: Date;
 }

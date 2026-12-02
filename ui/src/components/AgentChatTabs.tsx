@@ -8,6 +8,7 @@ import { Link, useNavigate } from "@/lib/router";
 import { agentRouteRef, cn } from "@/lib/utils";
 import { agentDetailHref } from "@/pages/agent-detail-navigation";
 import { queryKeys } from "@/lib/queryKeys";
+import { prefetchIssueDetailForNavigation } from "@/lib/issueDetailCache";
 import { recordAgentChatVisit } from "@/lib/recent-agent-chats";
 import { CoordinatorAgentSwitcher } from "./CoordinatorAgentSwitcher";
 import { Button } from "./ui/button";
@@ -92,6 +93,10 @@ function MainChatTabs({ agent, currentSlot, currentIssue }: { agent: Agent; curr
         const reason = chat?.conversationCloseDisabledReason ?? (busy ? "此 Chat 有排隊或執行中的 run，請先按 Stop。" : chat?.hasLiveChildTasks ? "此 Chat 交辦的 task 尚未結束。" : null);
         return <div key={slot} className={cn("flex shrink-0 items-center gap-1 rounded-md", slot === currentSlot ? "bg-accent text-accent-foreground" : "text-muted-foreground")}>
           <Link to={agentChatPath(agentRouteRef(agent), slot)} aria-current={slot === currentSlot ? "page" : undefined}
+            onPointerEnter={() => { if (chat) void prefetchIssueDetailForNavigation(client, chat.id, { issue: chat, history: true }); }}
+            onFocus={() => { if (chat) void prefetchIssueDetailForNavigation(client, chat.id, { issue: chat, history: true }); }}
+            onClick={() => { if (chat) void prefetchIssueDetailForNavigation(client, chat.id, { issue: chat, history: true }); }}
+            onPointerDown={() => { if (chat) void prefetchIssueDetailForNavigation(client, chat.id, { issue: chat, history: true }); }}
             title={chat?.title ?? `Chat ${slot}`} className="flex items-center gap-1 rounded-md px-2 py-1 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             {busy && <Loader2 aria-label="執行中" className="size-3 animate-spin motion-reduce:animate-none" />}
             <span className="whitespace-nowrap">Chat {slot}</span>

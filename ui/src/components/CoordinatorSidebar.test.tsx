@@ -13,7 +13,8 @@ import { queryKeys } from "@/lib/queryKeys";
 import { PrimaryAgentPresentationProvider } from "./primary-agent/PrimaryAgentPresentation";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-type FixtureAgent = { id: string; name: string; role: Agent["role"]; urlKey?: string; icon?: string | null; status: string; adapterType?: string };
+type FixtureAgent = { companyId?: string; id: string; name: string; role: Agent["role"]; urlKey?: string; icon?: string | null; status: string; adapterType?: string };
+const warmChat = vi.hoisted(() => vi.fn());
 const fixture = vi.hoisted(() => { const openWork = vi.fn(); return ({ attention: vi.fn(), summary: vi.fn(), openNewIssue: vi.fn(), ensureChat: vi.fn(), listMemberships: vi.fn(), refetchAgents: vi.fn(), liveRuns: vi.fn(), openWork, projectTasks: openWork, pathname: "/COO/issues", collapsed: false, userId: "reviewer" as string | null, search: "", recentTasks: [] as Array<Record<string, unknown>>, taskSummaries: [] as Array<Record<string, unknown>>, projects: [] as Array<Record<string, unknown>>, enableCases: false, enableResponsibilities: false,
   preferences: vi.fn(), pushToast: vi.fn(),
   chats: [] as Array<{ id?: string; isUnreadForMe: boolean; conversationAgentId?: string; conversationSlot?: number; conversationState?: "active" | "waiting" | null; updatedAt?: string; hasLiveChildTasks?: boolean; hasRunningSubagents?: boolean; runningSubagentsUntil?: string | null }>,
@@ -21,7 +22,7 @@ const fixture = vi.hoisted(() => { const openWork = vi.fn(); return ({ attention
   agents: [] as FixtureAgent[], agentsState: {} as { isError?: boolean; isPending?: boolean; fetchStatus?: string } }); });
 
 vi.mock("@/hooks/useAgentChatNavigation", () => ({ useAgentChatNavigation: () => ({
-  companyId: "company", userId: fixture.userId,
+  companyId: "company", userId: fixture.userId, warmChat,
   agents: { data: fixture.agentsState.isError || fixture.agentsState.isPending ? undefined : fixture.agents, refetch: fixture.refetchAgents, ...fixture.agentsState },
   chats: { data: fixture.chats }, session: { isSuccess: true },
 }) }));
@@ -212,6 +213,22 @@ describe("Coordinator task creation", () => {
     await act(async () => button!.click());
     expect(fixture.openNewIssue).toHaveBeenCalledOnce();
   });
+});
+
+it.each(["mouseover", "focusin", "pointerdown", "click"])("warms pinned, recent and agent sidebar Chat links on %s", async event => {
+  fixture.primaryAgentId = "agent";
+  fixture.agents = [{ id: "agent", companyId: "company", name: "CTO", role: "cto", urlKey: "cto", status: "idle" }];
+  fixture.chats = [{ id: "chat", conversationAgentId: "agent", isUnreadForMe: false, updatedAt: "2026-12-02T00:00:00Z" }];
+  localStorage.setItem("paperclip.coordinator.pinned-nav.v1:reviewer", JSON.stringify(["agent-chat:company:agent"]));
+  await renderSidebar();
+  const links = [...container.querySelectorAll<HTMLAnchorElement>('a[href="/chats/cto"]')];
+  expect(links.length).toBeGreaterThanOrEqual(3);
+  for (const link of links) {
+    warmChat.mockClear();
+    link.addEventListener("click", e => e.preventDefault());
+    await act(async () => link.dispatchEvent(new Event(event, { bubbles: true, cancelable: true })));
+    expect(warmChat).toHaveBeenCalledWith(fixture.agents[0]);
+  }
 });
 
 describe("Coordinator pinned pages", () => {

@@ -26,6 +26,7 @@ export interface AgentConversationSidebarProps {
   error?: Error | null;
   onRetry?: () => void;
   initialSearch?: string;
+  onWarm?: (agent: Agent) => void;
   onSelect?: (agent: Agent, signal?: AbortSignal) => void | Promise<void>;
   onBrowse?: () => void;
   onAddChat?: (agent: Agent, signal?: AbortSignal) => void | Promise<void>;
@@ -42,7 +43,7 @@ const NO_PINNED_AGENTS: readonly string[] = [];
 const contactRowClassName = "agent-pin-row agent-contact-pin-row group/agent-pin relative rounded-md";
 
 /** Searchable navigation for one conversation per agent. */
-export function AgentConversationSidebar({ agents, compact = false, mobileSwitcher = false, existingChatAgentIds, availableAgents = agents, activeId, activeAgent: providedActiveAgent, previews = {}, unreadAgentIds = [], unreadMessageCounts, loading = false, error, onRetry, initialSearch = "", onSelect, onBrowse, onAddChat, historyLoading, historyError, onRetryHistory, onCreateAgent, renderAgentAction, pinnedAgentIds = NO_PINNED_AGENTS, onReorderPins }: AgentConversationSidebarProps) {
+export function AgentConversationSidebar({ agents, compact = false, mobileSwitcher = false, existingChatAgentIds, availableAgents = agents, activeId, activeAgent: providedActiveAgent, previews = {}, unreadAgentIds = [], unreadMessageCounts, loading = false, error, onRetry, initialSearch = "", onWarm, onSelect, onBrowse, onAddChat, historyLoading, historyError, onRetryHistory, onCreateAgent, renderAgentAction, pinnedAgentIds = NO_PINNED_AGENTS, onReorderPins }: AgentConversationSidebarProps) {
   const navigate = useNavigate();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [search, setSearch] = useState(initialSearch);
@@ -97,6 +98,7 @@ export function AgentConversationSidebar({ agents, compact = false, mobileSwitch
     </Button>
   ) : undefined;
   const picker = <AgentChatPicker agents={compact || mobileSwitcher ? agents : availableAgents} open={pickerOpen} onOpenChange={setPickerOpen}
+    onWarm={onWarm}
     trigger={pickerTrigger}
     unreadMessageCounts={unreadMessageCounts}
     existingChatAgentIds={existingChatAgentIds ?? agents.map(agent => agent.id)} loading={loading} error={error} onRetry={onRetry}
@@ -170,7 +172,10 @@ export function AgentConversationSidebar({ agents, compact = false, mobileSwitch
           const content = <><Link to={`/chats/${encodeURIComponent(agent.status === "terminated" ? agent.id : agentRouteRef(agent))}`}
           aria-current={activeId === agent.id ? "page" : undefined}
           title={`${agent.name}${agent.title ? ` · ${agent.title}` : ""}`}
-          onClick={event => { if (onSelect) { event.preventDefault(); onSelect(agent); } }}
+          onPointerEnter={() => onWarm?.(agent)}
+          onFocus={() => onWarm?.(agent)}
+          onPointerDown={() => onWarm?.(agent)}
+          onClick={event => { onWarm?.(agent); if (onSelect) { event.preventDefault(); onSelect(agent); } }}
           className={cn("agent-contact-row flex min-w-0 items-center gap-3 rounded-md px-2.5 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring", renderAgentAction && hasUnread && "pr-12", canReorder && "pr-20", activeId === agent.id ? "bg-accent text-accent-foreground" : "group-hover/agent-pin:bg-accent/60 group-focus-within/agent-pin:bg-accent/60")}>
           <AgentAvatar agent={agent} size={40} />
           <span className="agent-pin-text flex min-w-0 flex-1 flex-col gap-0.5">

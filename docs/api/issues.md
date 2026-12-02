@@ -721,3 +721,11 @@ Chat 1, queued/running/scheduled-retry execution, or unfinished current-session
 handoffs/direct children. It clears `conversationAgentId`, `conversationUserId`
 and `conversationState`, keeps `conversationSlot`/assignee/history, and completes
 the task. Missing/foreign-owner Chats return 404. Invalid slots return 400.
+
+### Compact activity projections
+
+`GET /api/issues/:id/activity?view=recent` and `view=comment-inputs` omit
+`details.currentReferencedIssues`, while preserving `addedReferencedIssues`,
+`removedReferencedIssues` and all other details. Single-issue and company batch
+`chat-bootstrap` responses use these same projections. The full activity endpoint
+(without `view`) and stored activity records retain the complete details.

@@ -18,14 +18,18 @@ export function preloadIssueDetail(): Plugin {
         for (const imported of chunks.get(fileName)?.imports ?? []) visit(imported);
       };
       visit(issueDetail.fileName);
+      const agentChat = [...chunks.values()].find(chunk => chunk.moduleIds.some(id => id.endsWith("/src/pages/AgentChat.tsx")));
+      if (agentChat) visit(agentChat.fileName);
       return [{
         tag: "script",
         injectTo: "head-prepend",
         children: `(() => {
           const isDetail = pathname => {
             const parts = pathname.split("/").filter(Boolean);
+            const chat = parts[0] === "chats" ? parts.slice(1) : parts[1] === "chats" ? parts.slice(2) : null;
+            if (chat) return chat.length === 1 || (chat.length === 2 && /^[1-9][0-9]*$/.test(chat[1]));
             const route = parts.length === 3 ? parts[1] : parts.length === 2 ? parts[0] : null;
-            return route === "chats" || (route === "issues" && !["all", "active", "backlog", "done", "recent"].includes(parts[parts.length - 1]));
+            return (route === "issues" && !["all", "active", "backlog", "done", "recent"].includes(parts[parts.length - 1]));
           };
           const append = href => {
             const link = document.createElement("link");
@@ -39,9 +43,9 @@ export function preloadIssueDetail(): Plugin {
             if (requested) return;
             requested = true;
             if (speculative) {
-              void fetch(${JSON.stringify(`/${issueDetail.fileName}`)}, { credentials: "same-origin", cache: "force-cache", priority: "low" }).then(async response => {
+              for (const href of ${JSON.stringify([...dependencies].map(fileName => `/${fileName}`))}) void fetch(href, { credentials: "same-origin", cache: "force-cache", priority: "low" }).then(async response => {
                 await response.arrayBuffer();
-                if (response.ok && response.headers.get("cache-control")?.split(",").some(value => value.trim().toLowerCase() === "immutable")) append(${JSON.stringify(`/${issueDetail.fileName}`)});
+                if (response.ok && response.headers.get("cache-control")?.split(",").some(value => value.trim().toLowerCase() === "immutable")) append(href);
               }).catch(() => {});
               return;
             }

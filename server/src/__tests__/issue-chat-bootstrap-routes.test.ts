@@ -71,7 +71,7 @@ describeEmbeddedPostgres("task chat bootstrap", () => {
     await ctx.db.insert(activityLog).values([
       ...comments.map((comment) => ({
         companyId, actorType: "user", actorId: options.userId, action: "issue.comment_added",
-        entityType: "issue", entityId: issueId, details: { commentId: comment.id }, createdAt: comment.createdAt,
+        entityType: "issue", entityId: issueId, details: { commentId: comment.id, currentReferencedIssues: [{ id: "ref-current" }], addedReferencedIssues: [{ id: "ref-added" }], removedReferencedIssues: [{ id: "ref-removed" }] }, createdAt: comment.createdAt,
       })),
       { companyId, actorType: "user", actorId: options.userId, action: "issue.updated", entityType: "issue", entityId: issueId, details: { status: "in_progress" } },
     ]);
@@ -125,6 +125,17 @@ describeEmbeddedPostgres("task chat bootstrap", () => {
       const expected = await singleEndpoints(server, task.issueId);
       expect(Object.keys(item).sort()).toEqual(["ref", ...Object.keys(expected)].sort());
       for (const [field, value] of Object.entries(expected)) expect(item[field], field).toEqual(value);
+      for (const activity of [...item.recentActivity, ...item.commentInputFacts].filter(row => row.action === "issue.comment_added")) {
+        expect(activity.details).not.toHaveProperty("currentReferencedIssues");
+        expect(activity.details.addedReferencedIssues).toEqual([{ id: "ref-added" }]);
+        expect(activity.details.removedReferencedIssues).toEqual([{ id: "ref-removed" }]);
+      }
+      const fullActivity = await request(server).get(`/api/issues/${task.issueId}/activity`);
+      expect(fullActivity.body.find((row: { action: string; details: Record<string, unknown> }) => row.action === "issue.comment_added").details.currentReferencedIssues).toEqual([{ id: "ref-current" }]);
+      const singleBootstrap = await request(server).get(`/api/issues/${task.issueId}/chat-bootstrap`);
+      expect(singleBootstrap.status).toBe(200);
+      expect(singleBootstrap.body.recentActivity).toEqual(item.recentActivity);
+      expect(singleBootstrap.body.commentInputFacts).toEqual(item.commentInputFacts);
       // The fixture exercises every field, so equality is not vacuous.
       expect(item.recentComments.comments.length).toBeGreaterThan(0);
       expect(item.commentInputFacts.length).toBe(item.recentComments.comments.length);

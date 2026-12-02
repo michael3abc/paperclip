@@ -14,7 +14,7 @@ import { agentRouteRef } from "@/lib/utils";
  * The production chat controller persists it only when the user sends. */
 export function CoordinatorAgentSwitcher({ agent }: { agent: Agent }) {
   const [open, setOpen] = useState(false);
-  const { agents, chats, companyId, userId } = useAgentChatNavigation();
+  const { agents, chats, companyId, userId, warmChat } = useAgentChatNavigation();
   const navigate = useNavigate();
   const chatAgentIds = useMemo(() => {
     const existing: string[] = [];
@@ -43,7 +43,8 @@ export function CoordinatorAgentSwitcher({ agent }: { agent: Agent }) {
       onRetry={() => { void agents.refetch(); }}
       existingChatAgentIds={chatAgentIds.existing}
       unreadMessageCounts={chatAgentIds.unread}
-      onSelect={next => { navigate(agentChatPath(agentRouteRef(next), preferredAgentChatSlot(companyId!, userId, next.id, chats.data ?? []))); }}
+      onWarm={warmChat}
+      onSelect={next => { warmChat(next); navigate(agentChatPath(agentRouteRef(next), preferredAgentChatSlot(companyId!, userId, next.id, chats.data ?? []))); }}
     />
   );
 }
