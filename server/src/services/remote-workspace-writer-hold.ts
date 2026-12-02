@@ -105,8 +105,8 @@ export function remoteWorkspaceHoldRefusesStart(hold: RemoteWorkspaceWriterHold,
 
 /**
  * Who still holds a remote workspace through its recorded writer run, other
- * than `runId`. A running writer holds it. An ended writer keeps holding it
- * until its save and sandbox release settle. `unattributed` is a hold whose
+ * than `runId`. A running writer holds it. A terminal writer releases its gate immediately;
+ * an explicit board preservation hold or accepted unsaved result stays protected. `unattributed` is a hold whose
  * writer cannot be named (no run or task); `free` means another run may
  * become the writer. Workspace reservation and the parked workspace wait read
  * this one rule, so a wait never ends before reservation would succeed.
@@ -125,6 +125,20 @@ export async function readRemoteWorkspaceWriterHold(tx: Db, input: {
     finishedAt: heartbeatRuns.finishedAt, ownerFenceHeld: runOwnerFenceHeldSql(),
   }).from(heartbeatRuns).where(and(
     eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, authority.writerRunId)));
+  if (prior && TERMINAL_RUN_STATUSES.includes(prior.status)) {
+    // Liveness-first: a terminal writer is not an admission gate. Keep explicit
+    // board-owned preservation and accepted unsaved results separate from it.
+    const [finalizer] = authority.dirty ? await tx.select({ phase: nativeRunFinalizations.phase,
+      resultId: nativeRunFinalizations.resultId }).from(nativeRunFinalizations).where(and(
+      eq(nativeRunFinalizations.companyId, companyId), eq(nativeRunFinalizations.runId, authority.writerRunId))) : [];
+    const boardHolds = authority.dirty ? await tx.select({ status: issueRecoveryActions.status,
+      evidence: issueRecoveryActions.evidence }).from(issueRecoveryActions).where(and(
+      eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.ownerType, "board"),
+      or(sql`${issueRecoveryActions.evidence}->>'runId' = ${authority.writerRunId}`,
+        sql`${issueRecoveryActions.evidence}->>'sourceRunId' = ${authority.writerRunId}`))) : [];
+    if (!(finalizer?.resultId && finalizer.phase !== "committed")
+      && !writerHasBlockingHold(boardHolds, authority.writerRunId)) return { kind: "free" };
+  }
   const writerIssueId = prior ? prior.nativeIssueId ?? prior.issueId ?? prior.contextIssueId : null;
   const [writerIssue] = writerIssueId ? await tx.select({ id: issues.id, identifier: issues.identifier }).from(issues)
     .where(and(eq(issues.companyId, companyId), eq(issues.id, canonicalExecutionUuid(sql`${writerIssueId}::text`)))) : [];

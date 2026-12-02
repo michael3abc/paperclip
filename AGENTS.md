@@ -127,7 +127,7 @@ If you change schema/API behavior, update all impacted layers:
 - Approval gates for governed actions
 - Budget hard-stop auto-pause behavior
 - Activity logging for mutating actions
-- A terminal run status releases every gate (workspace, holders, slots, retirement); stop evidence is collected best-effort in the background and never blocks admission or dispatch.
+- A terminal run status releases every gate (workspace, holders, slots, retirement), including remote writer admission. Writer-only legacy board escalations settle with one durable continuation; explicit Owner controls and board-owned unsaved-file export protection remain. Stop evidence is collected best-effort in the background and never blocks admission or dispatch.
 - External Runner reads classified by the server settle definite failures as tool errors. An unknown mutation outcome does not block: the run is resent with the liveness-first prefix so the agent checks current state before repeating it.
 - The system never sets an agent pause, `needs_attention`, `uncertain` or an Owner-intervention requirement; only the Owner pauses or cancels.
 

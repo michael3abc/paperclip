@@ -246,6 +246,8 @@ function makeAgent(overrides: Partial<Agent> = {}): Agent {
     title: null,
     icon: null,
     status: "idle",
+    lifecycleState: "ready",
+    lifecycleVersion: 1,
     reportsTo: null,
     capabilities: null,
     adapterType: "codex_local",
@@ -1125,6 +1127,7 @@ describe("AgentConfigForm environment selector", () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     mockEnvironmentsApi.probe.mockReset();
     mockAgentsApi.qualifyRunner.mockReset();
+    mockAgentsApi.get.mockReset().mockResolvedValue(makeAgent());
     mockAdaptersApi.list.mockReset().mockResolvedValue([{ type: "codex_local", supportedRunners: ["legacy", "paperclip"], defaultRunner: "legacy" }]);
     mockAgentsApi.adapterModels.mockResolvedValue([]);
     mockAgentsApi.detectModel.mockResolvedValue(null);
