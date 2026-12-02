@@ -1430,7 +1430,13 @@ describe("automatic retained workspace recovery", () => {
       const [registered] = await db.select().from(issueRecoveryActions).where(and(eq(issueRecoveryActions.companyId, f.companyId),
         sql`${issueRecoveryActions.evidence}->>'runId' = ${f.runId}`));
       expect(registered).toBeDefined();
-      expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.companyId))).toHaveLength(3);
+      // Liveness-first (rules 1 and 2): the Retry's successor is queued at once,
+      // even though the later failed preparation's cleanup and delivery evidence are
+      // open. Only an open board hold on the saved files keeps the Retry waiting for
+      // the automatic workspace recovery (data preservation, rule 7).
+      const retryRuns = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.companyId));
+      expect(retryRuns).toHaveLength(scenario.includes("existing_hold") ? 3 : 4);
+      expect(retryRuns.filter(candidate => candidate.status === "queued")).toHaveLength(scenario.includes("existing_hold") ? 0 : 1);
       f.actionId = f.input.actionId = registered.id;
       await Promise.all(await reconcileRetainedWorkspaces(db, f.environmentRuntime, async () => {}) ?? []);
     }
@@ -1455,8 +1461,9 @@ describe("automatic retained workspace recovery", () => {
     expect(await readFile(path.join(f.host, "newer.txt"), "utf8")).toBe("newer local work\n");
     expect(await run(f.runId)).toMatchObject({ status, errorCode: scenario === "initial" ? "setup_failed" : "execution_interrupted",
       runnerProfileJson: { remoteWorkspace: { state: "saved", snapshotId: saved!.snapshotId } } });
+    // The queued Retry successor owns its own wake and the Retry request coalesces into it.
     expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId)))
-      .toHaveLength(retryRequestId ? 1 : 0);
+      .toHaveLength(retryRequestId ? (scenario.includes("existing_hold") ? 1 : 2) : 0);
     expect(await db.select().from(nativeRunResults).where(eq(nativeRunResults.runId, f.runId))).toHaveLength(0);
     expect(await db.select().from(costEvents).where(eq(costEvents.companyId, f.companyId))).toHaveLength(0);
     expect(await db.select().from(workspaceOperations).where(and(eq(workspaceOperations.heartbeatRunId, f.runId),
@@ -1468,9 +1475,25 @@ describe("automatic retained workspace recovery", () => {
     const [settledLease] = await db.select().from(environmentLeases).where(eq(environmentLeases.id, f.lease.id));
     if (retryRequestId) {
       expect(settledLease).toMatchObject({ status: "released", leasePolicy: "reuse_by_environment" });
-      // Cleanup cannot certify non-delivery of the later failed preparation.
-      // First retain its Retry without a run, then supply the independent
-      // host error + durable measurement receipts required by the new gate.
+      if (!scenario.includes("existing_hold")) {
+        // Liveness-first (rules 1 and 2): the Retry's successor was queued before the
+        // recovery finished, and neither cleanup nor the unknown delivery of the later
+        // failed preparation holds it. Re-driving the Retry never creates a second run.
+        await heartbeatService(db).resumeTaskRetry(f.companyId, retryRequestId);
+        await heartbeatService(db).resumeTaskRetry(f.companyId, retryRequestId);
+        const resent = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "queued")));
+        expect(resent).toHaveLength(1);
+        // The later preparation never owned a workspace of its own; the saved files stay
+        // with the execution workspace's committed snapshot, not a replayed preparation.
+        expect(await readFreshWorkspaceReadiness(db, resent[0])).toMatchObject({ mode: "fresh_isolated_workspace",
+          sourceRunId: resent[0].contextSnapshot?.previousRunId });
+        expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0]).toMatchObject({ executionWorkspaceId: workspaceId });
+        expect((await run(f.runId)).resultJson).toMatchObject({ originalDiagnostic: true });
+        expect(f.runtime.resumeRunLease).toHaveBeenCalledTimes(1);
+        return;
+      }
+      // An open board hold keeps the Retry without a run until its preparation
+      // failure has the independent host error + durable measurement receipts.
       await heartbeatService(db).resumeTaskRetry(f.companyId, retryRequestId);
       expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
         eq(heartbeatRuns.status, "queued")))).toHaveLength(0);
@@ -1494,8 +1517,10 @@ describe("automatic retained workspace recovery", () => {
         return;
       }
       expect(queued).toHaveLength(1);
-      expect(await readFreshWorkspaceReadiness(db, queued[0]))
-        .toMatchObject({ mode: "resume_preserved_workspace", preservationReceiptId: expect.any(String) });
+      // Once its preparation failure is certified, the held Retry starts like the
+      // unheld ones: a fresh isolated workspace, with the saved files in the snapshot.
+      expect(await readFreshWorkspaceReadiness(db, queued[0])).toMatchObject({ mode: "fresh_isolated_workspace",
+        sourceRunId: later.id });
       expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0]).toMatchObject({ executionWorkspaceId: workspaceId });
       expect((await run(f.runId)).resultJson).toMatchObject({ originalDiagnostic: true });
       expect(f.runtime.resumeRunLease).toHaveBeenCalledTimes(1);
