@@ -14,7 +14,7 @@ import { transientFailureNoticeKey } from "./transient-failure-notice.js";
 
 describe("liveness-first run failure classification", () => {
   it("classifies upstream setup, native hello and prompt hook failures centrally", () => {
-    for (const code of ["workspace_storage_pending", "codex_hello_probe_timeout", "opencode_hello_probe_timeout", "codex_hello_probe_timed_out", "harness_probe_timed_out"]) {
+    for (const code of ["workspace_storage_pending", "remote_workspace_writer_pending", "codex_hello_probe_timeout", "opencode_hello_probe_timeout", "codex_hello_probe_timed_out", "harness_probe_timed_out"]) {
       expect(classifyRunFailure(code), code).toBe("transient");
       expect(shouldAutoRetryRunFailure(code, 500), code).toBe(true);
     }

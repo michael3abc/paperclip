@@ -154,6 +154,12 @@ policy must not require a Core code change. See
 Apply Telemetry, Observability and run-log review by file path, not word matches;
 see `rules/data-paths.mdc` and `docs/agents/platform-notes.md` for paths and review levels.
 
+Antigravity Runner uses upstream `agy acp` 1.5.19 without an
+`ANTIGRAVITY_HARNESS_PATH` helper declaration (HOM-904 main decision).
+Keep the generic verified helper mechanism and its tests; `agy_local` shared
+host workers retain their own PATH command and subscription policy. See
+`doc/DEVELOPING.md` for callback semantics and the Sunday live-acceptance gap.
+
 ## 6. Database Change Workflow
 
 Fork migration compatibility checks compare SQL blobs at ancestor merge bases of

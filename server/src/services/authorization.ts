@@ -371,7 +371,7 @@ type IssueAuthorizationRow = {
   originId: string | null;
 };
 
-function evaluateAuthorizationPolicyForAssignment(
+export function evaluateAuthorizationPolicyForAssignment(
   policy: Record<string, unknown> | null | undefined,
   label: string,
 ): AssignmentPolicyEffect {

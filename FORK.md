@@ -72,7 +72,7 @@ Bridge main agents support personal numbered Chat tabs capped by their own
 `heartbeat.maxConcurrentRuns`. Default/onboarding/proactive delivery remains on
 Chat 1. Secondary Chats close into ordinary done tasks after execution/handoff
 checks; records and assignees remain intact. Agent sidebar rows aggregate slots.
-Migration `0526_fresh_morg.sql` adds a positive default-1 `conversation_slot` and
+Migration `0527_fresh_morg.sql` adds a positive default-1 `conversation_slot` and
 replaces upstream's three-column `issues_conversation_identity_idx` with
 `issues_conversation_slot_identity_idx` over company/agent/person/slot. The new
 index builds before the old one drops; prior-release inserts keep slot-1
@@ -671,3 +671,19 @@ contracts while integrating headless channels, SDK/pc CLI, onboarding and recove
 fixes. Migration hashes and conflict choices are recorded in HOM-875
 `sync-decisions`. Sunday release must add the reviewed services renumber profile;
 this integration neither changes services nor deploys.
+
+## 2026-12-03 upstream integration (HOM-904)
+
+Thursday integration only; not merged into michael/main.
+Starting from HOM-875 `47142e47a4`, merge main `76078a1505` (+11 commits),
+then fixed upstream `f5f47b1ec4` (+34 since `b63445c8f1`). Upstream migration
+0513 keeps its filename and bytes; the fourteen fork migrations move to
+0514–0527 without SQL or journal timestamp changes.
+
+Upstream agy acp 1.5.19 replaces fork Antigravity helper fix `3f59410b8d`.
+The generic helper mechanism remains without a current provider user;
+`agy_local`, shared host CLI workers and subscription bindings retain their
+existing policy. No host binary change or live sign-in is part of this sync.
+Sunday release acceptance must include sign-in and one native Linux x64
+Antigravity turn using the 1.5.19 closure. Detailed decisions, migration hashes
+and verification receipts are in HOM-904's `sync-decisions` document.

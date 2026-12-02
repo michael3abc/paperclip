@@ -2183,6 +2183,7 @@ export {
   COMPANY_SEARCH_MAX_TOKENS,
   type CompanySearchExtractQuery,
   type CompanySearchQuery,
+  MAX_ISSUE_KV_LABELS,
   createIssueSchema,
   issueSummariesQuerySchema,
   issueChatBootstrapQuerySchema,
@@ -2497,6 +2498,8 @@ export {
   connectionTokenSubjectSchema,
   startConnectionAuthorizationSchema,
   createConnectionGrantDelegationSchema,
+  replaceDedicatedAccountAgentsSchema,
+  DEDICATED_ACCOUNT_SHARE_LIMIT,
   replaceConnectionGrantMembersSchema,
   toolConnectionTestCallSchema,
   toolPolicyTestRequestSchema,
@@ -2589,6 +2592,7 @@ export {
   type UpdateToolMcpGateway,
   type ConnectionTokenRequestInput,
   type CreateConnectionGrantDelegation,
+  type ReplaceDedicatedAccountAgents,
   type ReplaceConnectionGrantMembersInput,
   type ImportMcpJson,
   type ToolPolicyTestRequestInput,
@@ -2895,6 +2899,9 @@ export {
   getEnvironmentCapabilities,
   environmentSupportsLoginPty,
   environmentLoginRequiresAgent,
+  preferredLoginEnvironmentId,
+  pluginLoginChoices,
+  type PluginLoginTarget,
   getAdapterEnvironmentSupport,
   isEnvironmentDriverSupportedForAdapter,
   isSandboxProviderSupportedForAdapter,
@@ -3239,5 +3246,6 @@ export * from "./agent-setup-progress.js";
 export { antigravitySwarmAvailable, antigravitySwarmWorkModeAllows, isAntigravityAgent, parseLeadingUserCommand, SWARM_REQUEST_MAX_CHARS, type LeadingUserCommand } from "./leading-user-command.js";
 export * from "./cloud-inference.js";
 export * from "./progress.js";
+export * from "./onboarding-telemetry.js";
 export * from "./upstream-failure-codes.js";
 export * from "./headless/index.js";

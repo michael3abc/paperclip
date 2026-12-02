@@ -48,6 +48,7 @@ export const TRANSIENT_RUN_FAILURE_CODES: ReadonlySet<string> = new Set<string>(
   "session_authority_busy",
   "remote_workspace_prepare_timeout",
   "workspace_storage_pending",
+  "remote_workspace_writer_pending",
   "codex_hello_probe_timeout",
   "opencode_hello_probe_timeout",
   "codex_hello_probe_timed_out",

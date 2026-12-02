@@ -4984,6 +4984,42 @@ describe("subtractPersistedOverlay", () => {
     });
   });
 
+  it("holds the connection test while the agent is set up for its saved environment", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const agent = makeAgent({ defaultEnvironmentId: "sandbox-1", status: "paused", lifecycleState: "resuming" });
+    mockAgentsApi.get.mockResolvedValue(agent);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <ToastProvider>
+            <TooltipProvider>
+              <AgentConfigForm mode="edit" agent={agent} onSave={vi.fn()} hidePromptTemplate showAdapterTypeField={false}
+                showAdapterTestEnvironmentButton compactTestFeedback />
+            </TooltipProvider>
+          </ToastProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushReact();
+    const testButton = () => container.querySelector<HTMLButtonElement>('section[aria-label="Runtime test"] button');
+    expect(container.querySelector('section[aria-label="Runtime test"] h3')?.textContent).toBe("Test your agent");
+    expect(testButton()).toMatchObject({ disabled: true, textContent: "Run test" });
+    expect(testButton()?.querySelector("svg.animate-spin")).toBeNull();
+    await act(async () => { testButton()?.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(mockAgentsApi.testEnvironment).not.toHaveBeenCalled();
+
+    await act(async () => {
+      queryClient.setQueryData([...queryKeys.agents.detail(agent.id), "lifecycle", agent.companyId],
+        { ...agent, status: "idle", lifecycleState: "ready" });
+    });
+    await flushReact();
+    expect(testButton()).toMatchObject({ disabled: false, textContent: "Run test" });
+  });
+
   it("offers Google Antigravity in the Harness dropdown, displays its logo, exposes Daytona and Unikraft environments, and saves native ACPX config", async () => {
     mockEnvironmentsApi.list.mockResolvedValue([
       makeEnvironment({ id: "local-1", name: "Local", driver: "local" }),

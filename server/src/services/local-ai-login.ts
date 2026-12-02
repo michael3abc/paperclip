@@ -362,8 +362,7 @@ export function localAiLoginService(db: Db) {
       if (!login?.authorizationUrl || !login.submitRedirect || login.outcome) {
         throw unprocessable("This sign-in attempt cannot accept a redirect URL. Start sign-in again.");
       }
-      // Run the loopback relay outside any database transaction so a slow or
-      // stalled loopback listener can never hold a PostgreSQL row lock open.
+      // Deliver the CLI callback outside the database transaction.
       try {
         await login.submitRedirect(code);
       } catch (error) {
@@ -401,12 +400,9 @@ export function localAiLoginService(db: Db) {
     });
   }
 
-  /**
-   * Remote-browser fallback for Google sign-in. The browser that approved access
-   * stops on a loopback address the server cannot see; the user pastes that
-   * address and the runner replays it to this attempt's own loopback listener
-   * after checking the attempt's exact state and port. The address and the code
-   * inside it are never logged, stored or put in an error or activity record.
+  /** Forward a pasted Google CLI callback to the current owned browser attempt.
+   * The Runner validates its callback origin, state and single-use code; the
+   * submitted value is never logged or persisted.
    */
   async function submitRedirect(companyId: string, userId: string, id: string, redirectUrl: string) {
     const [session] = await db.select({ status: adapterAuthSessions.status, expiresAt: adapterAuthSessions.expiresAt }).from(adapterAuthSessions).where(and(
@@ -418,14 +414,11 @@ export function localAiLoginService(db: Db) {
     if (session.status !== "waiting_for_user" || !session.expiresAt || session.expiresAt.getTime() <= Date.now())
       throw unprocessable("This sign-in attempt has expired or was cancelled. Start sign-in again.");
     const login = browserLogins.get(id);
-    if (!login?.authorizationUrl || !login.submitCode || login.outcome)
+    if (!login?.authorizationUrl || !login.submitRedirect || login.outcome)
       throw unprocessable("This sign-in attempt cannot accept a redirect address. Start sign-in again.");
     try {
-      await login.submitCode(redirectUrl);
+      await login.submitRedirect(redirectUrl);
     } catch (error) {
-      // Runner redirect errors carry fixed, address-free copy that is safe to show.
-      if (error instanceof Error && error.name === "AntigravityRedirectError")
-        throw unprocessable(error.message, { code: "ai_connection_redirect_rejected" });
       throw unprocessable("The sign-in could not be completed on the server. Start sign-in again.", { code: "ai_connection_redirect_rejected" });
     }
     await logActivity(db, {

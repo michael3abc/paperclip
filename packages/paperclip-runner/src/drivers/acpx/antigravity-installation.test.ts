@@ -38,6 +38,14 @@ async function layout() {
 }
 
 describe("Antigravity runtime resolution", () => {
+  it.each(Object.keys(ANTIGRAVITY_DISTRIBUTION_PINS))("uses the 1.5.19 CLI without a separate helper on %s", async target => {
+    await layout();
+    const [platform, arch] = target.split("-");
+    const spec = antigravityNativeDistributionSpec(platform as NodeJS.Platform, arch, ["--login"]);
+    expect(spec.executable).toBe("agy");
+    expect(spec.fixedArguments).toEqual(["acp", "--login"]);
+    expect(spec.helperExecutableEnvironment).toBeUndefined();
+  });
   it("uses the deployment's build-owned provider pack when the server package carries no packaged runtime", async () => {
     const { pack, packed } = await layout();
     await mkdir(packed("linux-x64"), { recursive: true });
