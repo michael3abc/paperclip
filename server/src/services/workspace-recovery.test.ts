@@ -572,11 +572,13 @@ describe("automatic retained workspace recovery", () => {
       requestId = receipt.requestId;
       expect((await request(app).post(`/api/issues/${f.issueId}/retry`).send(intent).expect(202)).body.requestId).toBe(requestId);
       await expect.poll(() => f.runtime.retryPendingSandboxTeardown.mock.calls.length, { timeout: 20_000 }).toBe(1);
-      expect(await successors()).toHaveLength(0);
+      // Liveness-first (rules 2 and 4): the Retry's successor is admitted at once;
+      // the unfinished teardown of the failed preparation's lease does not hold it.
+      expect(await successors()).toHaveLength(1);
       expect(await hasVerifiedWorkspaceRepair(db, await run(f.runId))).toBe(false);
       expect((await db.select().from(environmentLeases).where(eq(environmentLeases.id, lease.id)))[0].metadata?.remoteExecutionTermination).toBeFalsy();
       releaseStop();
-      await expect.poll(async () => (await successors()).length, { timeout: 20_000 }).toBe(1);
+      await expect.poll(async () => hasVerifiedWorkspaceRepair(db, await run(f.runId)), { timeout: 20_000 }).toBe(true);
       const [successor] = await successors();
       expect(successor.contextSnapshot).toMatchObject({ previousRunId: f.runId, taskRetryRequestId: requestId });
       expect(await readFreshWorkspaceReadiness(db, successor)).toMatchObject({ mode: "resume_preserved_workspace" });
