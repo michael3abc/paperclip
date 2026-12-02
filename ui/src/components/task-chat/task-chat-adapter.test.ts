@@ -342,3 +342,17 @@ describe("commentsToTaskChatItems", () => {
     expect(item.metadata).toBeUndefined();
   });
 });
+
+describe("formatTaskChatTimestamp", () => {
+  it("renders the same footer text as toLocaleTimeString for strings, Dates and numbers", () => {
+    const iso = "2026-08-25T17:59:32.000Z";
+    const expected = new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    expect(formatTaskChatTimestamp(iso)).toBe(expected);
+    expect(formatTaskChatTimestamp(new Date(iso))).toBe(expected);
+    expect(formatTaskChatTimestamp(Date.parse(iso))).toBe(expected);
+    expect(formatTaskChatTimestamp(iso)).toBe(expected); // memoized second call
+  });
+  it.each([undefined, null, "", 0, "not a date", new Date(Number.NaN)])("returns undefined for %s", (value) => {
+    expect(formatTaskChatTimestamp(value)).toBeUndefined();
+  });
+});

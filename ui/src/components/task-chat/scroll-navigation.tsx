@@ -40,22 +40,28 @@ export function useTaskChatScrollNavigation() {
     key: navigation?.key,
     hash: navigation?.hash,
     ready,
-    initialPosition(root: Element, viewportTop: number, scrollTop: number, options?: { restore?: boolean }): number | null {
+    initialPosition(root: Element, viewportTopInput: number | (() => number), scrollTop: number, options?: { restore?: boolean }): number | null {
       if (!navigation) return null;
+      // Callers may pass a getter so the rect is read only when a saved anchor
+      // or hash target actually needs it.
+      let measuredTop: number | null = null;
+      const viewportTop = () => (typeof viewportTopInput === "number"
+        ? viewportTopInput
+        : (measuredTop ??= viewportTopInput()));
       if (options?.restore !== false && navigation.restore && positionKey && positions.has(positionKey)) {
         const saved = positions.get(positionKey)!;
         // A saved pixel offset goes stale when rotation changes text wrapping.
         // Bottom-follow needs no row measurements, even across navigation.
         if (saved.followBottom) return Math.max(0, root.scrollHeight - root.clientHeight);
         if (saved.anchor && [...root.querySelectorAll<HTMLElement>("[data-thread-anchor]")].some((row) => row.dataset.threadAnchor === saved.anchor?.id)) {
-          return scrollTop + threadScrollAnchorDelta(root, saved.anchor, viewportTop);
+          return scrollTop + threadScrollAnchorDelta(root, saved.anchor, viewportTop());
         }
         return saved.top;
       }
       if (navigation.hash) {
         const id = taskChatHashAnchor(navigation.hash);
         const target = id ? document.getElementById(id) : null;
-        if (target && root.contains(target)) return scrollTop + target.getBoundingClientRect().top - viewportTop;
+        if (target && root.contains(target)) return scrollTop + target.getBoundingClientRect().top - viewportTop();
       }
       return null;
     },

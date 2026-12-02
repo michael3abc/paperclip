@@ -10,3 +10,18 @@ describe("Coordinator message time", () => {
   });
   it("does not invent a time for an invalid timestamp", () => expect(coordinatorRelativeLabel("invalid", now)).toBeNull());
 });
+
+describe("Coordinator message time, older than a week", () => {
+  it("keeps the original toLocaleDateString text, adding the year only across years", () => {
+    const sameYear = Date.parse("2026-03-04T08:00:00Z");
+    const otherYear = Date.parse("2025-03-04T08:00:00Z");
+    expect(coordinatorRelativeLabel(new Date(sameYear), now)).toBe(
+      new Date(sameYear).toLocaleDateString(undefined, { month: "short", day: "numeric" }),
+    );
+    expect(coordinatorRelativeLabel(new Date(otherYear).toISOString(), now)).toBe(
+      new Date(otherYear).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }),
+    );
+    // Same timestamp again is served from the memo with an identical string.
+    expect(coordinatorRelativeLabel(new Date(sameYear), now)).toBe(coordinatorRelativeLabel(new Date(sameYear), now));
+  });
+});

@@ -73,4 +73,34 @@ describe("pinDocumentScrollToZero", () => {
 
     expect(document.documentElement.scrollTop).toBe(75);
   });
+
+  it("ignores scroll events from inner scrollers (no root scrollTop reads per tick)", () => {
+    const cleanup = pinDocumentScrollToZero();
+    const inner = document.createElement("div");
+    document.body.append(inner);
+    const docGetter = vi.spyOn(document.documentElement, "scrollTop", "get");
+    const bodyGetter = vi.spyOn(document.body, "scrollTop", "get");
+
+    inner.dispatchEvent(new Event("scroll"));
+
+    expect(docGetter).not.toHaveBeenCalled();
+    expect(bodyGetter).not.toHaveBeenCalled();
+
+    docGetter.mockRestore();
+    bodyGetter.mockRestore();
+    inner.remove();
+    cleanup();
+  });
+
+  it("still resets for scroll events targeted at the document, html or body", () => {
+    const cleanup = pinDocumentScrollToZero();
+    for (const target of [document, document.documentElement, document.body] as const) {
+      document.documentElement.scrollTop = 90;
+      document.body.scrollTop = 60;
+      target.dispatchEvent(new Event("scroll", { bubbles: true }));
+      expect(document.documentElement.scrollTop).toBe(0);
+      expect(document.body.scrollTop).toBe(0);
+    }
+    cleanup();
+  });
 });
