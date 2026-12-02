@@ -44,19 +44,18 @@ export function claimedAdapterType(run: Pick<typeof heartbeatRuns.$inferSelect, 
   return typeof dispatch?.adapterType === "string" ? dispatch.adapterType : null;
 }
 
-function conversationRunPredicate() {
-  return or(
-    inArray(sql`${heartbeatRuns.runnerProfileJson}->'adapterDispatch'->>'adapterType'`, [...LOCAL_CONVERSATION_ADAPTER_TYPES]),
-    sql`${heartbeatRuns.resultJson}->>'conversationContinuation' = ${CONVERSATION_CONTINUATION_POLICY}`,
-    sql`exists (
+// Reuse the immutable predicate tree in both recovery and ownership reads.
+const conversationRunCondition = or(
+  inArray(sql`${heartbeatRuns.runnerProfileJson}->'adapterDispatch'->>'adapterType'`, [...LOCAL_CONVERSATION_ADAPTER_TYPES]),
+  sql`${heartbeatRuns.resultJson}->>'conversationContinuation' = ${CONVERSATION_CONTINUATION_POLICY}`,
+  sql`exists (
       select 1 from ${heartbeatRunEvents}
       where ${heartbeatRunEvents.companyId} = ${heartbeatRuns.companyId}
         and ${heartbeatRunEvents.runId} = ${heartbeatRuns.id}
         and ${heartbeatRunEvents.eventType} = 'adapter.invoke'
         and ${inArray(sql`${heartbeatRunEvents.payload}->>'adapterType'`, [...LOCAL_CONVERSATION_ADAPTER_TYPES])}
-    )`,
-  );
-}
+  )`,
+);
 
 /** Recovery must not infer the old adapter from the agent's mutable settings. */
 export async function historicalAdapterType(db: Db, run: Pick<typeof heartbeatRuns.$inferSelect,
@@ -98,7 +97,7 @@ export function conversationRecoveryActionPredicate() {
         and coalesce(${heartbeatRuns.resultJson}->>'workspaceRestoreFailure', '') <> 'restore_unsafe_archive'
         and coalesce(${heartbeatRuns.resultJson}->'workspaceRestoreRecovery'->>'schema', '') <> 'paperclip.workspace-restore-recovery.v1'
         and ${inArray(heartbeatRuns.status, ['failed', 'timed_out', 'interrupted', 'cancelled'])}
-        and ${conversationRunPredicate()}
+        and ${conversationRunCondition}
         and ${or(
           sql`${heartbeatRuns.resultJson}->>'conversationContinuation' = ${CONVERSATION_CONTINUATION_POLICY}`,
           eq(heartbeatRuns.status, "interrupted"),
@@ -154,7 +153,7 @@ export async function getConversationOwnershipBlocker(db: Db, companyId: string,
         nullif(${heartbeatRuns.contextSnapshot}->>'taskId', ''),
         nullif(${heartbeatRuns.contextSnapshot}->>'taskKey', '')
       ) = ${issueId}` : undefined,
-      conversationRunPredicate(),
+      conversationRunCondition,
       or(
         eq(heartbeatRuns.nativeIssueId, canonicalExecutionUuid(sql`${issueId}::text`)),
         and(isNull(heartbeatRuns.nativeIssueId), sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issueId}`),

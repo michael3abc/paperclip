@@ -64,7 +64,8 @@ import type { issuesApi } from "../api/issues";
 const coordinatorPreference = vi.hoisted(() => ({ enabled: false, loaded: true }));
 const inlineEditorFixture = vi.hoisted(() => ({ real: false }));
 // Reads deferred until the page settles start at once in these tests.
-vi.mock("@/hooks/usePageSettled", () => ({ usePageSettled: () => true, PAGE_SETTLED_MAX_WAIT_MS: 0 }));
+const secondaryReadState = vi.hoisted(() => ({ ready: true }));
+vi.mock("@/hooks/usePageSettled", () => ({ usePageSettled: () => secondaryReadState.ready, PAGE_SETTLED_MAX_WAIT_MS: 0 }));
 vi.mock("../hooks/useCoordinatorWorkspaceEnabled", () => ({
   useCoordinatorWorkspaceEnabled: () => coordinatorPreference,
 }));
@@ -1357,6 +1358,7 @@ describe("IssueDetail", () => {
   }
 
   beforeEach(() => {
+    secondaryReadState.ready = true;
     resetIssueChatBootstrapsForTest();
     mockIssuesApi.chatBootstrap.mockReset();
     Object.assign(coordinatorPreference, { enabled: false, loaded: true });
@@ -1922,7 +1924,7 @@ describe("IssueDetail", () => {
     coordinatorPreference.loaded = false;
     const first = createIssue();
     const second = createIssue({ id: "issue-2", identifier: "PAP-2", title: "Cached second task" });
-    mockIssuesApi.get.mockImplementation(async (id) => id === "PAP-2" ? second : first);
+    mockIssuesApi.get.mockImplementation(async (id) => id === "PAP-2" || id === second.id ? second : first);
     mockIssuesApi.update.mockReset();
     mockAuthApi.getSession.mockResolvedValue({ user: { id: "pending-route-user" } });
     queryClient.setQueryData(queryKeys.auth.session, { user: { id: "pending-route-user" } });
@@ -2615,6 +2617,36 @@ describe("IssueDetail", () => {
     expect(mockIssuesApi.getCore).not.toHaveBeenCalled();
     expect(mockIssuesApi.recentComments).not.toHaveBeenCalled();
     expect(mockIssuesApi.listComments).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("paints core before secondary reads and adds Retry only after projection arrives (Agent Chat: %s)", async conversationMode => {
+    secondaryReadState.ready = false;
+    queryClient.setQueryData(["issues", "history-expanded", "PAP-1"], false);
+    const agent = createAgent();
+    const core = createIssue({ status: "blocked", ...(conversationMode ? { conversationAgentId: agent.id, conversationUserId: "user-1" } : {}) });
+    const pending = createDeferred<Issue>();
+    mockIssuesApi.getCore.mockResolvedValue(core);
+    mockIssuesApi.get.mockReturnValue(pending.promise);
+    const comment = createIssueComment({ body: "Saved first frame" });
+    mockIssuesApi.recentComments.mockResolvedValue({ comments: [comment], hasMore: false });
+    mockAuthApi.getSession.mockResolvedValue({ user: { id: "user-1" } });
+    queryClient.setQueryData(queryKeys.auth.session, { user: { id: "user-1" } });
+    mockIssuesApi.chatBootstrap.mockResolvedValue({ items: [{ ref: conversationMode ? core.id : "PAP-1", issue: core,
+      recentComments: { comments: [comment], hasMore: false }, commentInputFacts: [], recentActivity: [], recentRuns: [],
+      interactions: [], attachments: [], liveRuns: [], activeRun: null }] });
+    const surface = () => conversationMode ? <TaskDetailSurface conversation={{ agent, issue: core, ensureIssue: async () => core }} /> : undefined;
+    await act(async () => renderIssueView(surface()));
+    await waitForAssertion(() => expect(mockIssueChatThreadRender.mock.calls.at(-1)?.[0]).toMatchObject({ initialHistoryPending: false }));
+    expect(mockIssuesApi.get).not.toHaveBeenCalled();
+    expect(mockIssuesApi.listAll).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="task-execution-retry"]')).toBeNull();
+    secondaryReadState.ready = true;
+    await act(async () => renderIssueView(surface()));
+    await waitForAssertion(() => expect(mockIssuesApi.get).toHaveBeenCalledTimes(1));
+    expect(container.querySelector('[data-testid="task-execution-retry"]')).toBeNull();
+    await act(async () => pending.resolve({ ...core, interruption: { intentId: "fixture-retry", responsibility: "system", state: "failed",
+      canRetry: true, observedRunId: "stopped-run", sourceRunIds: ["stopped-run"], nextRetryAt: null, userAction: null } }));
+    await waitForAssertion(() => expect(container.querySelector('[data-testid="task-execution-retry"]')).not.toBeNull());
   });
 
   it("reveals a cold task and recent exchange while full detail and older history are stalled", async () => {

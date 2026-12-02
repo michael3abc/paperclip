@@ -10027,6 +10027,19 @@ export function issueRoutes(
       req.actor.type === "board" && req.actor.userId
         ? timing.time("inbox", () => svc.getActiveInboxArchiveFields(issue, req.actor.userId!))
         : Promise.resolve({});
+    // Revalidation can settle an action. Keep that dependency, but do not make
+    // execution projection wait for unrelated relation/project/privacy reads.
+    const recoveryProjectionPromise = timing.time("recovery", () => recoveryActionsSvc.getActiveForIssue(issue.companyId, issue.id))
+      .then(activeRecoveryAction => timing.time("revalidate_recovery", () => revalidateActiveSourceRecoveryForRead({
+        issue, trigger: "read_projection", actor: getActorInfo(req), activeRecoveryAction,
+      })))
+      .then(async activeRecoveryAction => {
+        const [executionBlocker, interruption] = await Promise.all([
+          timing.time("execution_blocker", () => getExecutionBlocker(db, issue.companyId, issue.id, { issue })),
+          taskInterruptionPresentation(db, issue),
+        ]);
+        return { activeRecoveryAction, executionBlocker, interruption };
+      });
     const [
       { project, goal },
       ancestors,
@@ -10038,7 +10051,7 @@ export function issueRoutes(
       referenceSummary,
       successfulRunHandoffStates,
       scheduledRetry,
-      activeRecoveryAction,
+      { activeRecoveryAction: revalidatedActiveRecoveryAction, executionBlocker, interruption },
       inboxArchiveFields,
       externalChannelBinding,
       currentExecutionWorkspace,
@@ -10060,7 +10073,7 @@ export function issueRoutes(
       timing.time("references", () => issueReferencesSvc.listIssueReferenceSummary(issue.id, undefined, { companyId: issue.companyId })),
       timing.time("handoff", () => listSuccessfulRunHandoffStates(db, issue.companyId, [issue.id])),
       timing.time("retry", () => svc.getCurrentScheduledRetry(issue.id, { companyId: issue.companyId })),
-      timing.time("recovery", () => recoveryActionsSvc.getActiveForIssue(issue.companyId, issue.id)),
+      recoveryProjectionPromise,
       inboxArchiveFieldsPromise,
       timing.time("channel", () => getExternalChannelBindingSummary(db, issue.companyId, issue.id)),
       timing.time("workspace", () => issue.executionWorkspaceId
@@ -10071,14 +10084,8 @@ export function issueRoutes(
       // Untimed: the read-timing phases are a closed observability set.
       issueContinuationService(db).countForIssue(issue.companyId, issue.id),
     ]);
-    const [recoveryActionsByRelationIssue, revalidatedActiveRecoveryAction, mentionedProjects, stalledDependencies] = await Promise.all([
+    const [recoveryActionsByRelationIssue, mentionedProjects, stalledDependencies] = await Promise.all([
       timing.time("relation_recovery", () => relationRecoveryActionMap(recoveryActionsSvc, issue.companyId, relations)),
-      timing.time("revalidate_recovery", () => revalidateActiveSourceRecoveryForRead({
-        issue,
-        trigger: "read_projection",
-        actor: getActorInfo(req),
-        activeRecoveryAction,
-      })),
       timing.time("mentioned_projects", () => mentionedProjectIds.length > 0
         ? projectsSvc.listByIds(issue.companyId, mentionedProjectIds)
         : Promise.resolve([])),
@@ -10101,8 +10108,6 @@ export function issueRoutes(
       Promise.all(mentionedProjects.map((mentionedProject) => canActorReadProject(req, mentionedProject))),
     ]);
     const visibleMentionedProjects = mentionedProjects.filter((_, index) => mentionedProjectVisibility[index]);
-    // Recovery revalidation may change the blocker; read it afterwards.
-    const executionBlocker = await timing.time("execution_blocker", () => getExecutionBlocker(db, issue.companyId, issue.id));
     await recordAgentChildTaskRead(db, req, issue);
     res.setHeader("Server-Timing", timing.header());
     res.json({
@@ -10114,7 +10119,7 @@ export function issueRoutes(
       ...(reviewAttention ? { reviewAttention } : {}),
       successfulRunHandoff: successfulRunHandoffStates.get(issue.id) ?? null,
       executionBlocker,
-      interruption: await taskInterruptionPresentation(db, issue),
+      interruption,
       scheduledRetry,
       activeRecoveryAction: revalidatedActiveRecoveryAction,
       // Always present, so a cleared stall replaces the cached list.

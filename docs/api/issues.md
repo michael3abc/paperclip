@@ -75,6 +75,15 @@ GET /api/issues/{issueId}
 
 Returns the issue with `project`, `goal`, and `ancestors` (parent chain with their projects and goals).
 
+`?view=core` returns the authorized issue row, saved document projection and work
+products without execution blocker/interruption or related-task enrichment. Omitted
+execution fields mean not loaded, rather than a confirmed absence of a blocker.
+The UI uses core (or the existing chat bootstrap) for first paint and requests full
+detail after paint/idle. Full reads still revalidate recovery before projecting
+execution state; independent reads run concurrently and reuse the scoped issue row.
+`Server-Timing` reports the existing closed phase names. The total
+`paperclip_issue` duration includes interruption projection before the response.
+
 Execution ownership lookup uses the existing company/origin-issue index as a
 prefilter, then applies the original native-ID/legacy-issue-ID predicate. This
 keeps native-ID precedence and exact legacy spelling; `taskId`/`taskKey` aliases

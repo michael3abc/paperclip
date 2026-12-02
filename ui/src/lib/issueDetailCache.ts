@@ -178,9 +178,28 @@ export function getIssueCoreQueryOptions(queryClient: QueryClient, issueRef: str
 export async function fetchIssueDetail(
   queryClient: QueryClient,
   issueRef: string,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; querySignal?: () => AbortSignal },
 ): Promise<Issue> {
-  const issue = options ? await issuesApi.get(issueRef, options) : await issuesApi.get(issueRef);
+  // Core/bootstrap has already authenticated these aliases. Route replacement
+  // (UUID -> identifier) must join the UUID query instead of sending a second
+  // full GET. Keep the outer ref's key for existing invalidation consumers;
+  // the canonical query owns account cache lifetime.
+  const known = queryClient.getQueriesData<Issue>({ queryKey: ISSUE_DETAIL_QUERY_PREFIX })
+    .map(([, value]) => value)
+    .find(value => value?.id && matchesIssueRef(value, [issueRef]));
+  if (known && known.id !== issueRef) {
+    return queryClient.fetchQuery({
+      queryKey: queryKeys.issues.detail(known.id),
+      queryFn: context => fetchIssueDetail(queryClient, known.id, { querySignal: () => context.signal }),
+      staleTime: 0,
+    });
+  }
+  const issue = options?.signal ? await issuesApi.get(issueRef, { signal: options.signal }) : await issuesApi.get(issueRef);
+  // Consume the Query signal only after transport completes: removing the
+  // UUID observer on route replacement must not abort the alias's shared read.
+  // Explicit cancellation/cache removal still aborts it; check before seeding
+  // aliases so a response from the previous account cannot recreate its cache.
+  options?.querySignal?.().throwIfAborted();
   seedIssueDetailProjections(queryClient, issue, issueRef);
   return seedIssueDetailCache(queryClient, issue, { issueRef });
 }
@@ -194,7 +213,7 @@ export function getIssueDetailQueryOptions(
 ) {
   return {
     queryKey: queryKeys.issues.detail(issueRef),
-    queryFn: ({ signal }: { signal?: AbortSignal }) => fetchIssueDetail(queryClient, issueRef, { signal }),
+    queryFn: (context: { signal: AbortSignal }) => fetchIssueDetail(queryClient, issueRef, { querySignal: () => context.signal }),
     placeholderData: getCachedIssueDetail(queryClient, issueRef, options?.placeholderIssue ?? undefined),
   };
 }
@@ -212,7 +231,7 @@ export function prefetchIssueDetail(
 
   return queryClient.prefetchQuery({
     queryKey: queryKeys.issues.detail(issueRef),
-    queryFn: () => fetchIssueDetail(queryClient, issueRef),
+    queryFn: context => fetchIssueDetail(queryClient, issueRef, { querySignal: () => context.signal }),
     staleTime: ISSUE_DETAIL_STALE_TIME_MS,
   });
 }
