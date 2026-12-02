@@ -367,10 +367,12 @@ describePostgres("heartbeat retry module database wiring", () => {
     }
   });
 
-  it("does not retry a setup failure while its workspace's writer hold refuses a start, and retries once it is free", async () => {
+  it.each(["running", "failed"] as const)("fork retries a workspace setup failure as soon as its %s writer ends", async writerStatus => {
     const { run, agent, issue, companyId } = await fixture();
     const [writer] = await db.insert(heartbeatRuns).values({ companyId, agentId: agent.id, scopeKind: "issue", issueId: issue.id,
-      status: "failed", errorCode: "native_finalization_superseded", finishedAt: new Date(now.getTime() - 9 * 3_600_000),
+      createdAt: new Date(now.getTime() - 9 * 3_600_000), startedAt: new Date(now.getTime() - 9 * 3_600_000),
+      lastOutputAt: new Date(now.getTime() - 9 * 3_600_000),
+      status: writerStatus, errorCode: "native_finalization_superseded", finishedAt: new Date(now.getTime() - 9 * 3_600_000),
       contextSnapshot: { issueId: issue.id } }).returning();
     const remoteWorkspace = { schema: "paperclip.remote-workspace.v1", epoch: 3, snapshotId: randomUUID(), source: { kind: "empty" },
       writerRunId: writer!.id, dirty: true, location: null };
@@ -382,13 +384,22 @@ describePostgres("heartbeat retry module database wiring", () => {
       const [failed] = await db.update(heartbeatRuns).set({ errorCode: "setup_failed", error: REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE })
         .where(eq(heartbeatRuns.id, run.id)).returning();
       const { retries } = boundRetries();
-      expect(await retries.scheduleBoundedRetryForRun(failed!, agent, { now }))
-        .toMatchObject({ outcome: "not_scheduled", errorCode: "remote_workspace_writer_pending", issueId: issue.id });
-      expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, run.id))).toEqual([]);
-
+      if (writerStatus === "running") {
+        expect(await retries.scheduleBoundedRetryForRun(failed!, agent, { now }))
+          .toMatchObject({ outcome: "not_scheduled", errorCode: "remote_workspace_writer_pending", issueId: issue.id });
+        expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, run.id))).toEqual([]);
+        await db.update(heartbeatRuns).set({ status: "failed", finishedAt: now }).where(eq(heartbeatRuns.id, writer!.id));
+      }
+      // Fork-adapted: terminal writer status admits the retry before physical cleanup.
+      expect(await retries.scheduleBoundedRetryForRun(failed!, agent, { now })).toMatchObject({ outcome: "scheduled" });
+      const beforeCleanup = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, run.id));
+      expect(beforeCleanup).toHaveLength(1);
       await db.update(executionWorkspaces).set({ metadata: { remoteWorkspace: { ...remoteWorkspace, epoch: 4, writerRunId: null, dirty: false } } })
         .where(eq(executionWorkspaces.id, workspace!.id));
-      expect(await retries.scheduleBoundedRetryForRun(failed!, agent, { now })).toMatchObject({ outcome: "scheduled" });
+      await retries.scheduleBoundedRetryForRun(failed!, agent, { now });
+      // Fork-adapted: later hold cleanup cannot schedule a duplicate successor.
+      expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, run.id))).map(row => row.id))
+        .toEqual(beforeCleanup.map(row => row.id));
     } finally {
       await db.update(issues).set({ executionWorkspaceId: null }).where(eq(issues.id, issue.id));
       await db.delete(executionWorkspaces).where(eq(executionWorkspaces.companyId, companyId));

@@ -687,3 +687,12 @@ existing policy. No host binary change or live sign-in is part of this sync.
 Sunday release acceptance must include sign-in and one native Linux x64
 Antigravity turn using the 1.5.19 closure. Detailed decisions, migration hashes
 and verification receipts are in HOM-904's `sync-decisions` document.
+
+HOM-904 integration follow-up keeps the upstream lifecycle/login gate and all
+fork unsaved-edit/login cases by refreshing their ready-agent fixtures.
+Terminal remote writers release admission before cleanup; legacy writer-only
+escalations settle with one durable wake/run, including crash recovery.
+Explicit Owner controls and board-owned unsaved-file export protection remain.
+Upstream wait assertions are fork-adapted in the release, retry and heartbeat
+workspace suites; dirty-root retirement guards are tested separately from
+admission. The original failed verification receipts remain on HOM-904.
