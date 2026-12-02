@@ -2714,28 +2714,12 @@ describe("automatic retained workspace recovery", () => {
     const service = heartbeatService(db);
     await Promise.all([service.resumeTaskRetry(f.companyId, receipt.requestId!), service.resumeTaskRetry(f.companyId, receipt.requestId!)]);
     const turns = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "queued")));
-    if (state === "unverified_stop") {
-      expect(turns).toHaveLength(0);
-      const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, receipt.requestId!));
-      expect(wake.payload?.executionWait).toMatchObject({ reason: "remote_cleanup" });
-      const [task] = await db.select().from(issues).where(eq(issues.id, f.issueId));
-      expect(await taskInterruptionPresentation(db, task)).toMatchObject({ state: "failed", canRetry: true,
-        retryWait: { reason: "remote_cleanup", message: "Retry is waiting for the previous environment to stop. Your message is saved." } });
-      const commentId = randomUUID(), messageWakeId = randomUUID();
-      await db.insert(issueComments).values({ id: commentId, companyId: f.companyId, issueId: f.issueId,
-        authorType: "user", authorUserId: "board", body: "Keep my saved message while the previous environment stops." });
-      await db.insert(agentWakeupRequests).values({ id: messageWakeId, companyId: f.companyId, agentId: wake.agentId,
-        source: "automation", reason: "issue_commented", status: "deferred_issue_execution",
-        requestedByActorType: "user", requestedByActorId: "board", requestedAt: new Date(wake.requestedAt.getTime() + 1),
-        payload: { issueId: f.issueId, commentId } });
-      expect(await taskInterruptionPresentation(db, task)).toMatchObject({ intentId: messageWakeId,
-        retryWait: { reason: "remote_cleanup" } });
-      await db.update(agentWakeupRequests).set({ status: "coalesced" }).where(eq(agentWakeupRequests.id, receipt.requestId!));
-      const newInput = await taskInterruptionPresentation(db, task);
-      expect(newInput).toMatchObject({ state: "working", intentId: messageWakeId });
-      expect(newInput).not.toHaveProperty("retryWait");
-      return;
-    }
+    // Liveness-first rule 2 and ca533efe74: the saved-files recovery is a cleanup
+    // obligation, never an admission gate. A missing remote Stop receipt for the
+    // source lease (unverified_stop) therefore no longer defers the Retry as
+    // remote_cleanup; its successor is queued exactly once either way.
+    expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, receipt.requestId!)))[0]?.payload?.executionWait)
+      .toBeUndefined();
     expect(turns).toHaveLength(1);
     expect(turns[0].contextSnapshot).toMatchObject({ forceFreshSession: true, previousRunId: f.runId, taskRetryRequestId: receipt.requestId });
     expect(await readFreshWorkspaceReadiness(db, turns[0])).toMatchObject({ mode: "fresh_isolated_workspace", sourceRunId: f.runId });
