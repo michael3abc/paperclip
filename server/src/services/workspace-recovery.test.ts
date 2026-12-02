@@ -1135,8 +1135,13 @@ describe("automatic retained workspace recovery", () => {
         const receipt = await requestTaskRetry({ db, companyId: f.companyId, issueId: f.issueId,
           actorId: "local-board", actorSource: "local_implicit", observedRunId: f.runId, idempotencyKey: randomUUID() });
         await heartbeat.resumeTaskRetry(f.companyId, receipt.requestId!);
-        expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
-          eq(heartbeatRuns.status, "queued")))).toHaveLength(0);
+        const q = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
+          eq(heartbeatRuns.status, "queued")));
+        // Automatic continuation stays held, but an explicit Owner Retry is admitted
+        // as the sole successor: an unknown provider outcome is resent, not blocked
+        // (liveness-first rule 1; the Retry route resumes synchronously).
+        expect(q).toHaveLength(1);
+        expect(q[0].contextSnapshot).toMatchObject({ wakeReason: "task_retry", taskRetryRequestId: receipt.requestId });
       }
       if (gate === "human_reblock" || gate === "reassigned") {
         expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0].status).toBe("blocked");
@@ -3547,18 +3552,26 @@ describe("automatic retained workspace recovery", () => {
       const before = (await action(f.actionId)).evidence;
       await control.resumeRemoteStopComments(await run(f.runId));
       const after = (await action(f.actionId)).evidence;
-      const { revision, freshAttemptRunId, ...cleanupBefore } = readSystemRecovery(before)!;
-      expect(readSystemRecovery(after)).toMatchObject(cleanupBefore);
-      if (fault !== "exhausted") expect(readSystemRecovery(after)).toEqual(readSystemRecovery(before));
+      // Cleanup obligations stay in their own ledger: admitting or holding the saved
+      // input never advances it (an exhausted cleanup gets no fresh-attempt link).
+      expect(readSystemRecovery(after)).toEqual(readSystemRecovery(before));
       expect(after.workspaceStopEvidence).toEqual(before.workspaceStopEvidence);
-      // New contract: cleanup cannot suppress a separately authorized message.
-      // A foreign source receipt still fails input provenance at real admission.
+      // Separate input authority: a foreign cleanup-action run id no longer gates the
+      // message (ca533efe74). While the old execution may still be running or its
+      // remote lease is not proven stopped, the saved message waits as
+      // execution_recovery and is delivered when Stop evidence arrives (2026-11-14
+      // release note: local leases never hold, remote leases still do).
+      const stopUnproven = ["active_adapter", "active_execution", "missing_native_ack", "wrong_native_run",
+        "missing_physical_receipt", "wrong_allocation", "coordinator_owner", "coordinator_observed"].includes(fault);
       const queued = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
         eq(heartbeatRuns.status, "queued")));
-      expect(queued).toHaveLength(["active_adapter", "foreign_action_run"].includes(fault) ? 0 : 1);
-      if (fault === "exhausted") expect(readSystemRecovery(after)).toMatchObject({ revision: revision + 1,
-        freshAttemptRunId: queued[0].id });
-      if (queued.length) expect(queued[0]).toMatchObject({ responsibleUserId: "operator",
+      expect(queued).toHaveLength(stopUnproven ? 0 : 1);
+      if (stopUnproven) {
+        const [saved] = await db.select().from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, f.companyId),
+          eq(agentWakeupRequests.status, "deferred_issue_execution")));
+        expect(saved).toBeDefined();
+        if (fault !== "active_adapter") expect(saved.payload).toMatchObject({ executionWait: { reason: "execution_recovery" } });
+      } else expect(queued[0]).toMatchObject({ responsibleUserId: "operator",
         contextSnapshot: { wakeCommentIds: [t.reset.id] } });
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
       await expect(readFile(path.join(f.host, "saved.txt"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
