@@ -55,6 +55,8 @@ const mockSidebarState = vi.hoisted(() => ({
   sidebarOpen: true,
   isMobile: false,
 }));
+// Production default: Gateways/Profiles stay hidden and Smoke Lab is off, so no developer tabs.
+const mockAppsDeveloperTabs = vi.hoisted(() => ({ tabs: [] as Array<{ key: string }> }));
 const mockPanelState = vi.hoisted(() => ({ visible: false, showsArtifact: false, content: null as ReactNode, setVisible: vi.fn() }));
 let currentPathname = "/PAP/dashboard";
 
@@ -93,9 +95,12 @@ vi.mock("./CompanySettingsSidebar", () => ({
   CompanySettingsSidebar: () => <div>Company settings sidebar</div>,
 }));
 
-vi.mock("./AppsSidebar", () => ({
+vi.mock("./AppsSidebar", async (importOriginal) => ({
+  // Keep the real pure route helpers (appsRouteHasMobileNav); stub only the UI and the hook.
+  ...(await importOriginal<typeof import("./AppsSidebar")>()),
   AppsSidebar: () => <div>Apps sidebar</div>,
   AppsMobileNav: () => <nav aria-label="Mobile connectors">Browse Review</nav>,
+  useAppsDeveloperTabs: () => mockAppsDeveloperTabs.tabs,
 }));
 
 
@@ -386,6 +391,7 @@ describe("Layout", () => {
   beforeEach(() => {
     classicWorkspace.enabled = true;
     mockDesignSandbox.enabled = false;
+    mockAppsDeveloperTabs.tabs = [];
     container = document.createElement("div");
     document.body.appendChild(container);
     currentPathname = "/PAP/dashboard";
@@ -692,7 +698,13 @@ describe("Layout", () => {
     });
   });
 
-  it.each(["/PAP/apps", "/PAP/apps/review"])("shows top connector segments without a side rail on mobile: %s", async (path) => {
+  // The Plugins marketplace pages have no rail, so mobile gets no Apps segments either;
+  // a chat detail keeps its rail and shows the segments inline on mobile instead.
+  it.each([
+    ["/PAP/apps", false],
+    ["/PAP/apps/review", false],
+    ["/PAP/apps/chat/endpoint-1", true],
+  ] as const)("shows mobile Apps segments only where the Apps rail exists: %s", async (path, segments) => {
     currentPathname = path;
     mockSidebarState.isMobile = true;
     mockSidebarState.sidebarOpen = false;
@@ -700,7 +712,8 @@ describe("Layout", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     await act(async () => renderLayoutView(root, queryClient));
     await flushReact();
-    expect(container.querySelector('#main-content [aria-label="Mobile connectors"]')).not.toBeNull();
+    // The segments render in the sticky breadcrumb bar above the page content.
+    expect(container.querySelector('.app-breadcrumb [aria-label="Mobile connectors"]') != null).toBe(segments);
     expect(container.querySelector('.app-content-row [data-secondary-sidebar]')).toBeNull();
     await act(async () => root.unmount());
   });
@@ -789,8 +802,9 @@ describe("Layout", () => {
     },
   );
 
-  it("keeps the company nav beside Apps navigation on legacy tools routes", async () => {
+  it("keeps the company nav beside Apps navigation on legacy tools routes while a developer tab is on", async () => {
     currentPathname = "/PAP/tools/runtime";
+    mockAppsDeveloperTabs.tabs = [{ key: "smoke-lab" }];
     const root = createRoot(container);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -812,7 +826,8 @@ describe("Layout", () => {
   });
 
   it("mounts the Apps secondary sidebar regardless of the retired experimental flag", async () => {
-    currentPathname = "/PAP/apps";
+    // Chat setup and detail keep the Apps rail without any developer tab.
+    currentPathname = "/PAP/apps/chat/endpoint-1";
     mockInstanceSettingsApi.getExperimental.mockResolvedValue({
       enableApps: false,
     });
@@ -838,8 +853,16 @@ describe("Layout", () => {
     });
   });
 
-  it("keeps the Apps sidebar on the M8 advanced-setup tabs", async () => {
-    currentPathname = "/PAP/apps/advanced/paste-config";
+  // Advanced setup and the legacy developer tabs share the developer rail, which
+  // only exists while at least one developer tab is switched on.
+  it.each([
+    ["/PAP/apps/advanced/paste-config", false],
+    ["/PAP/apps/advanced/paste-config", true],
+    ["/PAP/apps/advanced/runtime", false],
+    ["/PAP/apps/advanced/runtime", true],
+  ] as const)("shows the Apps sidebar on %s only while a developer tab is on (on=%s)", async (pathname, developerTabOn) => {
+    currentPathname = pathname;
+    mockAppsDeveloperTabs.tabs = developerTabOn ? [{ key: "smoke-lab" }] : [];
     const root = createRoot(container);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -851,7 +874,7 @@ describe("Layout", () => {
     await flushReact();
     await flushReact();
 
-    expect(container.textContent).toContain("Apps sidebar");
+    expect(container.textContent?.includes("Apps sidebar")).toBe(developerTabOn);
     expect(container.textContent).toContain("Main company nav");
 
     await act(async () => {
@@ -859,31 +882,10 @@ describe("Layout", () => {
     });
   });
 
-  it("keeps the Apps sidebar on legacy developer tabs behind the Advanced door", async () => {
-    currentPathname = "/PAP/apps/advanced/runtime";
-    const root = createRoot(container);
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
-    await act(async () => {
-      renderLayoutView(root, queryClient);
-    });
-    await flushReact();
-    await flushReact();
-
-    expect(container.textContent).toContain("Apps sidebar");
-    expect(container.textContent).toContain("Main company nav");
-
-    await act(async () => {
-      root.unmount();
-    });
-  });
-
-  // Reserved Apps subroutes are not connection ids. They must keep the
-  // top-level Apps sidebar, never mount a detail sidebar for a phantom app.
+  // Reserved Apps subroutes are not connection ids: they never mount a detail
+  // sidebar for a phantom app. The marketplace pages themselves have no rail.
   it.each(["browse", "connections", "vercel-connect", "review", "chat"])(
-    "keeps the Apps sidebar on the %s surface",
+    "mounts no detail or Apps rail on the reserved %s surface",
     async (route) => {
       currentPathname = `/PAP/apps/${route}`;
       const root = createRoot(container);
@@ -897,7 +899,7 @@ describe("Layout", () => {
       await flushReact();
       await flushReact();
 
-      expect(container.textContent).toContain("Apps sidebar");
+      expect(container.textContent).not.toContain("Apps sidebar");
       expect(container.textContent).toContain("Main company nav");
       expect(container.textContent).not.toContain("App detail sidebar");
 
@@ -907,7 +909,8 @@ describe("Layout", () => {
     },
   );
 
-  it("keeps the Apps sidebar on the gateways list and detail routes", async () => {
+  it("keeps the Apps sidebar on the gateways list and detail routes while a developer tab is on", async () => {
+    mockAppsDeveloperTabs.tabs = [{ key: "smoke-lab" }];
     for (const pathname of [
       "/PAP/apps/gateways",
       "/PAP/apps/gateways/gw-1/overview",
@@ -934,7 +937,8 @@ describe("Layout", () => {
     }
   });
 
-  it("uses the app connection sidebar on app detail routes", async () => {
+  // The connection page uses the Plugins design (#23029): no connection detail rail.
+  it("mounts no secondary rail on connection detail routes", async () => {
     currentPathname = "/PAP/apps/conn-1/permissions";
     const root = createRoot(container);
     const queryClient = new QueryClient({
@@ -947,11 +951,10 @@ describe("Layout", () => {
     await flushReact();
     await flushReact();
 
-    expect(container.textContent).toContain(
-      "App detail sidebar connection conn-1",
-    );
+    expect(container.textContent).not.toContain("App detail sidebar");
     expect(container.textContent).toContain("Main company nav");
     expect(container.textContent).not.toContain("Apps sidebar");
+    expect(container.querySelector("[data-secondary-sidebar]")).toBeNull();
 
     await act(async () => {
       root.unmount();
