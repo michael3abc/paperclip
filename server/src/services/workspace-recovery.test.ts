@@ -696,17 +696,27 @@ describe("automatic retained workspace recovery", () => {
       if (gate === "actor_permission_revoked") await db.update(companyMemberships).set({ status: "suspended" })
         .where(and(eq(companyMemberships.companyId, f.companyId), eq(companyMemberships.principalId, actorId)));
       await Promise.all([heartbeat.resumeTaskRetry(f.companyId, receipt.requestId!), heartbeat.resumeTaskRetry(f.companyId, receipt.requestId!)]);
-      // New contract: physical occupancy and unfinished stop/cleanup do not
-      // block an independently verified, unstarted input. Delivery, snapshot
-      // integrity and user-authority mutations below still require zero runs.
-      const cleanupOnly = ["active_writer", "missing_stop", "foreign_stop", "additional_unstopped_lease",
-        "active_lease", "pending_cleanup", "cleanup_failed", "cleanup_unknown", "cleanup_inflight", "unreleased"].includes(gate);
+      // Current contract (liveness-first, Owner 2026-11-13, rules 1-2): an unknown
+      // outcome or unverified evidence never refuses a Retry, so the successor
+      // starts. Only (1) user-authority mutations refuse it, and (2) a still-active
+      // remote environment keeps the input deferred until that environment stops
+      // ("remote leases still hold", liveness-first release record 2026-11-14), or
+      // until the writer of the saved workspace is settled. Local lease state never holds.
+      const userAuthority = ["newer_input", "reassigned", "wrong_actor", "actor_permission_revoked"].includes(gate);
+      const deferredBy: Record<string, string> = { active_writer: "workspace_repair_required",
+        missing_stop: "remote_cleanup", foreign_stop: "remote_cleanup", additional_unstopped_lease: "remote_cleanup",
+        active_lease: "remote_cleanup", pending_cleanup: "remote_cleanup", cleanup_failed: "remote_cleanup",
+        cleanup_unknown: "remote_cleanup", unreleased: "remote_cleanup" };
+      const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, receipt.requestId!));
+      if (deferredBy[gate]) expect(wake).toMatchObject({ status: "deferred_issue_execution", runId: null,
+        payload: { executionWait: { reason: deferredBy[gate] } } });
       expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
-        sql`${heartbeatRuns.contextSnapshot}->>'taskRetryRequestId' = ${receipt.requestId!}`))).toHaveLength(cleanupOnly ? 1 : 0);
+        sql`${heartbeatRuns.contextSnapshot}->>'taskRetryRequestId' = ${receipt.requestId!}`)))
+        .toHaveLength(userAuthority || deferredBy[gate] ? 0 : 1);
       expect((await run(f.runId)).error).toBe(source.error);
     }, 30_000);
 
-  it.each(["settled", "active", "provider_handle"] as const)("keeps unsupported mixed local and remote source leases held: %s", async state => {
+  it.each(["settled", "active", "provider_handle"] as const)("does not hold a Retry for a local lease beside the remote source lease: %s", async state => {
     const f = await failedRemotePreparation();
     await recoverRetainedWorkspace(f.input);
     await db.insert(environmentLeases).values({ companyId: f.companyId, heartbeatRunId: f.runId, issueId: f.issueId,
@@ -716,11 +726,11 @@ describe("automatic retained workspace recovery", () => {
     const receipt = await requestTaskRetry({ db, companyId: f.companyId, issueId: f.issueId, actorId: "local-board",
       actorSource: "local_implicit", observedRunId: f.runId, idempotencyKey: randomUUID() });
     await heartbeatService(db).resumeTaskRetry(f.companyId, receipt.requestId!);
+    // Liveness-first (release record 2026-11-14): local lease state, settled or
+    // still releasing, never holds the next run; the remote lease is stopped here.
     expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
-      sql`${heartbeatRuns.contextSnapshot}->>'taskRetryRequestId' = ${receipt.requestId}`))).toHaveLength(0);
+      sql`${heartbeatRuns.contextSnapshot}->>'taskRetryRequestId' = ${receipt.requestId}`))).toHaveLength(1);
   }, 30_000);
-
-
 
   it.each(["plain", "unsupported_warning", "warning_presentation", "provider_warning", "measurement"] as const)(
     "keeps the existing-directory readiness settlement contract: %s", async mode => {
@@ -929,25 +939,20 @@ describe("automatic retained workspace recovery", () => {
         recoveryCoordinator = createDeliveryWorkCoordinator({ owner: db, canRun: () => true, canReconcile: () => true, onError: errors });
         recoveryWorker = registerWorkspaceRecoveryWork(db, recoveryCoordinator, runtime, heartbeat.resumeRemoteStopComments);
         await recoveryWorker.ready;
+        // Liveness-first rule 4: this setup failure is transient, so the system
+        // already scheduled the next attempt itself. A user Retry of the observed
+        // run is stale (not accepted) and must not create a second continuation.
+        const scheduled = () => db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
+          eq(heartbeatRuns.retryOfRunId, completed.id)));
         const retryIntent = { observedRunId: completed.id, idempotencyKey: randomUUID() };
-        const retry = (await request(boardRecoveryApp()).post(`/api/issues/${f.issueId}/retry`).send(retryIntent).expect(202)).body;
-        const resumed = () => db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
-          sql`${heartbeatRuns.contextSnapshot}->>'taskRetryRequestId' = ${retry.requestId}`));
-        // No remote copyback is required for this linked tree. Retry still
-        // needs the failed preparation's own non-delivery settlement receipts.
-        await heartbeat.resumeTaskRetry(f.companyId, retry.requestId);
-        if (mode === "catalog_unknown_warning" || mode === "catalog_provider_warning") {
-          await heartbeat.resumeTaskRetry(f.companyId, retry.requestId);
-          expect(await resumed()).toHaveLength(0); expect(startTurn).not.toHaveBeenCalled();
-          return;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const retry = await request(boardRecoveryApp()).post(`/api/issues/${f.issueId}/retry`).send(retryIntent).expect(200);
+          // The newest run is the system's own scheduled attempt, so the observed run is stale.
+          expect(retry.body).toMatchObject({ requestId: null, accepted: false, stale: true,
+            observedRunId: (await scheduled())[0]?.id, presentation: { responsibility: "system", state: "retry_scheduled", canRetry: false } });
         }
-        await expect.poll(async () => (await resumed()).length, { timeout: 20_000 }).toBe(1);
-        const [continuation] = await resumed();
-        expect(continuation).toMatchObject({ status: "queued", contextSnapshot: { previousRunId: completed.id,
-          taskRetryRequestId: retry.requestId } });
-        expect(await readFreshWorkspaceReadiness(db, continuation)).toMatchObject({ mode: "reuse_current_workspace", workspaceId: selected.workspaceId });
-        expect((await request(boardRecoveryApp()).post(`/api/issues/${f.issueId}/retry`).send(retryIntent).expect(202)).body.requestId).toBe(retry.requestId);
-        expect(await resumed()).toHaveLength(1); expect(startTurn).not.toHaveBeenCalled();
+        expect(await scheduled()).toHaveLength(1);
+        expect(startTurn).not.toHaveBeenCalled();
         expect(errors).not.toHaveBeenCalled();
         return;
       }
