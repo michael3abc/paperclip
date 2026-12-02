@@ -609,9 +609,13 @@ describe("automatic retained workspace recovery", () => {
         await db.insert(authUsers).values({ id: actorId, name: "Retry owner", email: `${actorId}@example.invalid`, createdAt: new Date(), updatedAt: new Date() });
         await db.insert(companyMemberships).values({ companyId: f.companyId, principalType: "user", principalId: actorId, membershipRole: "owner" });
       }
-      const app = boardRecoveryApp({ userId: actorId, source: gate === "actor_permission_revoked" ? "session" : "local_implicit", companyIds: [f.companyId] });
-      const receipt = (await request(app).post(`/api/issues/${f.issueId}/retry`)
-        .send({ observedRunId: f.runId, idempotencyKey: randomUUID() }).expect(202)).body;
+      // The HTTP route admits a plain Retry before it answers (#21497), so the
+      // later mutations below could never undo it. Create the receipt through
+      // the service instead: this test covers the deferred redelivery path
+      // (resumeTaskRetry) that maintenance runs after a crash.
+      const receipt = await requestTaskRetry({ db, companyId: f.companyId, issueId: f.issueId, actorId,
+        actorSource: gate === "actor_permission_revoked" ? "session" : "local_implicit",
+        observedRunId: f.runId, idempotencyKey: randomUUID() });
       if (gate === "delayed_provider_event") await appendHeartbeatRunEvent(db, { companyId: f.companyId, runId: f.runId,
         agentId: source.agentId, eventType: "session.started", stream: "system", payload: { sessionId: randomUUID() },
         nativeSource: { sourceInstanceId: randomUUID(), sourceEventId: randomUUID(), sourceSeq: 1, protocolSchemaVersion: 1,
@@ -688,17 +692,17 @@ describe("automatic retained workspace recovery", () => {
         issueId: f.issueId, contextSnapshot: { issueId: f.issueId, source: "issue.comment.reopen" }, status: "running" });
       if (gate === "reassigned") await db.update(issues).set({ assigneeAgentId: null, assigneeUserId: "board" }).where(eq(issues.id, f.issueId));
       if (gate === "wrong_actor") await db.update(agentWakeupRequests).set({ requestedByActorId: "another-user" })
-        .where(eq(agentWakeupRequests.id, receipt.requestId));
+        .where(eq(agentWakeupRequests.id, receipt.requestId!));
       if (gate === "actor_permission_revoked") await db.update(companyMemberships).set({ status: "suspended" })
         .where(and(eq(companyMemberships.companyId, f.companyId), eq(companyMemberships.principalId, actorId)));
-      await Promise.all([heartbeat.resumeTaskRetry(f.companyId, receipt.requestId), heartbeat.resumeTaskRetry(f.companyId, receipt.requestId)]);
+      await Promise.all([heartbeat.resumeTaskRetry(f.companyId, receipt.requestId!), heartbeat.resumeTaskRetry(f.companyId, receipt.requestId!)]);
       // New contract: physical occupancy and unfinished stop/cleanup do not
       // block an independently verified, unstarted input. Delivery, snapshot
       // integrity and user-authority mutations below still require zero runs.
       const cleanupOnly = ["active_writer", "missing_stop", "foreign_stop", "additional_unstopped_lease",
         "active_lease", "pending_cleanup", "cleanup_failed", "cleanup_unknown", "cleanup_inflight", "unreleased"].includes(gate);
       expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
-        sql`${heartbeatRuns.contextSnapshot}->>'taskRetryRequestId' = ${receipt.requestId}`))).toHaveLength(cleanupOnly ? 1 : 0);
+        sql`${heartbeatRuns.contextSnapshot}->>'taskRetryRequestId' = ${receipt.requestId!}`))).toHaveLength(cleanupOnly ? 1 : 0);
       expect((await run(f.runId)).error).toBe(source.error);
     }, 30_000);
 
@@ -708,9 +712,10 @@ describe("automatic retained workspace recovery", () => {
     await db.insert(environmentLeases).values({ companyId: f.companyId, heartbeatRunId: f.runId, issueId: f.issueId,
       provider: "local", providerLeaseId: state === "provider_handle" ? randomUUID() : null,
       status: state === "active" ? "active" : "released", releasedAt: new Date(), cleanupStatus: "success" });
-    const receipt = (await request(boardRecoveryApp()).post(`/api/issues/${f.issueId}/retry`)
-      .send({ observedRunId: f.runId, idempotencyKey: randomUUID() }).expect(202)).body;
-    await heartbeatService(db).resumeTaskRetry(f.companyId, receipt.requestId);
+    // Service-level receipt: the HTTP route admits a plain Retry before answering (#21497).
+    const receipt = await requestTaskRetry({ db, companyId: f.companyId, issueId: f.issueId, actorId: "local-board",
+      actorSource: "local_implicit", observedRunId: f.runId, idempotencyKey: randomUUID() });
+    await heartbeatService(db).resumeTaskRetry(f.companyId, receipt.requestId!);
     expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
       sql`${heartbeatRuns.contextSnapshot}->>'taskRetryRequestId' = ${receipt.requestId}`))).toHaveLength(0);
   }, 30_000);
