@@ -236,6 +236,10 @@ function installMockFetch() {
         headers: { "Content-Type": "application/json" },
       });
     }
+    if (/^\/api\/issues\/[^/]+\/progress$/.test(pathname)) {
+      // The task progress dock reads `tracks`; the generic `[]` fallback has none.
+      return json({ issueId: "issue-1", exists: false, revisionId: null, title: null, updatedAt: null, invalidLines: 0, tracks: [] });
+    }
     if (/^\/api\/issues\/[^/]+\/(active-run|runner-goal)$/.test(pathname)) {
       return json(null);
     }

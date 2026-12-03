@@ -65,8 +65,14 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     await db.insert(issueRecoveryActions).values({ id: actionId, companyId, sourceIssueId: issueId,
       kind: "active_run_watchdog", cause: "legacy_execution_requires_reconciliation", ownerType: "board",
       returnOwnerAgentId: originalAgentId, fingerprint: `legacy-execution:${sourceRunId}`,
-      status: "resolved", outcome: "blocked", nextAction: "Repair the retained workspace before continuing.",
-      evidence: { runId: sourceRunId, workspaceRestoreFailure: "restore_failed", workspaceRestoreRecovery,
+      // Liveness-first (626103b85a, ca533efe74): only an open hold blocks, and a pure
+      // file-cleanup hold is never an admission gate. The blocker fixture is therefore an
+      // open hold that also names an unknown provider outcome (operation scope, "mixed").
+      // The newer-action case keeps the old resolved record: one open action per issue.
+      ...(options.newerAction ? { status: "resolved" as const, outcome: "blocked" } : { status: "active" as const }),
+      nextAction: "Repair the retained workspace before continuing.",
+      evidence: { runId: sourceRunId, sourceFailureCode: "uncertain_provider_action",
+        workspaceRestoreFailure: "restore_failed", workspaceRestoreRecovery,
         automaticRecovery: { replay: "blocked" } },
     });
     const newerId = options.newerAction ? randomUUID() : null;

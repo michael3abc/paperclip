@@ -26,6 +26,7 @@ import { settleHeldInterruptedPreparation } from "../services/interrupted-prepar
 import { isAbandonedPreparedRemoteWorkspace } from "../services/remote-workspace-abandoned-preparation.js";
 import { inspectWorkspaceRecoverySource } from "../services/workspace-recovery-source.js";
 import { getExecutionBlocker } from "../services/execution-blocker.js";
+import { runFailureBackoffMs } from "../services/recovery/failure-classification.js";
 import { requestTaskRetry } from "../services/task-retry.js";
 import { legacyControllerBootId } from "../services/legacy-controller-lease.js";
 import { createOwnershipReportState, runOwnershipReconciliationPass } from "../services/recovery/ownership-invariant-report.js";
@@ -193,7 +194,8 @@ suite("held interrupted preparations on the shared ownership path", () => {
   it("replays a shutdown-interrupted preparation whose remote workspace was handed on unchanged", async () => {
     heartbeatService(db);
     const f = await shutdownPreparationWithUnchangedWorkspace();
-    expect(await getExecutionBlocker(db, companyId, f.issueId)).toMatchObject({ cause: "legacy_execution_requires_reconciliation" });
+    // Liveness-first (626103b85a): the saved hold is resolved, so it is history and never blocks.
+    expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
     expect(await pass()).toMatchObject({ inProgress: 1, settled: 1 });
     expect(await hold(f.holdId)).toMatchObject({ status: "resolved", outcome: "false_positive" });
     expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
@@ -374,7 +376,8 @@ suite("held interrupted preparations on the shared ownership path", () => {
       executionRetryAccounting: { version: 1, failureRetries: 2, maxTurnContinuations: 0 } },
       ...(revoked ? { controllerBootId: randomUUID() } : {}) })
       .where(eq(heartbeatRuns.id, f.runId));
-    expect(await getExecutionBlocker(db, companyId, f.issueId)).toMatchObject({ cause: "legacy_execution_requires_reconciliation" });
+    // Liveness-first (626103b85a): the saved hold is resolved, so it is history and never blocks.
+    expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
 
     expect(await pass()).toMatchObject({ inProgress: 1, settled: 1 });
 
@@ -382,14 +385,18 @@ suite("held interrupted preparations on the shared ownership path", () => {
     expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
     expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0]).toMatchObject({ status: "in_progress" });
     const successors = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, f.runId));
-    expect(successors).toEqual([expect.objectContaining({ scheduledRetryReason: "server_restart", scheduledRetryAttempt: 1 })]);
-    expect(successors[0]!.contextSnapshot?.executionRetryAccounting).toMatchObject({ failureRetries: 2, serverRestarts: 1 });
+    // Liveness-first (5f5df1bfd4): the replacement continues in the preparation lane with its own
+    // backoff counter instead of the server_restart lane, which would reset a chain that already
+    // failed twice. The spent failure counter is left untouched.
+    expect(successors).toEqual([expect.objectContaining({ scheduledRetryReason: "interrupted_preparation", scheduledRetryAttempt: 1 })]);
+    expect(successors[0]!.contextSnapshot?.executionRetryAccounting).toMatchObject({ failureRetries: 2, interruptedPreparations: 1 });
   });
 
   it("clears the saved-files gate of a lost-lease preparation that an older release blocked, so one Retry continues it", async () => {
     const heartbeat = heartbeatService(db);
     const f = await leaseLostSavedFilesHold({ keepStatusReceipt: false });
-    expect(await getExecutionBlocker(db, companyId, f.issueId)).toMatchObject({ cause: "legacy_execution_requires_reconciliation" });
+    // Liveness-first (626103b85a): the saved hold is resolved, so it is history and never blocks.
+    expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
     expect(await pass()).toMatchObject({ inProgress: 1, settled: 1 });
     expect(await hold(f.holdId)).toMatchObject({ status: "resolved", outcome: "false_positive",
       evidence: expect.objectContaining({ bootstrapPreparationContinuation: "deferred" }) });
@@ -408,7 +415,10 @@ suite("held interrupted preparations on the shared ownership path", () => {
   it.each([
     ["an in-progress continuation", "in_progress", { retryReason: "issue_continuation_needed", source: "issue.continuation_recovery" }, 2],
     ["a todo task that never reached checkout", "todo", {}, 12],
-  ] as const)("bounds repeated lost leases before provider work for %s, then lets Retry continue", async (_label, status, firstContext, cap) => {
+  ] as const)("keeps retrying repeated lost leases before provider work for %s past the old cap, spaced by backoff, and lets Retry continue", async (_label, status, firstContext, oldCap) => {
+    // Liveness-first (5f5df1bfd4): a preparation that never started provider work is a
+    // transient failure, so its lane has no attempt limit (it was capped at `oldCap`).
+    const rounds = oldCap + 3;
     const heartbeat = heartbeatService(db);
     const controller = await deadController();
     const issueId = randomUUID(), firstRunId = randomUUID();
@@ -426,7 +436,7 @@ suite("held interrupted preparations on the shared ownership path", () => {
     await db.insert(heartbeatRuns).values(lostLease(firstRunId, { ...firstContext }));
     let latest: string = firstRunId;
     let successors = 0;
-    for (let round = 0; round < 40; round += 1) {
+    for (let round = 0; round < rounds; round += 1) {
       await heartbeat.reconcileStrandedAssignedIssues({ companyId, issueId });
       const [task] = await db.select().from(issues).where(eq(issues.id, issueId));
       expect(task!.status).toBe(status);
@@ -435,6 +445,10 @@ suite("held interrupted preparations on the shared ownership path", () => {
       expect(next!.contextSnapshot).toMatchObject({ retryReason: "interrupted_preparation",
         executionRetryAccounting: { interruptedPreparations: successors + 1 } });
       successors += 1;
+      // Each successor waits the shared 30 s x 2^n backoff (capped at 30 min) from now.
+      const wait = next!.scheduledRetryAt!.getTime() - Date.now();
+      expect(wait).toBeGreaterThan(runFailureBackoffMs(successors) - 60_000);
+      expect(wait).toBeLessThanOrEqual(runFailureBackoffMs(successors) + 1_000);
       const finished = lostLease(next!.id, next!.contextSnapshot ?? {}, {
         scheduledRetryAttempt: next!.scheduledRetryAttempt, scheduledRetryReason: next!.scheduledRetryReason,
         retryOfRunId: latest, wakeupRequestId: next!.wakeupRequestId });
@@ -444,22 +458,17 @@ suite("held interrupted preparations on the shared ownership path", () => {
         runnerProfileJson: finished.runnerProfileJson }).where(eq(heartbeatRuns.id, next!.id));
       latest = next!.id;
     }
-    expect(successors).toBe(cap);
+    expect(successors).toBe(rounds);
+    expect(successors).toBeGreaterThan(oldCap);
     expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0]).toMatchObject({ status });
-    await db.update(agentWakeupRequests).set({ status: "failed", finishedAt: new Date() })
-      .where(and(eq(agentWakeupRequests.companyId, companyId), sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`));
-    await db.update(heartbeatRuns).set({ scheduledRetryAt: new Date(Date.now() - 31 * 60_000) })
-      .where(and(eq(heartbeatRuns.issueId, issueId), ne(heartbeatRuns.id, firstRunId)));
-    const check = await heartbeat.checkAssignedWorkInvariant({ companyId, issueId });
-    expect(check).toMatchObject({ outcome: cap >= 6 ? "deferred_cap" : "deferred_rate_limit" });
-    expect(check!.retryAt!.getTime()).toBeGreaterThan(Date.now());
-    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, latest))).toEqual([]);
+    expect(await db.select().from(issueRecoveryActions).where(and(eq(issueRecoveryActions.sourceIssueId, issueId),
+      inArray(issueRecoveryActions.status, ["active", "escalated"])))).toEqual([]);
     const receipt = await requestTaskRetry({ db, companyId, issueId, actorId: "local-board",
       actorSource: "local_implicit", idempotencyKey: randomUUID(), observedRunId: latest });
     expect(receipt).toMatchObject({ accepted: true });
   }, 120_000);
 
-  it("leaves the task to the assigned-work sweep, not blocked, when a replaced preparation's lane is spent", async () => {
+  it("keeps retrying a replaced preparation past the old lane cap, not blocked", async () => {
     const heartbeat = heartbeatService(db);
     const controller = await deadController();
     const issueId = randomUUID(), runId = randomUUID();
@@ -481,7 +490,15 @@ suite("held interrupted preparations on the shared ownership path", () => {
 
     await heartbeat.reconcileStrandedAssignedIssues({ companyId, issueId });
 
-    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, runId))).toEqual([]);
+    // Liveness-first (5f5df1bfd4): the preparation lane has no attempt limit, so the
+    // 13th attempt is scheduled with the capped backoff instead of being left to the sweep.
+    const successors = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, runId));
+    expect(successors).toHaveLength(1);
+    expect(successors[0]!.contextSnapshot).toMatchObject({ retryReason: "interrupted_preparation",
+      executionRetryAccounting: { interruptedPreparations: 13 } });
+    const wait = successors[0]!.scheduledRetryAt!.getTime() - Date.now();
+    expect(wait).toBeGreaterThan(runFailureBackoffMs(13) - 60_000);
+    expect(wait).toBeLessThanOrEqual(runFailureBackoffMs(13) + 1_000);
     expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0]).toMatchObject({ status: "todo" });
     expect(await db.select().from(issueRecoveryActions).where(and(eq(issueRecoveryActions.sourceIssueId, issueId),
       inArray(issueRecoveryActions.status, ["active", "escalated"])))).toEqual([]);

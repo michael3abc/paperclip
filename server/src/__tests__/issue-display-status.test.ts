@@ -190,22 +190,24 @@ describeEmbeddedPostgres("Execution-backed task presentation", () => {
     expect((await displayStatus(f.issueId)).displayStatus).toBe("in_review");
   });
 
-  it("shows an overdue monitor behind a resolved no-replay execution hold as Blocked, not Monitoring", async () => {
+  it("shows an overdue monitor behind an open execution hold as Blocked, and behind a resolved no-replay hold as Monitoring", async () => {
+    // Liveness-first (626103b85a): only an active/escalated hold blocks. A resolved or
+    // cancelled no-replay record is history, so it no longer hides the overdue monitor.
     const f = await fixture();
     await ctx.db.update(issues).set({ monitorNextCheckAt: new Date(Date.now() - 60 * 60_000) }).where(eq(issues.id, f.issueId));
     const [hold] = await ctx.db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: f.issueId,
-      kind: "active_run_watchdog", status: "resolved", ownerType: "board", returnOwnerAgentId: f.agentId,
-      cause: "provider_failure_meaning_unverified", fingerprint: randomUUID(), outcome: "blocked",
+      kind: "active_run_watchdog", status: "active", ownerType: "board", returnOwnerAgentId: f.agentId,
+      cause: "provider_failure_meaning_unverified", fingerprint: randomUUID(),
       evidence: { runId: randomUUID(), automaticRecovery: { policy: "preserve_without_replay_v1", replay: "blocked" } },
       nextAction: "Verify safe staging or repair before continuing." }).returning();
     expect(await getExecutionBlocker(ctx.db, f.companyId, f.issueId)).toMatchObject({ recoveryActionId: hold!.id });
     expect((await displayStatus(f.issueId)).displayStatus).toBe("blocked");
     expect(await issueService(ctx.db).count(f.companyId, { displayStatus: "blocked" })).toBe(1);
-    await ctx.db.update(issueRecoveryActions).set({ status: "cancelled" }).where(eq(issueRecoveryActions.id, hold!.id));
-    expect(await getExecutionBlocker(ctx.db, f.companyId, f.issueId)).toMatchObject({ recoveryActionId: hold!.id });
-    expect((await displayStatus(f.issueId)).displayStatus).toBe("blocked");
-    await ctx.db.update(issueRecoveryActions).set({ evidence: { automaticRecovery: { replay: "allowed" } } }).where(eq(issueRecoveryActions.id, hold!.id));
-    expect(await getExecutionBlocker(ctx.db, f.companyId, f.issueId)).toBeNull();
-    expect((await displayStatus(f.issueId)).displayStatus).toBe("monitoring");
+    for (const status of ["resolved", "cancelled"] as const) {
+      await ctx.db.update(issueRecoveryActions).set({ status, outcome: "blocked" }).where(eq(issueRecoveryActions.id, hold!.id));
+      expect(await getExecutionBlocker(ctx.db, f.companyId, f.issueId)).toBeNull();
+      expect((await displayStatus(f.issueId)).displayStatus).toBe("monitoring");
+    }
+    expect(await issueService(ctx.db).count(f.companyId, { displayStatus: "blocked" })).toBe(0);
   });
 });

@@ -138,7 +138,9 @@ describe("legacy continuation persisted authority", () => {
     expect(await f.actions()).toHaveLength(0);
     await db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: f.issueId,
       kind: "active_run_watchdog", cause: "legacy_execution_requires_reconciliation", ownerType: "board",
-      fingerprint: `legacy-execution:${run.id}`, status: "resolved", outcome: "blocked", nextAction: "Reconcile",
+      // Liveness-first (626103b85a): only an open hold blocks, so this older release's hold is
+      // active; a resolved no-replay record would be history and prove nothing here.
+      fingerprint: `legacy-execution:${run.id}`, status: "active", nextAction: "Reconcile",
       evidence: { runId: run.id, automaticRecovery: { replay: "blocked" } } });
     expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
     for (const errorCode of ["issue_not_found", "issue_not_in_progress", "issue_waiting_for_response",
@@ -166,14 +168,18 @@ describe("legacy continuation persisted authority", () => {
         .map(key => ({ runnerProfileJson: { [key]: { retained: true } } }))]) {
       const changed = { ...run, ...patch };
       await db.update(heartbeatRuns).set(changed).where(eq(heartbeatRuns.id, run.id));
-      expect(await legacyExecutionNeedsReconciliationWithEvidence(db, changed)).toBe(true);
+      // Liveness-first (rule 1): retained execution evidence no longer makes a stopped run need an
+      // operator decision (it is resent); only unrestored workspace files do. The open hold that an
+      // older release saved is still judged by the retained evidence, so it keeps blocking.
+      expect(await legacyExecutionNeedsReconciliationWithEvidence(db, changed)).toBe(
+        (patch as { resultJson?: { workspaceRestoreFailure?: string } }).resultJson?.workspaceRestoreFailure === "restore_unsafe_archive");
       expect(await getExecutionBlocker(db, f.companyId, f.issueId)).not.toBeNull();
     }
     await db.update(heartbeatRuns).set(run).where(eq(heartbeatRuns.id, run.id));
     await db.insert(heartbeatRunEvents).values({ companyId: f.companyId, runId: run.id, agentId: f.agentId,
       seq: 2, eventType: "adapter.invoke" });
     await db.update(heartbeatRuns).set({ nextEventSeq: 3 }).where(eq(heartbeatRuns.id, run.id));
-    expect(await legacyExecutionNeedsReconciliationWithEvidence(db, run)).toBe(true);
+    expect(await legacyExecutionNeedsReconciliationWithEvidence(db, run)).toBe(false);
     expect(await getExecutionBlocker(db, f.companyId, f.issueId)).not.toBeNull();
   });
   it("keeps historical holds for missing, foreign, or conflicting sources and workspace recovery", async () => {
@@ -184,14 +190,20 @@ describe("legacy continuation persisted authority", () => {
     const evidence = { runId: f.runId, automaticRecovery: { replay: "blocked" } };
     const [hold] = await db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: f.issueId,
       kind: "active_run_watchdog", cause: "legacy_execution_requires_reconciliation", ownerType: "board",
-      fingerprint: `legacy-execution:${f.runId}`, status: "resolved", outcome: "blocked", nextAction: "Reconcile", evidence }).returning();
+      // Open hold (626103b85a): a resolved no-replay record is history and never blocks.
+      fingerprint: `legacy-execution:${f.runId}`, status: "active", nextAction: "Reconcile", evidence }).returning();
     expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
     for (const changed of [{ ...evidence, runId: "malformed" }, { ...evidence, runId: randomUUID() },
-      { ...evidence, runId: foreign.runId }, { automaticRecovery: evidence.automaticRecovery },
-      { ...evidence, workspaceRestoreFailure: "restore_unsafe_archive" },
-      { ...evidence, workspaceRestoreRecovery: { schema: "paperclip.workspace-restore-recovery.v1" } }]) {
+      { ...evidence, runId: foreign.runId }, { automaticRecovery: evidence.automaticRecovery }]) {
       await db.update(issueRecoveryActions).set({ evidence: changed }).where(eq(issueRecoveryActions.id, hold.id));
       expect(await getExecutionBlocker(db, f.companyId, f.issueId)).not.toBeNull();
+    }
+    // A pure workspace-recovery hold is file cleanup, never an admission gate (ca533efe74): it stays
+    // on record for repair but no longer blocks the task.
+    for (const changed of [{ ...evidence, workspaceRestoreFailure: "restore_unsafe_archive" },
+      { ...evidence, workspaceRestoreRecovery: { schema: "paperclip.workspace-restore-recovery.v1" } }]) {
+      await db.update(issueRecoveryActions).set({ evidence: changed }).where(eq(issueRecoveryActions.id, hold.id));
+      expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
     }
     await db.update(issueRecoveryActions).set({ evidence: { sourceRunId: f.runId,
       automaticRecovery: evidence.automaticRecovery } }).where(eq(issueRecoveryActions.id, hold.id));
@@ -220,7 +232,9 @@ describe("legacy continuation persisted authority", () => {
         seq: 1, eventType: "provider.diagnostic", sourceEventId: "provider-event-1" });
       await db.update(heartbeatRuns).set({ nextEventSeq: 2 }).where(eq(heartbeatRuns.id, f.runId));
     }
-    expect(await legacyExecutionNeedsReconciliationWithEvidence(db, run)).toBe(true);
+    // Liveness-first (rule 1): retained evidence no longer makes the run need a new operator decision,
+    // but the open hold an older release saved stays until it is settled, so it keeps blocking.
+    expect(await legacyExecutionNeedsReconciliationWithEvidence(db, run)).toBe(false);
     expect(await getExecutionBlocker(db, f.companyId, f.issueId)).not.toBeNull();
   });
   it.each([1, 2, 3, 4, 5])("deduplicates concurrent replay with stale prose-derived liveness (%s)", async () => {
@@ -373,6 +387,8 @@ describe("legacy continuation persisted authority", () => {
       expect(cancelled).toMatchObject({ status: "cancelled", errorCode: "issue_disposition_repair_superseded", startedAt: null });
       const [hold] = await db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: f.issueId,
         kind: "active_run_watchdog", cause: "legacy_execution_requires_reconciliation", ownerType: "board",
+        // A resolved record is history (626103b85a) and the issue already has its one active
+        // deliberate-wait hold, so this saved legacy outcome hold stays resolved.
         fingerprint: `legacy-execution:${second.id}`, status: "resolved", outcome: "blocked", nextAction: "Reconcile",
         evidence: { runId: second.id, automaticRecovery: { replay: "blocked" } } }).returning();
       if (evidence === "missing_schedule") await db.delete(activityLog).where(eq(activityLog.runId, first.id));
@@ -402,10 +418,10 @@ describe("legacy continuation persisted authority", () => {
         issueId: f.issueId, provider: "local", status: "released", releasedAt: new Date(), cleanupStatus: "success" });
       const current = (await f.runs()).find(r => r.id === second.id)!;
       expect(await isPreDispatchExecutionWaitVerified(db, current)).toBe(evidence === "valid");
-      expect(await legacyExecutionNeedsReconciliationWithEvidence(db, current)).toBe(evidence !== "valid");
-      const blocker = await getExecutionBlocker(db, f.companyId, f.issueId);
-      if (evidence === "valid") expect(blocker).toBeNull();
-      else expect(blocker).not.toBeNull();
+      // Liveness-first (rule 1, 626103b85a): no trace creates a new reconciliation decision, and the
+      // resolved outcome hold is history, so none of them blocks execution any more.
+      expect(await legacyExecutionNeedsReconciliationWithEvidence(db, current)).toBe(false);
+      expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
       // New rule: remove only the false outcome hold. Keep the original cancelled
       // repair, the real approval gate and its historical audit; never replay it.
       expect(cancelledRunRejectsAutomaticRetry(current, "issue_disposition_repair")).toBe(true);

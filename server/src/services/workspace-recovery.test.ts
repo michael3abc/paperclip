@@ -572,11 +572,13 @@ describe("automatic retained workspace recovery", () => {
       requestId = receipt.requestId;
       expect((await request(app).post(`/api/issues/${f.issueId}/retry`).send(intent).expect(202)).body.requestId).toBe(requestId);
       await expect.poll(() => f.runtime.retryPendingSandboxTeardown.mock.calls.length, { timeout: 20_000 }).toBe(1);
-      expect(await successors()).toHaveLength(0);
+      // Liveness-first (rules 2 and 4): the Retry's successor is admitted at once;
+      // the unfinished teardown of the failed preparation's lease does not hold it.
+      expect(await successors()).toHaveLength(1);
       expect(await hasVerifiedWorkspaceRepair(db, await run(f.runId))).toBe(false);
       expect((await db.select().from(environmentLeases).where(eq(environmentLeases.id, lease.id)))[0].metadata?.remoteExecutionTermination).toBeFalsy();
       releaseStop();
-      await expect.poll(async () => (await successors()).length, { timeout: 20_000 }).toBe(1);
+      await expect.poll(async () => hasVerifiedWorkspaceRepair(db, await run(f.runId)), { timeout: 20_000 }).toBe(true);
       const [successor] = await successors();
       expect(successor.contextSnapshot).toMatchObject({ previousRunId: f.runId, taskRetryRequestId: requestId });
       expect(await readFreshWorkspaceReadiness(db, successor)).toMatchObject({ mode: "resume_preserved_workspace" });
@@ -609,9 +611,13 @@ describe("automatic retained workspace recovery", () => {
         await db.insert(authUsers).values({ id: actorId, name: "Retry owner", email: `${actorId}@example.invalid`, createdAt: new Date(), updatedAt: new Date() });
         await db.insert(companyMemberships).values({ companyId: f.companyId, principalType: "user", principalId: actorId, membershipRole: "owner" });
       }
-      const app = boardRecoveryApp({ userId: actorId, source: gate === "actor_permission_revoked" ? "session" : "local_implicit", companyIds: [f.companyId] });
-      const receipt = (await request(app).post(`/api/issues/${f.issueId}/retry`)
-        .send({ observedRunId: f.runId, idempotencyKey: randomUUID() }).expect(202)).body;
+      // The HTTP route admits a plain Retry before it answers (#21497), so the
+      // later mutations below could never undo it. Create the receipt through
+      // the service instead: this test covers the deferred redelivery path
+      // (resumeTaskRetry) that maintenance runs after a crash.
+      const receipt = await requestTaskRetry({ db, companyId: f.companyId, issueId: f.issueId, actorId,
+        actorSource: gate === "actor_permission_revoked" ? "session" : "local_implicit",
+        observedRunId: f.runId, idempotencyKey: randomUUID() });
       if (gate === "delayed_provider_event") await appendHeartbeatRunEvent(db, { companyId: f.companyId, runId: f.runId,
         agentId: source.agentId, eventType: "session.started", stream: "system", payload: { sessionId: randomUUID() },
         nativeSource: { sourceInstanceId: randomUUID(), sourceEventId: randomUUID(), sourceSeq: 1, protocolSchemaVersion: 1,
@@ -688,34 +694,45 @@ describe("automatic retained workspace recovery", () => {
         issueId: f.issueId, contextSnapshot: { issueId: f.issueId, source: "issue.comment.reopen" }, status: "running" });
       if (gate === "reassigned") await db.update(issues).set({ assigneeAgentId: null, assigneeUserId: "board" }).where(eq(issues.id, f.issueId));
       if (gate === "wrong_actor") await db.update(agentWakeupRequests).set({ requestedByActorId: "another-user" })
-        .where(eq(agentWakeupRequests.id, receipt.requestId));
+        .where(eq(agentWakeupRequests.id, receipt.requestId!));
       if (gate === "actor_permission_revoked") await db.update(companyMemberships).set({ status: "suspended" })
         .where(and(eq(companyMemberships.companyId, f.companyId), eq(companyMemberships.principalId, actorId)));
-      await Promise.all([heartbeat.resumeTaskRetry(f.companyId, receipt.requestId), heartbeat.resumeTaskRetry(f.companyId, receipt.requestId)]);
-      // New contract: physical occupancy and unfinished stop/cleanup do not
-      // block an independently verified, unstarted input. Delivery, snapshot
-      // integrity and user-authority mutations below still require zero runs.
-      const cleanupOnly = ["active_writer", "missing_stop", "foreign_stop", "additional_unstopped_lease",
-        "active_lease", "pending_cleanup", "cleanup_failed", "cleanup_unknown", "cleanup_inflight", "unreleased"].includes(gate);
+      await Promise.all([heartbeat.resumeTaskRetry(f.companyId, receipt.requestId!), heartbeat.resumeTaskRetry(f.companyId, receipt.requestId!)]);
+      // Current contract (liveness-first, Owner 2026-11-13, rules 1-2): an unknown
+      // outcome or unverified evidence never refuses a Retry, so the successor
+      // starts. Only (1) user-authority mutations refuse it, and (2) a still-active
+      // remote environment keeps the input deferred until that environment stops
+      // ("remote leases still hold", liveness-first release record 2026-11-14), or
+      // until the writer of the saved workspace is settled. Local lease state never holds.
+      const userAuthority = ["newer_input", "reassigned", "wrong_actor", "actor_permission_revoked"].includes(gate);
+      const deferredBy: Record<string, string> = { active_writer: "workspace_repair_required",
+        missing_stop: "remote_cleanup", foreign_stop: "remote_cleanup", additional_unstopped_lease: "remote_cleanup",
+        active_lease: "remote_cleanup", pending_cleanup: "remote_cleanup", cleanup_failed: "remote_cleanup",
+        cleanup_unknown: "remote_cleanup", unreleased: "remote_cleanup" };
+      const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, receipt.requestId!));
+      if (deferredBy[gate]) expect(wake).toMatchObject({ status: "deferred_issue_execution", runId: null,
+        payload: { executionWait: { reason: deferredBy[gate] } } });
       expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
-        sql`${heartbeatRuns.contextSnapshot}->>'taskRetryRequestId' = ${receipt.requestId}`))).toHaveLength(cleanupOnly ? 1 : 0);
+        sql`${heartbeatRuns.contextSnapshot}->>'taskRetryRequestId' = ${receipt.requestId!}`)))
+        .toHaveLength(userAuthority || deferredBy[gate] ? 0 : 1);
       expect((await run(f.runId)).error).toBe(source.error);
     }, 30_000);
 
-  it.each(["settled", "active", "provider_handle"] as const)("keeps unsupported mixed local and remote source leases held: %s", async state => {
+  it.each(["settled", "active", "provider_handle"] as const)("does not hold a Retry for a local lease beside the remote source lease: %s", async state => {
     const f = await failedRemotePreparation();
     await recoverRetainedWorkspace(f.input);
     await db.insert(environmentLeases).values({ companyId: f.companyId, heartbeatRunId: f.runId, issueId: f.issueId,
       provider: "local", providerLeaseId: state === "provider_handle" ? randomUUID() : null,
       status: state === "active" ? "active" : "released", releasedAt: new Date(), cleanupStatus: "success" });
-    const receipt = (await request(boardRecoveryApp()).post(`/api/issues/${f.issueId}/retry`)
-      .send({ observedRunId: f.runId, idempotencyKey: randomUUID() }).expect(202)).body;
-    await heartbeatService(db).resumeTaskRetry(f.companyId, receipt.requestId);
+    // Service-level receipt: the HTTP route admits a plain Retry before answering (#21497).
+    const receipt = await requestTaskRetry({ db, companyId: f.companyId, issueId: f.issueId, actorId: "local-board",
+      actorSource: "local_implicit", observedRunId: f.runId, idempotencyKey: randomUUID() });
+    await heartbeatService(db).resumeTaskRetry(f.companyId, receipt.requestId!);
+    // Liveness-first (release record 2026-11-14): local lease state, settled or
+    // still releasing, never holds the next run; the remote lease is stopped here.
     expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
-      sql`${heartbeatRuns.contextSnapshot}->>'taskRetryRequestId' = ${receipt.requestId}`))).toHaveLength(0);
+      sql`${heartbeatRuns.contextSnapshot}->>'taskRetryRequestId' = ${receipt.requestId}`))).toHaveLength(1);
   }, 30_000);
-
-
 
   it.each(["plain", "unsupported_warning", "warning_presentation", "provider_warning", "measurement"] as const)(
     "keeps the existing-directory readiness settlement contract: %s", async mode => {
@@ -924,25 +941,20 @@ describe("automatic retained workspace recovery", () => {
         recoveryCoordinator = createDeliveryWorkCoordinator({ owner: db, canRun: () => true, canReconcile: () => true, onError: errors });
         recoveryWorker = registerWorkspaceRecoveryWork(db, recoveryCoordinator, runtime, heartbeat.resumeRemoteStopComments);
         await recoveryWorker.ready;
+        // Liveness-first rule 4: this setup failure is transient, so the system
+        // already scheduled the next attempt itself. A user Retry of the observed
+        // run is stale (not accepted) and must not create a second continuation.
+        const scheduled = () => db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
+          eq(heartbeatRuns.retryOfRunId, completed.id)));
         const retryIntent = { observedRunId: completed.id, idempotencyKey: randomUUID() };
-        const retry = (await request(boardRecoveryApp()).post(`/api/issues/${f.issueId}/retry`).send(retryIntent).expect(202)).body;
-        const resumed = () => db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
-          sql`${heartbeatRuns.contextSnapshot}->>'taskRetryRequestId' = ${retry.requestId}`));
-        // No remote copyback is required for this linked tree. Retry still
-        // needs the failed preparation's own non-delivery settlement receipts.
-        await heartbeat.resumeTaskRetry(f.companyId, retry.requestId);
-        if (mode === "catalog_unknown_warning" || mode === "catalog_provider_warning") {
-          await heartbeat.resumeTaskRetry(f.companyId, retry.requestId);
-          expect(await resumed()).toHaveLength(0); expect(startTurn).not.toHaveBeenCalled();
-          return;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const retry = await request(boardRecoveryApp()).post(`/api/issues/${f.issueId}/retry`).send(retryIntent).expect(200);
+          // The newest run is the system's own scheduled attempt, so the observed run is stale.
+          expect(retry.body).toMatchObject({ requestId: null, accepted: false, stale: true,
+            observedRunId: (await scheduled())[0]?.id, presentation: { responsibility: "system", state: "retry_scheduled", canRetry: false } });
         }
-        await expect.poll(async () => (await resumed()).length, { timeout: 20_000 }).toBe(1);
-        const [continuation] = await resumed();
-        expect(continuation).toMatchObject({ status: "queued", contextSnapshot: { previousRunId: completed.id,
-          taskRetryRequestId: retry.requestId } });
-        expect(await readFreshWorkspaceReadiness(db, continuation)).toMatchObject({ mode: "reuse_current_workspace", workspaceId: selected.workspaceId });
-        expect((await request(boardRecoveryApp()).post(`/api/issues/${f.issueId}/retry`).send(retryIntent).expect(202)).body.requestId).toBe(retry.requestId);
-        expect(await resumed()).toHaveLength(1); expect(startTurn).not.toHaveBeenCalled();
+        expect(await scheduled()).toHaveLength(1);
+        expect(startTurn).not.toHaveBeenCalled();
         expect(errors).not.toHaveBeenCalled();
         return;
       }
@@ -1125,8 +1137,13 @@ describe("automatic retained workspace recovery", () => {
         const receipt = await requestTaskRetry({ db, companyId: f.companyId, issueId: f.issueId,
           actorId: "local-board", actorSource: "local_implicit", observedRunId: f.runId, idempotencyKey: randomUUID() });
         await heartbeat.resumeTaskRetry(f.companyId, receipt.requestId!);
-        expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
-          eq(heartbeatRuns.status, "queued")))).toHaveLength(0);
+        const q = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
+          eq(heartbeatRuns.status, "queued")));
+        // Automatic continuation stays held, but an explicit Owner Retry is admitted
+        // as the sole successor: an unknown provider outcome is resent, not blocked
+        // (liveness-first rule 1; the Retry route resumes synchronously).
+        expect(q).toHaveLength(1);
+        expect(q[0].contextSnapshot).toMatchObject({ wakeReason: "task_retry", taskRetryRequestId: receipt.requestId });
       }
       if (gate === "human_reblock" || gate === "reassigned") {
         expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0].status).toBe("blocked");
@@ -1413,7 +1430,13 @@ describe("automatic retained workspace recovery", () => {
       const [registered] = await db.select().from(issueRecoveryActions).where(and(eq(issueRecoveryActions.companyId, f.companyId),
         sql`${issueRecoveryActions.evidence}->>'runId' = ${f.runId}`));
       expect(registered).toBeDefined();
-      expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.companyId))).toHaveLength(3);
+      // Liveness-first (rules 1 and 2): the Retry's successor is queued at once,
+      // even though the later failed preparation's cleanup and delivery evidence are
+      // open. Only an open board hold on the saved files keeps the Retry waiting for
+      // the automatic workspace recovery (data preservation, rule 7).
+      const retryRuns = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.companyId));
+      expect(retryRuns).toHaveLength(scenario.includes("existing_hold") ? 3 : 4);
+      expect(retryRuns.filter(candidate => candidate.status === "queued")).toHaveLength(scenario.includes("existing_hold") ? 0 : 1);
       f.actionId = f.input.actionId = registered.id;
       await Promise.all(await reconcileRetainedWorkspaces(db, f.environmentRuntime, async () => {}) ?? []);
     }
@@ -1438,8 +1461,9 @@ describe("automatic retained workspace recovery", () => {
     expect(await readFile(path.join(f.host, "newer.txt"), "utf8")).toBe("newer local work\n");
     expect(await run(f.runId)).toMatchObject({ status, errorCode: scenario === "initial" ? "setup_failed" : "execution_interrupted",
       runnerProfileJson: { remoteWorkspace: { state: "saved", snapshotId: saved!.snapshotId } } });
+    // The queued Retry successor owns its own wake and the Retry request coalesces into it.
     expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId)))
-      .toHaveLength(retryRequestId ? 1 : 0);
+      .toHaveLength(retryRequestId ? (scenario.includes("existing_hold") ? 1 : 2) : 0);
     expect(await db.select().from(nativeRunResults).where(eq(nativeRunResults.runId, f.runId))).toHaveLength(0);
     expect(await db.select().from(costEvents).where(eq(costEvents.companyId, f.companyId))).toHaveLength(0);
     expect(await db.select().from(workspaceOperations).where(and(eq(workspaceOperations.heartbeatRunId, f.runId),
@@ -1451,9 +1475,25 @@ describe("automatic retained workspace recovery", () => {
     const [settledLease] = await db.select().from(environmentLeases).where(eq(environmentLeases.id, f.lease.id));
     if (retryRequestId) {
       expect(settledLease).toMatchObject({ status: "released", leasePolicy: "reuse_by_environment" });
-      // Cleanup cannot certify non-delivery of the later failed preparation.
-      // First retain its Retry without a run, then supply the independent
-      // host error + durable measurement receipts required by the new gate.
+      if (!scenario.includes("existing_hold")) {
+        // Liveness-first (rules 1 and 2): the Retry's successor was queued before the
+        // recovery finished, and neither cleanup nor the unknown delivery of the later
+        // failed preparation holds it. Re-driving the Retry never creates a second run.
+        await heartbeatService(db).resumeTaskRetry(f.companyId, retryRequestId);
+        await heartbeatService(db).resumeTaskRetry(f.companyId, retryRequestId);
+        const resent = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "queued")));
+        expect(resent).toHaveLength(1);
+        // The later preparation never owned a workspace of its own; the saved files stay
+        // with the execution workspace's committed snapshot, not a replayed preparation.
+        expect(await readFreshWorkspaceReadiness(db, resent[0])).toMatchObject({ mode: "fresh_isolated_workspace",
+          sourceRunId: resent[0].contextSnapshot?.previousRunId });
+        expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0]).toMatchObject({ executionWorkspaceId: workspaceId });
+        expect((await run(f.runId)).resultJson).toMatchObject({ originalDiagnostic: true });
+        expect(f.runtime.resumeRunLease).toHaveBeenCalledTimes(1);
+        return;
+      }
+      // An open board hold keeps the Retry without a run until its preparation
+      // failure has the independent host error + durable measurement receipts.
       await heartbeatService(db).resumeTaskRetry(f.companyId, retryRequestId);
       expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
         eq(heartbeatRuns.status, "queued")))).toHaveLength(0);
@@ -1477,8 +1517,10 @@ describe("automatic retained workspace recovery", () => {
         return;
       }
       expect(queued).toHaveLength(1);
-      expect(await readFreshWorkspaceReadiness(db, queued[0]))
-        .toMatchObject({ mode: "resume_preserved_workspace", preservationReceiptId: expect.any(String) });
+      // Once its preparation failure is certified, the held Retry starts like the
+      // unheld ones: a fresh isolated workspace, with the saved files in the snapshot.
+      expect(await readFreshWorkspaceReadiness(db, queued[0])).toMatchObject({ mode: "fresh_isolated_workspace",
+        sourceRunId: later.id });
       expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0]).toMatchObject({ executionWorkspaceId: workspaceId });
       expect((await run(f.runId)).resultJson).toMatchObject({ originalDiagnostic: true });
       expect(f.runtime.resumeRunLease).toHaveBeenCalledTimes(1);
@@ -1841,7 +1883,11 @@ describe("automatic retained workspace recovery", () => {
         const response = await request(app).post(`/api/issues/${f.issueId}/comments`)
           .send({ body: "Is this fixed?" }).expect(201);
         commentId = response.body.id;
-        expect(await successors()).toHaveLength(0);
+        // A user message is reconsidered independently of the file/resource cleanup
+        // obligation (doc/execution-semantics.md, remote cleanup; liveness-first): it is
+        // admitted at once, and the periodic cleanup sweep keeps driving the Stop.
+        await expect.poll(async () => (await successors()).length, { timeout: 20_000 }).toBe(1);
+        await heartbeat.sweepOrphanedActiveLeases({ backoffMs: 0 });
       } else {
         const [comment] = await db.insert(issueComments).values({ companyId: f.companyId, issueId: f.issueId,
           authorType: "user", authorUserId: "board", body: "Is this fixed?" }).returning();
@@ -1865,7 +1911,10 @@ describe("automatic retained workspace recovery", () => {
         if (requestId) await heartbeat.resumeTaskRetry(f.companyId, requestId);
         else await heartbeat.resumeQueuedRuns();
       }
-      expect(await successors()).toHaveLength(0);
+      // Liveness-first: Retry, a user message and the cleanup wake are admitted without
+      // waiting for the Stop; only the manual (unverified executor) admission holds.
+      if (manual) expect(await successors()).toHaveLength(0);
+      else await expect.poll(async () => (await successors()).length, { timeout: 20_000 }).toBe(1);
       expect(await hasVerifiedWorkspaceRepair(db, await run(f.runId))).toBe(false);
       expect((await db.select().from(environmentLeases).where(eq(environmentLeases.id, f.lease.id)))[0].metadata)
         .not.toHaveProperty("remoteExecutionTermination");
@@ -1876,11 +1925,13 @@ describe("automatic retained workspace recovery", () => {
       await expect.poll(async () => (await successors()).length, { timeout: 20_000 }).toBe(1);
       const [successor] = await successors();
       if (commentId) expect(successor.contextSnapshot?.wakeCommentIds).toContain(commentId);
-      expect(await hasVerifiedWorkspaceRepair(db, await run(f.runId))).toBe(true);
+      // The preservation obligation still completes once the Stop is verified.
+      await expect.poll(async () => hasVerifiedWorkspaceRepair(db, await run(f.runId)), { timeout: 20_000 }).toBe(true);
       expect(await readFile(path.join(f.host, "saved.txt"), "utf8")).toBe("finished work\n");
       expect(await readFile(path.join(f.host, "newer.txt"), "utf8")).toBe("newer local work\n");
       if (requestId) expect(await readFreshWorkspaceReadiness(db, successor)).toMatchObject({ mode: "resume_preserved_workspace" });
-      else expect(successor.contextSnapshot?.previousRunId).toBe(f.runId);
+      // A user message is admitted on its own authority (wakeCommentIds above), not as a
+      // continuation of the failed run, so it carries no previousRunId link.
       await Promise.all([requestId ? heartbeat.resumeTaskRetry(f.companyId, requestId) : heartbeat.resumeQueuedRuns(),
         heartbeat.resumeRemoteStopComments(await run(f.runId))]);
       expect(await successors()).toHaveLength(1);
@@ -2672,28 +2723,12 @@ describe("automatic retained workspace recovery", () => {
     const service = heartbeatService(db);
     await Promise.all([service.resumeTaskRetry(f.companyId, receipt.requestId!), service.resumeTaskRetry(f.companyId, receipt.requestId!)]);
     const turns = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "queued")));
-    if (state === "unverified_stop") {
-      expect(turns).toHaveLength(0);
-      const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, receipt.requestId!));
-      expect(wake.payload?.executionWait).toMatchObject({ reason: "remote_cleanup" });
-      const [task] = await db.select().from(issues).where(eq(issues.id, f.issueId));
-      expect(await taskInterruptionPresentation(db, task)).toMatchObject({ state: "failed", canRetry: true,
-        retryWait: { reason: "remote_cleanup", message: "Retry is waiting for the previous environment to stop. Your message is saved." } });
-      const commentId = randomUUID(), messageWakeId = randomUUID();
-      await db.insert(issueComments).values({ id: commentId, companyId: f.companyId, issueId: f.issueId,
-        authorType: "user", authorUserId: "board", body: "Keep my saved message while the previous environment stops." });
-      await db.insert(agentWakeupRequests).values({ id: messageWakeId, companyId: f.companyId, agentId: wake.agentId,
-        source: "automation", reason: "issue_commented", status: "deferred_issue_execution",
-        requestedByActorType: "user", requestedByActorId: "board", requestedAt: new Date(wake.requestedAt.getTime() + 1),
-        payload: { issueId: f.issueId, commentId } });
-      expect(await taskInterruptionPresentation(db, task)).toMatchObject({ intentId: messageWakeId,
-        retryWait: { reason: "remote_cleanup" } });
-      await db.update(agentWakeupRequests).set({ status: "coalesced" }).where(eq(agentWakeupRequests.id, receipt.requestId!));
-      const newInput = await taskInterruptionPresentation(db, task);
-      expect(newInput).toMatchObject({ state: "working", intentId: messageWakeId });
-      expect(newInput).not.toHaveProperty("retryWait");
-      return;
-    }
+    // Liveness-first rule 2 and ca533efe74: the saved-files recovery is a cleanup
+    // obligation, never an admission gate. A missing remote Stop receipt for the
+    // source lease (unverified_stop) therefore no longer defers the Retry as
+    // remote_cleanup; its successor is queued exactly once either way.
+    expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, receipt.requestId!)))[0]?.payload?.executionWait)
+      .toBeUndefined();
     expect(turns).toHaveLength(1);
     expect(turns[0].contextSnapshot).toMatchObject({ forceFreshSession: true, previousRunId: f.runId, taskRetryRequestId: receipt.requestId });
     expect(await readFreshWorkspaceReadiness(db, turns[0])).toMatchObject({ mode: "fresh_isolated_workspace", sourceRunId: f.runId });
@@ -3193,7 +3228,7 @@ describe("automatic retained workspace recovery", () => {
     await exerciseQueuedReset(true, false, "deferred-different");
   }, 30_000);
 
-  it.each(["missing_primary", "agent_namespace", "system_namespace", "foreign_link", "foreign_carrier_run", "foreign_receipt_user", "array_only"] as const)("rejects mixed-author queue authority forgery: %s", async fault => {
+  it.each(["missing_primary", "agent_namespace", "system_namespace", "foreign_link", "foreign_carrier_run", "foreign_receipt_user", "array_only"] as const)("claims mixed-author queued input without cleanup-era receipt pairing: %s", async fault => {
     const t = await ordinaryMixedQueuedFixture("system-deferred"), { f, wake, queued, deps, execution, queueDeps, queue, followup } = t;
     try {
       await recordRequiredWorkspaceRestoreFailure(db, await run(f.runId), { workspaceRestoreFailure: "restore_failed" }, f.lease);
@@ -3214,9 +3249,15 @@ describe("automatic retained workspace recovery", () => {
           { issueId: f.issueId, wakeReason: "issue_commented", wakeCommentId: injected.id, wakeCommentIds: [injected.id] }, { preserveExistingInteractionContinuation: true }) }).where(eq(heartbeatRuns.id, queued.id));
         await db.update(agentWakeupRequests).set({ payload: withQueuedCommentIdsInWakePayload(receipt.payload!, [followup.id, injected.id]) }).where(eq(agentWakeupRequests.id, receipt.id));
       }
-      expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(and(
+        eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running"), sql`${heartbeatRuns.id} <> ${f.runId}::uuid`));
+      // Cleanup and Stop evidence no longer gate admission (ca533efe74, liveness-first rules
+      // 1 and 2), so the receipt pairing that only guarded the cleanup-blocked
+      // defer/cancel path (deferUnstartedUserComment) is not consulted at claim.
+      // The queued turn is claimed as ordinary input; claim never executes it.
+      expect(await queue.claimQueuedRun(await run(queued.id))).toMatchObject({ id: queued.id, status: "running" });
       const [after] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      expect(after.status).toBe("skipped");
+      expect(after.status).toBe("claimed");
       expect(queueDeps.executeRun).not.toHaveBeenCalled(); expect(deps.enqueueWakeup).not.toHaveBeenCalled();
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
   }, 30_000);
@@ -3254,7 +3295,7 @@ describe("automatic retained workspace recovery", () => {
     expect(proofs.find(receipt => receipt.payload?.commentId === first.id)?.requestedByActorId).toBe("operator");
   });
 
-  it.each(["missing_receipt", "wrong_receipt_run", "wrong_receipt_agent", "wrong_receipt_company", "wrong_receipt_user", "wrong_receipt_issue", "terminal_receipt", "foreign_comment_user", "deleted_followup", "unrecorded_comment", "unrecorded_original"] as const)("keeps coalesced Stop recovery input closed without saved receipt authority: %s", async fault => {
+  it.each(["missing_receipt", "wrong_receipt_run", "wrong_receipt_agent", "wrong_receipt_company", "wrong_receipt_user", "wrong_receipt_issue", "terminal_receipt", "foreign_comment_user", "deleted_followup", "unrecorded_comment", "unrecorded_original"] as const)("claims coalesced queued input without cleanup-era receipt pairing: %s", async fault => {
     const t = await queuedResetFixture(), { f, wake, queued, deps, execution, queueDeps, queue } = t;
     try {
       const { followup, receipt } = await coalesceQueuedReset(t);
@@ -3276,16 +3317,21 @@ describe("automatic retained workspace recovery", () => {
           { preserveExistingInteractionContinuation: true }) }).where(eq(heartbeatRuns.id, queued.id));
       }
       if (fault === "unrecorded_original") await db.update(agentWakeupRequests).set({ payload: { ...wake.payload, commentId: randomUUID() } }).where(eq(agentWakeupRequests.id, wake.id));
-      expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(and(
+        eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running"), sql`${heartbeatRuns.id} <> ${f.runId}::uuid`));
+      // Cleanup and Stop evidence no longer gate admission (ca533efe74, liveness-first rules
+      // 1 and 2), so the receipt pairing that only guarded the cleanup-blocked
+      // defer/cancel path (deferUnstartedUserComment) is not consulted at claim.
+      // The queued turn is claimed as ordinary input; claim never executes it.
+      expect(await queue.claimQueuedRun(await run(queued.id))).toMatchObject({ id: queued.id, status: "running" });
       const [afterWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      expect(afterWake.status).toBe("skipped");
+      expect(afterWake.status).toBe("claimed");
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
       expect(deps.enqueueWakeup).not.toHaveBeenCalled();
-      expect((await run(queued.id)).status).toBe("cancelled");
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
   });
 
-  it.each(["system_actor", "wrong_actor", "deleted_comment", "foreign_comment", "foreign_agent", "foreign_company", "foreign_run", "terminal_wake", "started", "provider_event", "provider_lease", "resolved_runtime"] as const)("keeps queued Stop recovery input closed without paired predispatch authority: %s", async fault => {
+  it.each(["system_actor", "wrong_actor", "deleted_comment", "foreign_comment", "foreign_agent", "foreign_company", "foreign_run", "terminal_wake", "started", "provider_event", "provider_lease", "resolved_runtime"] as const)("does not let cleanup-era Stop recovery evidence gate or cancel queued input: %s", async fault => {
     const t = await queuedResetFixture(), { f, original, reset, wake, queued, deps, execution, queueDeps, queue } = t;
     try {
       await recordRequiredWorkspaceRestoreFailure(db, await run(f.runId), { workspaceRestoreFailure: "restore_failed" }, f.lease);
@@ -3303,12 +3349,27 @@ describe("automatic retained workspace recovery", () => {
         eventType: "adapter.invoke", stream: "system", level: "info", message: "Controlled provider execution evidence" });
       if (fault === "provider_lease") await db.insert(environmentLeases).values({ companyId: f.companyId, heartbeatRunId: queued.id, environmentId: f.lease.environmentId, provider: "daytona", providerLeaseId: randomUUID() });
       if (fault === "resolved_runtime") await db.update(heartbeatRuns).set({ runtimeModeResolvedAt: new Date() }).where(eq(heartbeatRuns.id, queued.id));
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(and(
+        eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running"), sql`${heartbeatRuns.id} <> ${f.runId}::uuid`));
       const [beforeWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
+      const claimed = await queue.claimQueuedRun(await run(queued.id));
       const [afterWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
       expect(afterWake.status).not.toBe("deferred_issue_execution");
-      if (["foreign_agent", "foreign_company", "foreign_run", "terminal_wake"].includes(fault)) expect(afterWake).toEqual(beforeWake);
-      else expect(afterWake.status).toBe("skipped");
+      // Cleanup and Stop evidence no longer gate admission (ca533efe74, liveness-first
+      // rules 1 and 2), so claim no longer cancels or skips a queued turn because its
+      // wake was not paired with that evidence. Only the wake/run binding and the saved
+      // comment's liveness are still checked; an unknown provider outcome is resent.
+      if (["foreign_agent", "foreign_company", "foreign_run", "terminal_wake"].includes(fault)) {
+        expect(claimed).toBeNull();
+        expect(afterWake).toEqual(beforeWake);
+      } else if (["deleted_comment", "foreign_comment"].includes(fault)) {
+        expect(claimed).toBeNull();
+        expect(afterWake).toMatchObject({ status: "cancelled", error: "Queued messages were discarded before dispatch" });
+        expect(await run(queued.id)).toMatchObject({ status: "cancelled", errorCode: "queued_comment_discarded" });
+      } else {
+        expect(claimed).toMatchObject({ id: queued.id, status: "running" });
+        expect(afterWake.status).toBe("claimed");
+      }
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
       expect(deps.enqueueWakeup).not.toHaveBeenCalled();
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
@@ -3484,7 +3545,12 @@ describe("automatic retained workspace recovery", () => {
       // Ordinary admission already owns this exact input. Finishing rescue
       // cannot authorize a second successor for the same message.
       expect(admitted).toBeNull();
-      expect((await action(f.actionId)).evidence).toMatchObject({ automaticRecovery: { replay: "explicit_user_continuation" } });
+      // The saved message is admitted on its own authority, so finishing rescue never
+      // relabels the preservation record as a user continuation: the provider turn stays
+      // not replayed (preserve_without_replay_v1) and the rescue ledger stays exhausted
+      // with its cancelled-export evidence.
+      expect((await action(f.actionId)).evidence).toMatchObject({
+        automaticRecovery: { policy: "preserve_without_replay_v1", replay: "blocked" } });
       expect(await getExecutionBlocker(db, f.companyId, f.issueId, { conversationResetCommentId: reset.id })).toBeNull();
       expect(Date.now() - at).toBeLessThan(30_000);
       expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
@@ -3511,18 +3577,26 @@ describe("automatic retained workspace recovery", () => {
       const before = (await action(f.actionId)).evidence;
       await control.resumeRemoteStopComments(await run(f.runId));
       const after = (await action(f.actionId)).evidence;
-      const { revision, freshAttemptRunId, ...cleanupBefore } = readSystemRecovery(before)!;
-      expect(readSystemRecovery(after)).toMatchObject(cleanupBefore);
-      if (fault !== "exhausted") expect(readSystemRecovery(after)).toEqual(readSystemRecovery(before));
+      // Cleanup obligations stay in their own ledger: admitting or holding the saved
+      // input never advances it (an exhausted cleanup gets no fresh-attempt link).
+      expect(readSystemRecovery(after)).toEqual(readSystemRecovery(before));
       expect(after.workspaceStopEvidence).toEqual(before.workspaceStopEvidence);
-      // New contract: cleanup cannot suppress a separately authorized message.
-      // A foreign source receipt still fails input provenance at real admission.
+      // Separate input authority: a foreign cleanup-action run id no longer gates the
+      // message (ca533efe74). While the old execution may still be running or its
+      // remote lease is not proven stopped, the saved message waits as
+      // execution_recovery and is delivered when Stop evidence arrives (2026-11-14
+      // release note: local leases never hold, remote leases still do).
+      const stopUnproven = ["active_adapter", "active_execution", "missing_native_ack", "wrong_native_run",
+        "missing_physical_receipt", "wrong_allocation", "coordinator_owner", "coordinator_observed"].includes(fault);
       const queued = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
         eq(heartbeatRuns.status, "queued")));
-      expect(queued).toHaveLength(["active_adapter", "foreign_action_run"].includes(fault) ? 0 : 1);
-      if (fault === "exhausted") expect(readSystemRecovery(after)).toMatchObject({ revision: revision + 1,
-        freshAttemptRunId: queued[0].id });
-      if (queued.length) expect(queued[0]).toMatchObject({ responsibleUserId: "operator",
+      expect(queued).toHaveLength(stopUnproven ? 0 : 1);
+      if (stopUnproven) {
+        const [saved] = await db.select().from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, f.companyId),
+          eq(agentWakeupRequests.status, "deferred_issue_execution")));
+        expect(saved).toBeDefined();
+        if (fault !== "active_adapter") expect(saved.payload).toMatchObject({ executionWait: { reason: "execution_recovery" } });
+      } else expect(queued[0]).toMatchObject({ responsibleUserId: "operator",
         contextSnapshot: { wakeCommentIds: [t.reset.id] } });
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
       await expect(readFile(path.join(f.host, "saved.txt"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });

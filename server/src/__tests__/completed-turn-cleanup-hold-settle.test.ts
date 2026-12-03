@@ -182,9 +182,9 @@ suite("completed-turn cleanup holds on the shared ownership path", () => {
   it("settles both no-replay holds once the controller that held the cleanup gate is gone", async () => {
     // As on staging: the task also waits on an unfinished child task.
     const f = await quarantinedRun({ waitsOnChild: true });
-    // As on staging: the files hold blocks the task with no Retry and no continuation.
-    expect(await getExecutionBlocker(db, companyId, f.issueId)).toMatchObject({ recoveryActionId: f.filesHoldId,
-      canRetry: false, canContinue: false });
+    // Liveness-first (626103b85a): the fixture's holds are resolved no-replay records,
+    // which are history and no longer block the task. Settling still restores them.
+    expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
 
     expect(await pass()).toMatchObject({ inProgress: 1, settled: 1 });
     for (const id of [f.quarantineHoldId, f.filesHoldId]) {
@@ -303,7 +303,8 @@ suite("completed-turn cleanup holds on the shared ownership path", () => {
     expect(await pass()).toMatchObject({ settled: 1 });
     expect(await hold(f.quarantineHoldId)).toMatchObject({ outcome: "restored" });
     expect(await hold(f.filesHoldId)).toMatchObject({ outcome: "blocked" });
-    expect(await getExecutionBlocker(db, companyId, f.issueId)).toMatchObject({ recoveryActionId: f.filesHoldId });
+    // The unsaved-files hold stays recorded as blocked, but a resolved hold is history (626103b85a).
+    expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
   }, 60_000);
 
   it("never settles the holds of a run whose turn did not complete", async () => {
