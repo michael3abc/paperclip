@@ -74,7 +74,10 @@ describePostgres("queued-comment consumption in the execution blocker", () => {
     const f = await seedQueuedCommentConsumption(db, { comments: count });
     const before = await db.select().from(heartbeatRuns);
     const result = await getExecutionBlocker(db, f.companyId, f.issueId);
+    // The blocker also names its obligation scope and reason (ca533efe74); the
+    // fixture's legacy reconciliation hold is an operation-scope obligation.
     expect(result).toEqual({ recoveryActionId: f.action.id, runId: null, agentId: null, cause: f.action.cause,
+      obligationScope: "operation", reason: "reconciliation_required",
       nextAction: f.action.nextAction, runStatus: null, runError: null, canContinue: false, canRetry: false, savedMessageCount: count });
     expect(await db.select().from(heartbeatRuns)).toEqual(before);
     await db.update(agentWakeupRequests).set({ status: "consumed" }).where(eq(agentWakeupRequests.id, f.wake.id));
