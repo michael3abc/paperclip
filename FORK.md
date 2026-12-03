@@ -713,5 +713,7 @@ startup requeue and compact Antigravity MCP schemas. Retaining a saved session
 does not authorize execution after Owner Stop, cancellation or pause. Directory
 overrides retain precedence over saved remote-storage configuration; actual
 remote storage incompatibility uses the upstream named configuration reason.
-SDK public inputs are regenerated with the repository generator. Detailed
+SDK public inputs are regenerated with the repository generator. Restore the
+attention-summary fixture exports still used by the fork counts suite after
+upstream orphan cleanup; keep every existing test and assertion. Detailed
 conflict choices and verification receipts are in HOM-923 `sync-decisions`.
