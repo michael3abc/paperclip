@@ -163,8 +163,9 @@ describeEmbeddedPostgres("requeue of a startup that timed out", () => {
 
   it("finishes the requeue when the server stopped after the cancellation", async () => {
     const seeded = await seed({ terminal: true });
-    await heartbeatService(db).cancelRun(seeded.runId, NATIVE_STARTUP_TIMEOUT_CANCELLATION_REASON);
+    const returned = await heartbeatService(db).cancelRun(seeded.runId, NATIVE_STARTUP_TIMEOUT_CANCELLATION_REASON);
     const after = await state(seeded);
+    expect(returned?.resultJson?.stopSettlement).toMatchObject({ state: "settled", stopVerified: true });
     expect(after.successors).toHaveLength(1);
     expect(after.issue).toMatchObject({ status: "in_progress", executionRunId: after.successors[0]!.id });
     expect(after.coordinator).toMatchObject({ leaseOwner: null, failureCode: "native_retry_cancelled" });
@@ -180,8 +181,9 @@ describeEmbeddedPostgres("requeue of a startup that timed out", () => {
     const first = await state(seeded);
     await db.update(nativeRunFinalizations).set({ leaseOwner: before!.leaseOwner, failureCode: before!.failureCode })
       .where(eq(nativeRunFinalizations.runId, seeded.runId));
-    await heartbeat.cancelRun(seeded.runId, NATIVE_STARTUP_TIMEOUT_CANCELLATION_REASON);
+    const returned = await heartbeat.cancelRun(seeded.runId, NATIVE_STARTUP_TIMEOUT_CANCELLATION_REASON);
     const second = await state(seeded);
+    expect(returned?.resultJson?.stopSettlement).toMatchObject({ state: "settled", stopVerified: true });
     expect(second.successors.map(run => run.id)).toEqual(first.successors.map(run => run.id));
     expect(second.coordinator).toMatchObject({ leaseOwner: null, failureCode: "native_retry_cancelled" });
     expect(second.issue).toMatchObject({ status: "in_progress", executionRunId: first.successors[0]!.id });
@@ -191,13 +193,21 @@ describeEmbeddedPostgres("requeue of a startup that timed out", () => {
   it("settles as before when the new run cannot be queued", async () => {
     const seeded = await seed();
     await db.update(heartbeatRuns).set({ responsibleUserId: null }).where(eq(heartbeatRuns.id, seeded.runId));
-    await heartbeatService(db).cancelRun(seeded.runId, NATIVE_STARTUP_TIMEOUT_CANCELLATION_REASON);
+    // Fork: a missing responsible user is an explicit error, never a system block.
+    await expect(heartbeatService(db).cancelRun(seeded.runId, NATIVE_STARTUP_TIMEOUT_CANCELLATION_REASON))
+      .rejects.toMatchObject({ status: 422, details: { code: "responsible_user_unresolved" } });
     const after = await state(seeded);
     expect(after.successors).toEqual([]);
     expect(after.run.status).toBe("cancelled");
     expect(after.coordinator.leaseOwner).toBeNull();
-    expect(after.issue.status).toBe("blocked");
-    expect(after.recoveries).toHaveLength(1);
+    expect(after.issue.status).toBe("in_progress");
+    expect(after.recoveries).toEqual([]);
+    expect(after.coordinator).toMatchObject({ failureCode: "native_retry_cancelled", recoveryState: null });
+    expect(after.run.resultJson).toMatchObject({ nativeStartupCleanup: { state: "complete", beforeProviderWork: true } });
+    // Acknowledgement is the cleared coordinator, not a new marker state.
+    expect(await acknowledgeNativeStartupCleanup(db, { companyId, runId: seeded.runId })).toBe(false);
+    expect(await prepareNativeStartupRequeue(db, { companyId, runId: seeded.runId })).toBeNull();
+    expect(await hasPendingRunCleanup(db, companyId, seeded.runId)).toBe(false);
   });
 
   const resultPatch = (patch: Record<string, unknown>) => (seeded: Seeded) => db.update(heartbeatRuns).set({
@@ -260,6 +270,28 @@ describeEmbeddedPostgres("requeue of a startup that timed out", () => {
     expect(after.successors).toEqual([]);
     expect(after.run.resultJson).not.toHaveProperty("nativeStartupCleanup.beforeProviderWork");
   });
+
+  it.each(["stored_stop", "new_stop", "cancelled_task", "paused_agent", "pause_receipt"] as const)(
+    "creates no successor after an Owner control on a timed-out terminal startup: %s", async control => {
+      const seeded = await seed({ terminal: true });
+      const ownerStop = { cancelledByActorType: "user", cancelledByUserId: userId };
+      if (control === "stored_stop") await resultPatch(ownerStop)(seeded);
+      if (control === "cancelled_task") await db.update(issues).set({ status: "cancelled" }).where(eq(issues.id, seeded.issueId));
+      if (control === "paused_agent") await db.update(agents).set({ status: "paused" }).where(eq(agents.id, agentId));
+      if (control === "pause_receipt") await resultPatch({ pauseStop: { state: "requested" } })(seeded);
+      const returned = await heartbeatService(db).cancelRun(seeded.runId, NATIVE_STARTUP_TIMEOUT_CANCELLATION_REASON,
+        control === "new_stop" ? { resultJson: ownerStop } : undefined);
+      const after = await state(seeded);
+      expect(after.successors).toEqual([]);
+      expect(after.run.status).toBe("cancelled");
+      expect(after.recoveries).toEqual([]);
+      expect(returned?.resultJson?.stopSettlement).toMatchObject({ state: "settled", stopVerified: true });
+      if (control === "cancelled_task") expect(after.issue.status).toBe("cancelled");
+      if (control === "paused_agent") {
+        const [agent] = await db.select().from(agents).where(eq(agents.id, agentId));
+        expect(agent.status).toBe("paused");
+      }
+    });
 
   it("gives the saved session state back to the earlier run, once", async () => {
     const seeded = await seed({ terminal: true, reused: true });

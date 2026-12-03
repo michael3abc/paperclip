@@ -1,3 +1,4 @@
+import { cancelledRunRejectsAutomaticRetry } from "./automatic-retry-authority.js";
 import { prepareBridgeWorkerRoute } from "./heartbeat/bridge-worker-routing.js";
 import { isMainAgent } from "./main-agent-workers.js";
 import { expandStoredWorkerSelection } from "./worker-selection-expansion.js";
@@ -4999,6 +5000,15 @@ export function heartbeatService(
       if (run && isHeartbeatRunTerminalStatus(run.status) && !options?.cancellationRequestId) {
         await runControl.cancelTerminalRunHandoffs(run.id, reason ?? "Cancelled by control plane", options);
         options?.onCancellationRecorded?.();
+        // Completed system startup cleanup still owes its durable requeue.
+        // Stored and newly requested Owner controls retain the central guard.
+        const cancellation = { status: run.status, errorCode: options?.errorCode ?? run.errorCode,
+          resultJson: { ...run.resultJson, ...options?.resultJson } };
+        if (run.status === "cancelled" && readNativeStartupCleanup(run)?.state === "complete"
+          && cancellation.resultJson.pauseStop == null && !cancelledRunRejectsAutomaticRetry(cancellation)
+          && (await getAgentInvokability(await getAgent(run.agentId))).invokable) {
+          await cancelRunInternal(runId, reason, options);
+        }
         return await stopSettlement.reconcile(run.id, run.companyId, { manual: true }) ?? run;
       }
       return cancelRunInternal(runId, reason, options);
