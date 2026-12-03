@@ -687,6 +687,18 @@ export async function createApp(
   app.use(voiceWebhookRoutes(db, chatChannels.voice));
   // The local voice media relay (index.ts) authorizes upgrades with this same service.
   app.locals.voiceSessions = chatChannels.voice;
+  // Internal OpenRouter trial inference proxy (authenticated strictly by
+  // ephemeral per-run `pctrial_` bearer token, not board cookies or agent API
+  // keys). Mount before actorMiddleware so its per-run Bearer token is not
+  // rejected as an invalid agent token.
+  const cloudTrialInferenceController = createCloudTrialInferenceController();
+  setDefaultCloudTrialInferenceController(cloudTrialInferenceController);
+  // Warm resolved experimental settings at startup so staging overrides sync
+  // into PostHog cohort properties before the first request or event.
+  void instanceSettingsService(db)
+    .getExperimental()
+    .catch(() => {});
+  app.use("/api/internal/cloud-inference", cloudInferenceInternalProxyRoutes(cloudTrialInferenceController, db));
   app.use(
     actorMiddleware(db, {
       deploymentMode: opts.deploymentMode,
@@ -784,17 +796,6 @@ export async function createApp(
           getLoader: () => runtimePluginLoader,
         })
       : undefined;
-
-  // Internal OpenRouter trial inference proxy (authenticated strictly by
-  // ephemeral per-run bearer token; never requires board session cookies).
-  const cloudTrialInferenceController = createCloudTrialInferenceController();
-  setDefaultCloudTrialInferenceController(cloudTrialInferenceController);
-  // Warm resolved experimental settings at startup so staging overrides sync
-  // into PostHog cohort properties before the first request or event.
-  void instanceSettingsService(db)
-    .getExperimental()
-    .catch(() => {});
-  app.use("/api/internal/cloud-inference", cloudInferenceInternalProxyRoutes(cloudTrialInferenceController));
 
   // Mount API routes
   const api = Router();

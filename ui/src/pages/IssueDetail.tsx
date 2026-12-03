@@ -36,6 +36,7 @@ import { AgentIdentity } from "@/components/AgentIdentity";
 import { clearLegacyChatMessageRequests } from "@/lib/chat-message-request";
 import { isOnboardingWelcomeChoice, OnboardingWelcomeContext, type WelcomeAnimation } from "@/lib/onboarding-chat";
 import { agentChatDraft } from "@/lib/agent-chat-draft";
+import { useOnboardingReplyDisplay } from "@/hooks/useOnboardingReplyDisplay";
 import { captureAgentChatMessageSent } from "@/lib/analytics/onboarding-analytics";
 import { trackRecentProject } from "@/lib/recent-projects";
 import { ExecutionBlockerNotice } from "../components/ExecutionBlockerNotice";
@@ -1331,6 +1332,7 @@ type IssueDetailChatTabProps = {
   suggestedAssigneeValue: string;
   mentions: MentionOption[];
   conversationMode?: boolean;
+  onboardingAnalyticsUserId?: string;
   composerPause?: TaskComposerPause | null;
   composerDisabledReason: string | null;
   composerHint: string | null;
@@ -1478,6 +1480,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
   suggestedAssigneeValue,
   mentions,
   conversationMode,
+  onboardingAnalyticsUserId,
   composerPause,
   composerDisabledReason,
   composerHint,
@@ -2707,8 +2710,10 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
     </div>
   ) : null;
 
+  const replyDisplayRef = useOnboardingReplyDisplay(onboardingAnalyticsUserId, issueId, linkedRuns, comments, welcomeChoice);
   const savedThread = (
     <div
+      ref={replyDisplayRef}
       className={
         classicTaskInterfaceEnabled
           ? "space-y-3"
@@ -5371,6 +5376,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       if (issue?.conversationAgentId) {
         captureAgentChatMessageSent(
           issue.originKind === "onboarding_chat" ? "onboarding_chat" : "agent_chat",
+          { companyId: comment.companyId, chatId: comment.issueId, messageId: comment.id },
         );
       }
       if (context?.optimisticCommentId) {
@@ -5558,6 +5564,13 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       answers: AskUserQuestionsAnswer[];
     }) => issuesApi.respondToInteraction(issueId!, interaction.id, { answers }),
     onSuccess: (interaction) => {
+      if (issue?.originKind === "onboarding_chat" && issue.id === interaction.issueId
+        && currentUserId && issue.conversationUserId === currentUserId && interaction.resolvedByUserId === currentUserId
+        && interaction.status === "answered" && isOnboardingWelcomeChoice(interaction)) {
+        captureAgentChatMessageSent("onboarding_chat", {
+          companyId: interaction.companyId, chatId: interaction.issueId, messageId: interaction.id,
+        });
+      }
       upsertInteractionInCache(interaction);
       invalidateIssueDetail();
       invalidateIssueCollections();
@@ -9103,6 +9116,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                   suggestedAssigneeValue={suggestedAssigneeValue}
                   mentions={mentionOptions}
                   conversationMode={!!issue.conversationAgentId}
+                  onboardingAnalyticsUserId={conversation && session?.browserAnalytics && issue.originKind === "onboarding_chat"
+                    && issue.conversationUserId === session.session.userId ? session.session.userId : undefined}
                   composerPause={activePauseHold ? {
                     scope: activePauseHold.isRoot && childIssues.length === 0 ? "leaf" : "subtree",
                     pending: executeTreeControl.isPending && executeTreeControl.variables?.mode === "resume",

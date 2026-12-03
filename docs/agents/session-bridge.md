@@ -38,6 +38,12 @@ block later attempts" are removed. Unknown outcomes follow
 `docs/agents/execution-semantics.md`: abandon, release and resend in the original
 native session (else a new one) with the 「上一次可能已部分執行，先檢查現況再做」 prefix.
 
+Saved native sessions may remain available after a stopped run or a task status
+change. Session retention never creates a wake or overrides Owner Stop, task
+cancellation, agent pause or requester ownership; a subsequent authorized input
+still passes ordinary admission. Unclaimed inherited follow-ups restart preparation
+without attaching to the predecessor's active execution.
+
 ## Startup failures and original-main notices
 
 Original-main blocker delivery uses the recovery action's evidence and the existing

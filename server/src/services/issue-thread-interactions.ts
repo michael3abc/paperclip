@@ -161,7 +161,7 @@ import {
   publishCommittedBoardEvent,
 } from "./headless-common.js";
 import type { BoardEventView } from "@paperclipai/shared";
-import { emitPlanApprovedAfterCommit } from "./product-telemetry.js";
+import { emitPlanApprovedAfterCommit, emitChatStartedIfFirstOwnerTurn } from "./product-telemetry.js";
 import { authorizationService } from "./authorization.js";
 import { isCloudManagedInstance } from "./cloud-instance.js";
 import { resolveDeploymentMode } from "../config-file.js";
@@ -7148,6 +7148,7 @@ export function issueThreadInteractionService(
           .returning();
 
         if (!row) throw interactionAlreadyResolvedError();
+        await emitChatStartedIfFirstOwnerTurn(tx as unknown as Db, { issueId: issue.id, actor, interactionId: row.id });
         const answered = hydrateInteraction(row) as AskUserQuestionsInteraction;
         await recordDelegatedInteractionDecision(tx as unknown as Db, answered, input.summaryMarkdown);
         // This answer updates conversation history only. It must not resume

@@ -24,6 +24,9 @@ Execution is liveness-first (Owner 2026-11-13):
 fail-closed rules here. Unknown outcomes abandon, release gates and resend with
 「上一次可能已部分執行，先檢查現況再做」; terminal runs release gates while stop
 proof is collected in the background. Owner Stop/cancel/pause still apply.
+Saved native sessions survive stops/status changes without authorizing a wake; Owner
+Stop/cancel/pause and ordinary input admission remain authoritative. Directory
+overrides do not acquire remote-storage compatibility gates.
 See `docs/agents/execution-semantics.md` for retry and input rules.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.

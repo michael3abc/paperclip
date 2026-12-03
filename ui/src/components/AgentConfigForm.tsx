@@ -1243,6 +1243,8 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
   // ACPX providers host several agents (Claude, Grok, Copilot, ...); the models
   // route needs the selected agent or it defaults to Claude's catalog.
   const modelAdapterType = accountBoundCatalog ? "paperclip_runner" : isRunnerHarness ? harnessType : adapterType;
+  const allowAdapterRefresh = supportsAdapterModelRefresh(adapterType)
+    && (!cloud || modelAdapterType !== "claude_local" || runnerAvailability?.modelCatalogRefreshable === true);
   const modelQueryKey = selectedCompanyId
     ? queryKeys.agents.adapterModels(selectedCompanyId, modelAdapterType, currentDefaultEnvironmentId || null, modelCacheIdentity, runnerAcpxAgent)
     : ["agents", "none", "adapter-models", adapterType];
@@ -2357,7 +2359,7 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
                       return result.data?.model ?? null;
                     }}
                 onRefreshModels={
-                  connectionModels ? connectionModels.refreshModels : accountBoundCatalog || supportsAdapterModelRefresh(adapterType)
+                  connectionModels ? connectionModels.refreshModels : accountBoundCatalog || allowAdapterRefresh
                     ? handleRefreshModels
                     : undefined
                 }

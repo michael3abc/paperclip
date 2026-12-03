@@ -37,7 +37,7 @@ for example, a remote company uses remote-host-a through a finite SSH collector.
 Credentials remain remote;
 cache keys include company and source, without local fallback. See doc/DEVELOPING.md.
 
-Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `b63445c8f1ec7c6dafe25fb7f7e1a72c9eba319e` (2026-12-02 integration branch only). Previous sync base: `3621d7204d`.
+Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `0208bbfbf74cc3340efcceddfaae8be55fac37e0` (2026-12-04 integration branch only). Previous sync base: `f5f47b1ec4`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
 
 ## 2026-12-01 release qualification repairs (HOM-851)
@@ -696,3 +696,22 @@ Explicit Owner controls and board-owned unsaved-file export protection remain.
 Upstream wait assertions are fork-adapted in the release, retry and heartbeat
 workspace suites; dirty-root retirement guards are tested separately from
 admission. The original failed verification receipts remain on HOM-904.
+
+## 2026-12-04 upstream integration (HOM-923)
+
+Friday integration only; not merged into michael/main and not deployed.
+Start at HOM-904 `18cd2d88e8`, merge main `b5c54ef714` (+15 commits),
+then fixed upstream `0208bbfbf7` (+40 since `f5f47b1ec4`). The migration
+collection, journal and DB schema are unchanged from HOM-904; its DB (a)(b)(c)
+evidence remains applicable. Pending upstream migrations 0511–0513 and fork
+0514–0527 stay on this integration branch for Sunday's release.
+
+Keep company-scoped Bridge catalogs and fork adapters, voice routes, numbered
+Chats, live cards, requester ownership and liveness-first execution. Add headless
+UI invalidation, native stopped-session retention, unclaimed-follow-up restart,
+startup requeue and compact Antigravity MCP schemas. Retaining a saved session
+does not authorize execution after Owner Stop, cancellation or pause. Directory
+overrides retain precedence over saved remote-storage configuration; actual
+remote storage incompatibility uses the upstream named configuration reason.
+SDK public inputs are regenerated with the repository generator. Detailed
+conflict choices and verification receipts are in HOM-923 `sync-decisions`.

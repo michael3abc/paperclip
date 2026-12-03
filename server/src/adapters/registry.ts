@@ -18,6 +18,7 @@ import {
   execute as claudeExecute,
   listClaudeSkills,
   syncClaudeSkills,
+  canDiscoverClaudeModels,
   listClaudeModels,
   refreshClaudeModels,
   testEnvironment as claudeTestEnvironment,
@@ -1265,6 +1266,14 @@ function declaredModelsForAdapter(type: string): { id: string; label: string }[]
   return declared?.length
     ? declared.map((model) => ({ id: model.id, label: model.label ?? model.id }))
     : null;
+}
+
+export function canRefreshAdapterModels(type: string): boolean {
+  if (getDeclaredAdapterModels()?.[type]?.length) return false;
+  const adapter = findActiveServerAdapter(type);
+  if (adapter === claudeLocalAdapter) return canDiscoverClaudeModels();
+  if (adapter === codexLocalAdapter) return false;
+  return Boolean(adapter?.refreshModels || adapter?.listModels);
 }
 
 function companyCatalogError(error: unknown, message: string): HttpError {

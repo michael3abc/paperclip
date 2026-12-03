@@ -42,6 +42,11 @@ worktree creation or retirement.
 
 project_pm bindings are retired and rejected; only fixed bindings are accepted.
 
+A saved remote-storage workspace incompatible with the selected runtime reports
+`remote_workspace_environment_incompatible` when that run consumes remote storage.
+Session-only, main-managed, fixed-directory and remote Bridge directory overrides
+retain their directory precedence and do not acquire this storage gate.
+
 ## Project moves
 
 Unbound project-derived workspace selections follow the destination project.
