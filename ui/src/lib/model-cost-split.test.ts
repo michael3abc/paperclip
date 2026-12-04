@@ -41,6 +41,23 @@ describe("modelFamily", () => {
 });
 
 describe("splitModelCosts", () => {
+  it.each([
+    ["astra", 5000], ["sol", 1250],
+  ] as const)("prices GPT-6.2 %s subscriptions and groups Compass aliases", (variant, cents) => {
+    const model = `gpt-6.2-${variant}`;
+    const alias = `compass-6.2-${variant}`;
+    const subscription = splitModelCosts([model, alias].map(id => row({
+      provider: "codex", biller: "openai_subscription", billingType: "subscription_included", model: id,
+      inputTokens: 1_000_000, cachedInputTokens: 5_000_000, outputTokens: 1_000_000,
+    }))).subscription;
+    expect(subscription.totalCents).toBe(cents * 2);
+    expect(subscription.unpriced).toEqual([]);
+    expect(subscription.slices).toHaveLength(1);
+    expect(subscription.slices[0]).toMatchObject({ key: model, cents: cents * 2 });
+    expect(modelFamily(alias)).toEqual(modelFamily(model));
+    expect(splitModelCosts([row({ model: alias, costCents: cents })]).compass.totalCents).toBe(cents);
+    expect(modelColorVar(model)).toBe(modelColorVar(variant === "astra" ? "gpt-6-astra" : "gpt-6.1-sol"));
+  });
   it("keeps Compass spend and estimates subscription usage at API list prices in USD", () => {
     const split = splitModelCosts([
       row({ model: "compass-opus5.5[1m]", costCents: 3000, inputTokens: 10 }),

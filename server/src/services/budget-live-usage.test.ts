@@ -14,6 +14,13 @@ const anthropic: AdapterUsageCheckpoint = {
 };
 
 describe("live run budget pricing", () => {
+  it.each([["gpt-6.2-astra", "4.8400000"], ["gpt-6.2-sol", "1.2100000"]])(
+    "projects partial %s usage from its Standard rate card", (model, cents) => {
+      const receipt = { ...openai, model };
+      expect(liveRunUsageCostCents(receipt)).toBe(cents);
+      expect(receipt).toMatchObject({ complete: false, costStatus: "unpriced" });
+    },
+  );
   it("projects partial OpenAI token usage while preserving final-accounting uncertainty", () => {
     const receipt = Object.freeze({ ...openai, usage: Object.freeze({ ...openai.usage! }) });
     expect(liveRunUsageCostCents(receipt)).toBe("1.2100000");

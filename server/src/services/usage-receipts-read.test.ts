@@ -36,6 +36,24 @@ describe.skipIf(!support.supported)("usage receipt PostgreSQL reads", () => {
   }
 
   it.each([
+    ["openai", "gpt-6.2-astra", "10.360000000"], ["openai", "gpt-6.2-sol", "2.590000000"],
+    ["compass", "compass-6.2-astra", "10.360000000"], ["compass", "compass-6.2-sol", "2.590000000"],
+  ])("persists the %s %s rate-card estimate in the immutable receipt journal", async (biller, model, cost) => {
+    const f = await fixture();
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "gpt62-receipts-"));
+    try {
+      const recorder = await createRunUsageRecorder(db, { companyId: f.companyId, runId: f.runId, adapterType: "codex_local" }, directory);
+      const captured = await recorder.capture({ complete: true, usageBasis: "per_run", provider: "openai", biller,
+        billingType: "metered_api", model,
+        usage: { inputTokens: 1000000, cachedInputTokens: 400000, cacheWriteTokens: 100000, outputTokens: 50000 } });
+      expect(captured).toMatchObject({ costStatus: "estimated", costUsdExact: cost });
+      const [stored] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.runId));
+      const [journal] = await db.select().from(runUsageReceipts).where(eq(runUsageReceipts.id, stored.usageJson!.accountingReceiptId as string));
+      expect((journal.receiptJson as UsageReceiptEnvelope).receipt).toMatchObject({ model, biller, costUsdExact: cost });
+    } finally { await fs.rm(directory, { recursive: true }); }
+  });
+
+  it.each([
     ["split", [100000, 200000], 300000, "5.450000000"],
     ["unknown", [undefined, undefined], undefined, "8.000000000"],
     ["mixed", [0, undefined], 1000000, "6.500000000"],

@@ -290,6 +290,7 @@ Moved rules stay binding. Read the matching file before acting.
 - `docs/api/issues.md` — Inbox archive and conversation-ownership reads.
 - `docs/api/attention.md` — Attention caching, invalidation and scoped overlapping reads.
 - `docs/guides/board-operator/costs-and-budgets.md` — Compass receipts, cache TTL pricing and incomplete usage.
+  Reviewed rate-card model additions bump VERSION and sync dashboard subscription estimates; existing priced receipts remain immutable.
 - `doc/connections/AI-CONNECTIONS.md` — AI request lifecycle, cost reports, subscription estimates and project usage.
 - `doc/connections/LOCAL-VOICE.md` — Voice preferences/media, endpoints, answer provenance, natural Chat routing, Speko outbound opening messages and voice-owned health; report projection is in `doc/idle-voice-call-reports.md`.
 - `doc/connections/GENERIC-REMOTE-MCP.md` — Human browser login and vault/access boundaries.

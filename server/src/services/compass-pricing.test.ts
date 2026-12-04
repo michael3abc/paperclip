@@ -15,7 +15,7 @@ describe("Compass receipt pricing at the upstream vendor's list price", () => {
     // 12*2 + 208218*0.1 + 22450*4 + 2450*10 per million tokens
     expect(priced.costUsdExact).toBe("0.135145800");
     expect(priced.costStatus).toBe("estimated");
-    expect(priced.pricingProvenance).toMatchObject({ source: "rate_card", version: "compass-official-2026-11-20-ttl",
+    expect(priced.pricingProvenance).toMatchObject({ source: "rate_card", version: "compass-official-2026-12-04",
       serviceTier: "standard", contextTier: "short" });
     expect(priced.pricingProvenance?.evidence).toContain("one-hour rate");
     expect(priced.usage).toBe(claude.usage);
@@ -62,6 +62,27 @@ describe("Compass receipt pricing at the upstream vendor's list price", () => {
     expect(priceCompassReceipt(codex).costUsdExact).toBe("2.590000000");
     // astra: 900k*10 + 400k*1 + 100k*12.5 + 50k*50 per million tokens
     expect(priceCompassReceipt({ ...codex, model: "compass-6-astra" }).costUsdExact).toBe("13.150000000");
+  });
+  it.each([
+    ["compass-6.2-astra", "gpt-6.2-astra", "10.360000000", ["800.0000000", "40.0000000", "1000.0000000", "4000.0000000"]],
+    ["compass-6.2-sol", "gpt-6.2-sol", "2.590000000", ["200.0000000", "10.0000000", "250.0000000", "1000.0000000"]],
+  ] as const)("prices %s at the 2026-12-04 Standard card with 30m cache writes", (model, upstream, cost, rates) => {
+    const priced = priceCompassReceipt({ ...codex, model });
+    expect(priced.costUsdExact).toBe(cost);
+    expect(priced.costStatus).toBe("estimated");
+    expect(priced.pricingProvenance).toMatchObject({
+      version: "compass-official-2026-12-04", inputCentsPerMillion: rates[0],
+      cachedInputCentsPerMillion: rates[1], cacheWriteCentsPerMillion: rates[2], outputCentsPerMillion: rates[3],
+    });
+    expect(priced.pricingProvenance?.evidence).toContain(`Compass billed at ${upstream} list price`);
+    for (const serviceTier of ["fast", "priority"]) {
+      const fast = priceCompassReceipt({ ...codex, model, pricingContext: { serviceTier } });
+      expect(Number(fast.costUsdExact)).toBe(Number(cost) * 2);
+      expect(fast.pricingProvenance?.serviceTier).toBe("fast");
+      expect(fast.pricingProvenance?.evidence).toContain("fast processing at 2x standard rates");
+    }
+    const previous = { ...priced, pricingProvenance: { ...priced.pricingProvenance!, version: "older-card" } };
+    expect(priceCompassReceipt(previous)).toBe(previous);
   });
   it("prices the Compass selectors added from the 2026-11-16 official list prices", () => {
     // terra: 900k*1 + 400k*0.05 + 100k*1.25 + 50k*5; long: 2*(0.9+0.02+0.125) + 1.5*0.25
