@@ -249,7 +249,7 @@ function installMockFetch() {
       });
     }
     if (/^\/api\/issues\/[^/]+\/progress$/.test(pathname)) {
-      return json({ issueId: testState.issue.id, exists: false, revisionId: null, title: null, updatedAt: null, invalidLines: 0, tracks: [] });
+      return json({ issueId: decodeURIComponent(pathname.split("/")[3]!), exists: false, revisionId: null, title: null, updatedAt: null, invalidLines: 0, tracks: [] });
     }
     if (/^\/api\/issues\/[^/]+\/(active-run|runner-goal)$/.test(pathname)) {
       return json(null);
