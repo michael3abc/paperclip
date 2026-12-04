@@ -407,23 +407,41 @@ async function executeWorktreeOperation(input: ManagedWorktreeHostInput, { fs, p
         if (blocked) fail(blocked, "pid " + pid);
       }
     }
-    // Back up everything except Git metadata, including ignored files and
-    // secrets, with no dereferencing. Owner-only, outside every repository; an
-    // earlier backup of the same operation is never overwritten.
+    // Retire requires a clean, merged tree: tracked content in these directories
+    // is recoverable from the kept commit too. Preserve every other ignored file
+    // (including settings/secrets); never follow symlinks or exclude same-name files.
+    const excluded = ["node_modules", "dist", "packages/paperclip-runner/runner/target"];
+    const tarExcludes = ["--no-wildcards", "--anchored", "--exclude=./.git"];
+    const scanDeadline = Date.now() + TAR_TIMEOUT_MS;
+    const collectExcludedDirectories = async (relative = "") => {
+      if (Date.now() >= scanDeadline) fail("worktree_host_timeout");
+      for (const entry of await fs.readdir(path.join(input.cwd, relative), { withFileTypes: true })) {
+        const child = relative ? relative + "/" + entry.name : entry.name;
+        if (child === ".git" || !entry.isDirectory()) continue;
+        if (entry.name === excluded[0] || entry.name === excluded[1] || child === excluded[2]) {
+          // Literal, anchored paths also preserve names containing glob characters.
+          // Prune here so scanning never walks the dependencies/build outputs.
+          tarExcludes.push("--exclude=./" + child);
+        } else await collectExcludedDirectories(child);
+      }
+    };
+    await collectExcludedDirectories();
+    // Owner-only, outside every repository; an earlier backup of the same
+    // operation is never overwritten. Both tar steps use the same exclusions.
     const directory = privateDir();
     let archive = path.join(directory, "worktree.tar");
     if (await exists(archive)) archive = path.join(directory, "worktree-" + Date.now() + ".tar");
-    await tool("tar", ["--create", "--file", archive, "--exclude=./.git", "-C", input.cwd, "."], TAR_TIMEOUT_MS, "worktree_backup_failed");
+    await tool("tar", ["--create", "--file", archive, ...tarExcludes, "-C", input.cwd, "."], TAR_TIMEOUT_MS, "worktree_backup_failed");
     await fs.chmod(archive, 0o600);
     const archiveHash = createHash("sha256");
     const archiveHandle = await fs.open(archive, "r");
     try { for await (const chunk of archiveHandle.createReadStream({ autoClose: false })) archiveHash.update(chunk); }
     finally { await archiveHandle.close(); }
-    await fs.writeFile(archive + ".json", JSON.stringify({ sha256: archiveHash.digest("hex"), head: before.head }), { mode: 0o600 });
+    await fs.writeFile(archive + ".json", JSON.stringify({ sha256: archiveHash.digest("hex"), head: before.head, excluded }), { mode: 0o600 });
     const after = await inspect();
     if (after.head !== before.head || after.targetHead !== before.targetHead) fail("worktree_changed_during_retire");
     if (after.dirty) fail("retire_blocked_dirty");
-    await tool("tar", ["--compare", "--file", archive, "--exclude=./.git", "-C", input.cwd], TAR_TIMEOUT_MS, "worktree_backup_mismatch");
+    await tool("tar", ["--compare", "--file", archive, ...tarExcludes, "-C", input.cwd], TAR_TIMEOUT_MS, "worktree_backup_mismatch");
     // No force, no branch deletion. Git performs its own final dirty/locked checks.
     await git(source, ["worktree", "remove", "--", input.cwd]);
     if ((await treeAt(input.cwd)).length || await exists(input.cwd)) fail("worktree_retire_not_observed");

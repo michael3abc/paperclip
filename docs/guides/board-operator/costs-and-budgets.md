@@ -92,7 +92,23 @@ from the canonical checkout. Before changing that source, run
 The ledger's vendor list-price estimate is separate from an actual Compass
 invoice; its rate card and the Paperclip source must agree.
 
-Card version compass-official-2026-11-20-ttl uses the optional
+Card version compass-official-2026-12-04 adds `compass-6.2-astra` and
+`compass-6.2-sol`; the direct Codex card `openai-standard-2026-12-04` adds
+`gpt-6.2-astra` and `gpt-6.2-sol`. The dashboard subscription estimate also
+recognizes those raw IDs and Compass aliases. Standard short-context prices,
+retrieved 2026-12-04 from [OpenAI pricing](https://developers.openai.com/api/docs/pricing),
+are USD per million tokens:
+
+| Model | Input | Cached input | Cache write (30m) | Output |
+| --- | ---: | ---: | ---: | ---: |
+| GPT-6.2 Astra | 8 | 0.40 | 10 | 40 |
+| GPT-6.2 Sol | 2 | 0.10 | 2.50 | 10 |
+
+Model additions bump the rate-card version, as do rate changes; previously
+priced receipts retain their original rates and version. Existing model rates
+remain unchanged.
+
+The Compass card retains the optional
 usage.cacheWrite1hTokens subset of cacheWriteTokens: one-hour writes keep
 input ×2 pricing, and the remaining writes use five-minute input ×1.25 pricing.
 An explicit zero subset means all writes are five-minute. Without the subset,

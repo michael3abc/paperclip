@@ -47,6 +47,9 @@ does not select a workspace or advance its binding revision. See
 Workspace = directory: resolve run cwd > agent fixed cwd > project default > per-agent
 cwd, create if missing, never gate dispatch on Git registration or initialize Git
 for dispatch; see `docs/agents/workspace-admission.md`, including safe retirement.
+Retire backups exclude directories named `node_modules` or `dist` at any depth
+and `packages/paperclip-runner/runner/target`; same-name files, symlinks and other
+ignored files remain archived. See `docs/agents/worktree-observed-state.md`.
 
 ## 1. Purpose
 
@@ -297,6 +300,7 @@ Moved rules stay binding. Read the matching file before acting.
 - `docs/api/issues.md` — Inbox archive and conversation-ownership reads.
 - `docs/api/attention.md` — Attention caching, invalidation and scoped overlapping reads.
 - `docs/guides/board-operator/costs-and-budgets.md` — Compass receipts, cache TTL pricing and incomplete usage.
+  Reviewed rate-card model additions bump VERSION and sync dashboard subscription estimates; existing priced receipts remain immutable.
 - `doc/connections/AI-CONNECTIONS.md` — AI request lifecycle, cost reports, subscription estimates and project usage.
 - `doc/connections/LOCAL-VOICE.md` — Voice preferences/media, endpoints, answer provenance, natural Chat routing, Speko outbound opening messages and voice-owned health; report projection is in `doc/idle-voice-call-reports.md`.
 - `doc/connections/GENERIC-REMOTE-MCP.md` — Human browser login and vault/access boundaries.

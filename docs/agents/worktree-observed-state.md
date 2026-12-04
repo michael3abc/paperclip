@@ -42,10 +42,18 @@ stopped at 30 s.
   gone (a plain directory there is refused, never deleted). Otherwise it requires
   the branch merged by refs, a clean tree and no lock; only a readable process whose
   cwd or open fd is inside the tree blocks (unreadable processes are skipped); all
-  files except Git metadata, including ignored ones, are archived owner-only
+  files except Git metadata and rebuildable directories are archived owner-only
   (0600 in a 0700 directory outside every repository; earlier archives are never
-  overwritten) and compared; then non-force `git worktree remove`. Repository-root
-  retirement still only unregisters metadata.
+  overwritten) and compared with the same exclusions; then non-force
+  `git worktree remove`. Exclusions apply only to actual directories: `node_modules`
+  and `dist` at any depth, plus the repository-relative Rust/Cargo output
+  `packages/paperclip-runner/runner/target` (as in `.gitignore`). Other `target`
+  directories, same-name files and symlinks stay archived without dereferencing.
+  All other ignored content, including `.env`, settings, `.lmas`, `.paperclip`,
+  handoff records and logs, stays backed up. The clean/merged prerequisite makes
+  tracked content in excluded directories recoverable from the kept commit.
+  `<archive>.json` records `sha256`, `head` and the rebuildable-directory rules
+  in `excluded`. Repository-root retirement still only unregisters metadata.
 - **initialize:** already done when the directory is this repository root on this
   branch; other existing Git metadata is never overwritten.
 - **Server:** `expectedGeneration` is recorded, never refused (the lifecycle lock
@@ -70,8 +78,9 @@ stopped at 30 s.
 
 ## Safety that stays
 
-Never delete a directory with dirty or ignored files (ignored files are archived
-before non-force removal; dirty trees are refused), never force-remove a worktree,
+Never delete a directory with dirty or unbacked-up irreplaceable ignored files
+(ignored files are archived except the rebuildable directories above;
+dirty trees are refused), never force-remove a worktree,
 never switch/reset a shared checkout, never overwrite target files a merge would
 touch, authorization and Owner holds unchanged, branches are never deleted.
 
