@@ -76,11 +76,18 @@ lease cleanup. Cleanup remains background work.
 
 ## Safe retirement (kept)
 
-- Never delete a directory with dirty or ignored files (including `.lmas`); never
-  force-remove a worktree. Back up dirty/ignored files and confirm commits are
+- Never delete a dirty directory or force-remove a worktree. Back up irreplaceable
+  ignored files (including `.lmas`) and confirm commits are
   reachable from a kept branch before non-force removal. Retire refuses a dirty
-  tree, archives ignored files privately, and is blocked only by a readable
-  process working inside the tree (unreadable processes are skipped).
+  tree, archives ignored files privately except rebuildable directories named
+  `node_modules` or `dist` at any depth and the repository-relative Rust build
+  directory `packages/paperclip-runner/runner/target`. Same-name files and symlinks
+  remain archived, as do `.env`, settings, `.lmas`, `.paperclip`, handoff records
+  and logs. Clean, merged tracked content in excluded directories is recoverable
+  from the kept commit. Create/compare share literal directory exclusions; the
+  SHA-256 receipt records the rules in `excluded`. A readable process working
+  inside the tree or holding an open file blocks retirement (unreadable processes
+  are skipped).
 - `execution_workspaces.metadata.mainManagedWorktree` is server-owned and only marks
   a tree as not deletable: legacy terminal/idle retention, compaction, rehome, branch
   repair and archive never modify or destroy a marked tree. Generic PATCH preserves it.
@@ -139,7 +146,8 @@ run event interrupts it as `inactivity_timeout`; the server cancels runs silent 
 minutes. A per-host in-memory circuit breaker (`server/src/services/host-circuit-breaker.ts`)
 defers wakes for an unavailable host instead of failing them. One-time cleanup:
 `paperclip ops liveness-reset --dry-run|--apply --receipt <path>`. Worktree retirement
-never force-removes and never deletes a directory with dirty or ignored files;
+never force-removes and refuses dirty trees; ignored files are archived before
+removal except the rebuildable directories listed under Safe retirement;
 repository-root retirement only unregisters metadata.
 
 ### Agent-pinned catalogs
