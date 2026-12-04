@@ -43,6 +43,9 @@ does not select a workspace or advance its binding revision. See
 Workspace = directory: resolve run cwd > agent fixed cwd > project default > per-agent
 cwd, create if missing, never gate dispatch on Git registration or initialize Git
 for dispatch; see `docs/agents/workspace-admission.md`, including safe retirement.
+Retire backups exclude directories named `node_modules` or `dist` at any depth
+and `packages/paperclip-runner/runner/target`; same-name files, symlinks and other
+ignored files remain archived. See `docs/agents/worktree-observed-state.md`.
 
 ## 1. Purpose
 

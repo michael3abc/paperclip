@@ -461,6 +461,70 @@ describe("managed linked Git worktree host operations", () => {
     } finally { unreadable.kill("SIGKILL"); }
   });
 
+  it.each(["local", "remote-script"])("excludes only rebuildable directories from the verified retire backup (%s)", async transport => {
+    const f = await fixture();
+    const excluded = ["node_modules", "dist", "packages/paperclip-runner/runner/target"];
+    await fs.writeFile(path.join(f.source, ".git/info/exclude"),
+      "node_modules\ndist\npackages/paperclip-runner/runner/target\npackages/paperclip-runner/runner/src/target\n.env\n.lmas/\n.paperclip/\nconfig/\nlogs/\nother/\ndist-preview/\n");
+    const omitted = ["node_modules", "packages/x/node_modules", "dist", "packages/x/dist",
+      "packages/[x] space/dist", "packages/paperclip-runner/runner/target"];
+    const retained = [".env", "config/local.json", ".lmas/checkpoint", ".paperclip/handoff.md", "logs/run.log",
+      "other/node_modules", "other/dist", "other/target", "other/project/target/keep", "dist-preview/keep",
+      "packages/x space/dist", "packages/paperclip-runner/runner/src/target"];
+    for (const directory of omitted) {
+      await fs.mkdir(path.join(f.input.cwd, directory), { recursive: true });
+      await fs.writeFile(path.join(f.input.cwd, directory, "rebuildable"), "generated");
+    }
+    for (const file of retained) {
+      await fs.mkdir(path.dirname(path.join(f.input.cwd, file)), { recursive: true });
+      await fs.writeFile(path.join(f.input.cwd, file), "preserve " + file);
+    }
+    // A symlink with a rebuildable name is retained without following its target.
+    await fs.mkdir(path.join(f.input.cwd, "other/symlinks"));
+    await fs.symlink("../../config", path.join(f.input.cwd, "other/symlinks/dist"));
+    const request = f.request("retire");
+    const result = transport === "local" ? await operation(request) : (await hostScript(request)).result;
+    // Success includes the real tar --compare before Git's non-force removal.
+    expect(result).toMatchObject({ retired: true, outcome: "applied" });
+    const archive = result.rescuePath!;
+    const entries = (await exec("tar", ["--list", "--quoting-style=literal", "--file", archive])).stdout.split("\n");
+    for (const directory of omitted) {
+      expect(entries).not.toContain("./" + directory + "/");
+      expect(entries).not.toContain("./" + directory + "/rebuildable");
+    }
+    expect(entries).toEqual(expect.arrayContaining(retained.map(file => "./" + file)));
+    expect(entries).not.toContain("./.git");
+    expect(entries).toContain("./other/symlinks/dist");
+    expect(entries).not.toContain("./other/symlinks/dist/local.json");
+    expect(await exec("tar", ["--extract", "--to-stdout", "--file", archive, "./.env"]))
+      .toMatchObject({ stdout: "preserve .env" });
+    expect(JSON.parse(await fs.readFile(archive + ".json", "utf8"))).toEqual({
+      head: f.created.head, sha256: createHash("sha256").update(await fs.readFile(archive)).digest("hex"), excluded,
+    });
+    expect((await fs.stat(archive + ".json")).mode & 0o777).toBe(0o600);
+    await expect(fs.stat(f.input.cwd)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("omits clean merged tracked build output but preserves a file at the runner target path", async () => {
+    const f = await fixture();
+    await fs.mkdir(path.join(f.input.cwd, "tracked/dist"), { recursive: true });
+    await fs.writeFile(path.join(f.input.cwd, "tracked/dist/generated"), "recover from commit");
+    await git(f.input.cwd, "add", "tracked/dist/generated");
+    await git(f.input.cwd, "commit", "-m", "tracked build output");
+    const head = await git(f.input.cwd, "rev-parse", "HEAD");
+    await git(f.source, "merge", "--ff-only", head);
+    const target = "packages/paperclip-runner/runner/target";
+    await fs.writeFile(path.join(f.source, ".git/info/exclude"), target + "\n");
+    await fs.mkdir(path.dirname(path.join(f.input.cwd, target)), { recursive: true });
+    await fs.writeFile(path.join(f.input.cwd, target), "irreplaceable file");
+    const result = await operation(f.request("retire", { expectedHead: head, expectedTargetHead: head }));
+    const entries = (await exec("tar", ["--list", "--file", result.rescuePath!])).stdout.split("\n");
+    expect(entries).not.toContain("./tracked/dist/");
+    expect(entries).not.toContain("./tracked/dist/generated");
+    expect(entries).toContain("./" + target);
+    expect(await git(f.source, "show", "HEAD:tracked/dist/generated")).toBe("recover from commit");
+  });
+
   it("never removes a dirty tree and backs up ignored files privately before non-force removal", async () => {
     const f = await fixture();
     await fs.writeFile(path.join(f.input.cwd, "base.txt"), "modified");
