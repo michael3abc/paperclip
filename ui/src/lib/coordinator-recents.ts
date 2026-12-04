@@ -51,9 +51,11 @@ export function buildCoordinatorRecents({
     task,
   }));
   const chatRows: CoordinatorRecentItem[] = [];
+  const seenChatAgents = new Set<string>();
   for (const chat of chats) {
     const agent = chat.conversationAgentId ? roster.get(chat.conversationAgentId) : null;
-    if (!agent) continue;
+    if (!agent || seenChatAgents.has(agent.id)) continue;
+    seenChatAgents.add(agent.id);
     chatRows.push({
       kind: "chat",
       id: chat.id,

@@ -78,6 +78,28 @@ const makeTask = (id: string, recordedAt: number): RecentTaskEntry => ({
 });
 
 describe("CoordinatorSidebar Recents ordering", () => {
+  it("aggregates numbered Chat slots into one recent row per agent", () => {
+    const agent = makeAgent("agent-1");
+    const other = makeAgent("agent-2");
+    const rows = buildCoordinatorRecents({
+      agents: [agent, other],
+      chats: [
+        { id: "chat-slot-2", conversationAgentId: agent.id, updatedAt: new Date(3_000) },
+        { id: "other-chat", conversationAgentId: other.id, updatedAt: new Date(2_000) },
+        { id: "chat-slot-1", conversationAgentId: agent.id, updatedAt: new Date(1_000) },
+      ],
+      recentTasks: [],
+      projects: [],
+      projectVisits: { scope: "company-1:user-1", entries: {} },
+      scope: "company-1:user-1",
+    });
+    expect(rows).toMatchObject([
+      { kind: "chat", id: "chat-slot-2", agent: { id: agent.id }, time: 3_000 },
+      { kind: "chat", id: "other-chat", agent: { id: other.id }, time: 2_000 },
+    ]);
+    expect(rows).toHaveLength(2);
+  });
+
   it("seeds an unseen project by updatedAt and keeps the entry stable on revisit", () => {
     const scope = "company-1:user-1";
     const initial: CoordinatorProjectVisits = { scope, entries: {} };

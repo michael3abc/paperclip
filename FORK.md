@@ -735,3 +735,10 @@ retired remote workspace replacement, low-trust quarantine, native journal
 retirement space, plugin responsibilities wakeups and sidebar/Recents changes.
 Detailed decisions, migration hashes and verification results are recorded in
 HOM-953 `sync-decisions`.
+
+HOM-953 main-approved follow-up restores per-agent Recent Chat aggregation on
+upstream's linear scan. UI fixtures include the fork voice provider and exact
+issueLevel upload arguments. Recents tests follow upstream passive-visit ordering;
+archive success no longer expects the upstream-removed Undo toast. Preserve the
+classified baseline failures and hook/journal timeout evidence without changing
+other assertions or timeouts.

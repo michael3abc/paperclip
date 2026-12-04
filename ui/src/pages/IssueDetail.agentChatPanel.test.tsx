@@ -13,6 +13,7 @@ import { ToastProvider } from "../context/ToastContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { DialogProvider } from "../context/DialogContext";
 import { PropertiesPanel } from "../components/PropertiesPanel";
+import { LocalVoiceCallProvider } from "../components/voice/LocalVoiceCallProvider";
 import { TaskDetailSurface } from "./IssueDetail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -247,6 +248,9 @@ function installMockFetch() {
         headers: { "Content-Type": "application/json" },
       });
     }
+    if (/^\/api\/issues\/[^/]+\/progress$/.test(pathname)) {
+      return json({ issueId: testState.issue.id, exists: false, revisionId: null, title: null, updatedAt: null, invalidLines: 0, tracks: [] });
+    }
     if (/^\/api\/issues\/[^/]+\/(active-run|runner-goal)$/.test(pathname)) {
       return json(null);
     }
@@ -313,19 +317,21 @@ describe("AgentChat desktop side panel toggle", () => {
   function Harness({ children, initialEntry }: { children: ReactNode; initialEntry: string }) {
     return (
       <QueryClientProvider client={client}>
-        <ThemeProvider>
-          <ToastProvider>
-            <DialogProvider>
-              <PanelProvider>
-                <BreadcrumbProvider>
-                  <MemoryRouter initialEntries={[initialEntry]}>
-                    <TooltipProvider>{children}</TooltipProvider>
-                  </MemoryRouter>
-                </BreadcrumbProvider>
-              </PanelProvider>
-            </DialogProvider>
-          </ToastProvider>
-        </ThemeProvider>
+        <LocalVoiceCallProvider companyId={COMPANY_ID} userId="user-1">
+          <ThemeProvider>
+            <ToastProvider>
+              <DialogProvider>
+                <PanelProvider>
+                  <BreadcrumbProvider>
+                    <MemoryRouter initialEntries={[initialEntry]}>
+                      <TooltipProvider>{children}</TooltipProvider>
+                    </MemoryRouter>
+                  </BreadcrumbProvider>
+                </PanelProvider>
+              </DialogProvider>
+            </ToastProvider>
+          </ThemeProvider>
+        </LocalVoiceCallProvider>
       </QueryClientProvider>
     );
   }
