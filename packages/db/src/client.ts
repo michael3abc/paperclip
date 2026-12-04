@@ -859,10 +859,10 @@ async function recordMigrationHistoryEntry(
 // These idempotent migrations require top-level statements for batch commits
 // or concurrent index builds. History is recorded only after completion.
 const MIGRATIONS_WITH_TOP_LEVEL_STATEMENTS = new Set([
-  "0527_fresh_morg.sql",
+  "0528_fresh_morg.sql",
   "0507_special_kang.sql",
   "0508_normal_riptide.sql",
-  "0526_ordinary_stardust.sql",
+  "0527_ordinary_stardust.sql",
   "0313_private_task_access.sql",
   "0314_private_task_draft_assets.sql",
   "0332_little_night_nurse.sql",

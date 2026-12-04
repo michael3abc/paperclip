@@ -2,17 +2,17 @@
 
 How to run Paperclip against PostgreSQL, change the schema, and write migrations.
 
-HOM-904 adds upstream `0513_closed_wither` unchanged and moves HOM-875's
-14 fork migrations from 0513–0526 to 0514–0527, preserving SQL bytes and journal
-`when`. The top-level registry follows fork 0526/0527 and upstream 0513.
-The merged latest snapshot is serialized by Drizzle; `pnpm --filter
-@paperclipai/db generate` reports no schema changes and retains five snapshots.
-Owned qualification covers a fresh database and upgrading `76078a1505`
-(online fork numbering 0511–0524): exactly upstream 0511/0512/0513 run, no fork
-replay, and `issues_company_issue_number_idx` is valid. The numbered/closed Chat
-scope backfill fixture is checked again. This Thursday integration stays off
-main; the services reviewed renumber profile is a separate Sunday release step.
-See HOM-904 `sync-decisions` for the three-stage filenames and SQL hashes.
+HOM-953 retains upstream `0514_lame_ricochet.sql` unchanged and moves the
+14 fork migrations from 0514–0527 to 0515–0528, preserving SQL bytes and journal
+`when`. The top-level registry follows fork 0527/0528 and upstream 0513.
+The merged newest snapshot is serialized by Drizzle; generation must report no
+schema changes and retain five snapshots. Saturday integration stays off main.
+Owned upgrade qualification uses online `b5c54ef714` (fork 0511–0524): only
+upstream 0511–0514 may run, with zero fork replay, a valid
+`issues_company_issue_number_idx`, and `issue_attachments.issue_level boolean
+NOT NULL DEFAULT false` (existing rows false). Recheck the Chat scope fixture.
+The four-stage filename/hash table lives in HOM-953 `sync-decisions`; extending
+the services reviewed upgrade profile is a separate Sunday release step.
 
 `native_harness_backups` journals encrypted provider-session archives in object
 storage. One current row per company and session scope selects the published
@@ -80,7 +80,7 @@ Paperclip uses PostgreSQL via [Drizzle ORM](https://orm.drizzle.team/). There ar
 
 ### Main Chat slots
 
-Migration `0527_fresh_morg.sql` adds `issues.conversation_slot integer NOT NULL
+Migration `0528_fresh_morg.sql` adds `issues.conversation_slot integer NOT NULL
 DEFAULT 1` and a positive-slot check (`NOT VALID` avoids scanning old rows).
 The replacement unique index covers company/agent/person/slot. It builds
 concurrently before the old three-column index is dropped concurrently; the
@@ -781,7 +781,7 @@ HOM-728 retains upstream migration numbers 0500–0510 and moves fork SQL to
 0511–0523 without changing SQL bytes or original journal timestamps. Keep the
 top-level migration execution registry aligned with renamed files. Preserve upstream
 0505_nice_rawhide_kid.sql, 0507_special_kang.sql, 0508_normal_riptide.sql and fork
-0526_ordinary_stardust.sql in that registry. Owned upgrade qualification must cover
+0527_ordinary_stardust.sql in that registry. Owned upgrade qualification must cover
 empty, live 0f854195d8 (eleven upstream additions) and HOM-638 eff2c24c62
 (one upstream addition), with fork replay 0.
 
@@ -2079,7 +2079,7 @@ preserved; snapshot pruning follows the five-newest-snapshots rule.
 
 ### LRH external waits
 
-Migration `0526_ordinary_stardust.sql` adds `issue_external_waits` and an
+Migration `0527_ordinary_stardust.sql` adds `issue_external_waits` and an
 `external-wait-completed:` partial unique wake index. The prefix is new, so prior
 releases cannot violate it. The large wake table index builds concurrently;
 this migration is registered for top-level execution and every statement is

@@ -37,7 +37,7 @@ for example, a remote company uses remote-host-a through a finite SSH collector.
 Credentials remain remote;
 cache keys include company and source, without local fallback. See doc/DEVELOPING.md.
 
-Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `0208bbfbf74cc3340efcceddfaae8be55fac37e0` (2026-12-04 integration branch only). Previous sync base: `f5f47b1ec4`.
+Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `638530f273be28f21a4ee33e8a7247cc24233d46` (2026-12-05 integration branch only). Previous sync base: `0208bbfbf7`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
 
 ## 2026-12-01 release qualification repairs (HOM-851)
@@ -72,7 +72,7 @@ Bridge main agents support personal numbered Chat tabs capped by their own
 `heartbeat.maxConcurrentRuns`. Default/onboarding/proactive delivery remains on
 Chat 1. Secondary Chats close into ordinary done tasks after execution/handoff
 checks; records and assignees remain intact. Agent sidebar rows aggregate slots.
-Migration `0527_fresh_morg.sql` adds a positive default-1 `conversation_slot` and
+Migration `0528_fresh_morg.sql` adds a positive default-1 `conversation_slot` and
 replaces upstream's three-column `issues_conversation_identity_idx` with
 `issues_conversation_slot_identity_idx` over company/agent/person/slot. The new
 index builds before the old one drops; prior-release inserts keep slot-1
@@ -717,3 +717,21 @@ SDK public inputs are regenerated with the repository generator. Restore the
 attention-summary fixture exports still used by the fork counts suite after
 upstream orphan cleanup; keep every existing test and assertion. Detailed
 conflict choices and verification receipts are in HOM-923 `sync-decisions`.
+
+## 2026-12-05 upstream integration (HOM-953)
+
+Saturday integration only; not merged into michael/main and not deployed.
+Start at HOM-923 `69f488395f`, merge main `74b63563f5` (+4 commits), then
+fixed upstream `638530f273` (+40 since `0208bbfbf7`). Retain upstream migration
+0514 unchanged; fork 14 migrations move to 0515–0528 with identical SQL and
+journal timestamps. The services upgrade profile remains a Sunday release step.
+
+Keep fork first-paint core/bootstrap, account-scoped numbered Chat caches,
+idle-deferred detail/sidebar/saved transcripts, UUID alias single-flight,
+attention coalescing, delegation/human-only relay, Compass billing and routing,
+Codex transport and directory-first workspace admission. Adopt upstream indexed
+activity reads, linear transcript indexing, task-description attachments,
+retired remote workspace replacement, low-trust quarantine, native journal
+retirement space, plugin responsibilities wakeups and sidebar/Recents changes.
+Detailed decisions, migration hashes and verification results are recorded in
+HOM-953 `sync-decisions`.

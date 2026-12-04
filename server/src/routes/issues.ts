@@ -8898,7 +8898,7 @@ export function issueRoutes(
           recentComments.comments.map((comment) => comment.id).sort(),
         ),
       })),
-      activitySvc.forIssue(issue.id, 50).then(rows => activitySvc.withActorNames(rows)),
+      activitySvc.forIssue(issue.id, 50, issue.companyId).then(rows => activitySvc.withActorNames(rows)),
       activitySvc.runsForIssue(issue.companyId, issue.id, viewerUserId, 2, undefined, { skipLivenessBackfill: true }),
       issueThreadInteractionService(db).listForIssue(issue.id),
       svc.listAttachments(issue.id).then((rows) => rows.map(withContentPath)),
@@ -19084,7 +19084,7 @@ export function issueRoutes(
     }).strict().safeParse(req.query);
     if (!query.success) throw badRequest("Invalid chat handoff filters");
     res.json(await conversationDecisionReceiptsService(db).listCreatedTasks(issue.companyId, issue.id, {
-      ...query.data, actor: req.actor, userId: req.actor.userId,
+      ...query.data, actor: req.actor, userId: req.actor.userId, conversation: issue,
     }));
   });
 
@@ -19099,7 +19099,7 @@ export function issueRoutes(
     }
     if (!z.object({}).strict().safeParse(req.query).success) throw badRequest("Invalid pending question filters");
     res.json(await conversationDecisionReceiptsService(db).listPendingQuestions(issue.companyId, issue.id, {
-      actor: req.actor, userId: req.actor.userId,
+      actor: req.actor, userId: req.actor.userId, conversation: issue,
     }));
   });
 
@@ -19118,7 +19118,7 @@ export function issueRoutes(
     }).strict().safeParse(req.query);
     if (!query.success) throw badRequest("Invalid decision receipt filters");
     res.json(await conversationDecisionReceiptsService(db).list(issue.companyId, issue.id, {
-      ...query.data, actor: req.actor, userId: req.actor.userId,
+      ...query.data, actor: req.actor, userId: req.actor.userId, conversation: issue,
     }));
   });
 
@@ -22454,6 +22454,7 @@ export function issueRoutes(
         attachment = await svc.createAttachment({
           issueId,
           issueCommentId: parsedMeta.data.issueCommentId ?? null,
+          issueLevel: parsedMeta.data.issueLevel === true,
           provider: stored.provider,
           objectKey: stored.objectKey,
           contentType: stored.contentType,

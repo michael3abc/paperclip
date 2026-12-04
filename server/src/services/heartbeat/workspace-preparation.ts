@@ -6,7 +6,7 @@ import { remoteBridgeWorkerHost } from "./remote-bridge-worker.js";
 import { NATIVE_REMOTE_RECOVERY_LEASE_MISMATCH, remoteRecoveryLeaseMismatch } from "../native-runtime/remote-recovery-lease-mismatch.js";
 import { readInheritedRunnerRetainedSandbox } from "../native-runtime/native-inherited-runner-retry.js";
 import { resolveProviderApiPlacement } from "../native-runtime/provider-api-placement.js";
-import { assertEphemeralWorkspaceExecution, readRemoteWorkspaceAuthority, RemoteWorkspaceWriterActiveError, reserveRemoteWorkspace, shouldUseRemoteWorkspaces, supportsRemoteWorkspaceExecution } from "../remote-workspaces.js";
+import { assertEphemeralWorkspaceExecution, isRetiredExecutionWorkspaceStatus, readRemoteWorkspaceAuthority, RemoteWorkspaceWriterActiveError, reserveRemoteWorkspace, shouldUseRemoteWorkspaces, supportsRemoteWorkspaceExecution } from "../remote-workspaces.js";
 import { assertProjectStorageEnvironment, listProjectWorkspaceProviders, projectStorageForEnvironment } from "../project-workspace-provider.js";
 import { PROJECT_STORAGE_ENVIRONMENT_INCOMPATIBLE } from "../project-storage-environment-reason.js";
 import { REMOTE_WORKSPACE_ENVIRONMENT_INCOMPATIBLE } from "../remote-workspace-environment-reason.js";
@@ -367,6 +367,21 @@ async function prepareHeartbeatWorkspaceLocked(db: Db, input: HeartbeatWorkspace
       reusableExistingExecutionWorkspace.sourceIssueId !== issueId) {
     warnWorkspace("shared_worker_worktree_owner_mismatch", "the reused worktree belongs to another task.");
   }
+  // A retired remote task workspace is not reused, as for a retired host
+  // workspace: the run starts a new one. The task still uses remote storage,
+  // so the retired workspace keeps deciding the storage authority. A native
+  // recovery or a saved Retry stays bound to the workspace it admitted and
+  // still gets the conflict.
+  const boundTaskWorkspace = reusableExistingExecutionWorkspace ?? existingExecutionWorkspace;
+  let retiredRemoteWorkspace: ExecutionWorkspace | null = null;
+  if (boundTaskWorkspace && isRetiredExecutionWorkspaceStatus(boundTaskWorkspace.status)
+    && readRemoteWorkspaceAuthority(boundTaskWorkspace.metadata)
+    && !nativeRecoveryExecutionWorkspaceId && !persistedNativeExecutionInput && !input.task.freshWorkspace) {
+    retiredRemoteWorkspace = boundTaskWorkspace;
+    existingExecutionWorkspace = null;
+    reusableExistingExecutionWorkspace = null;
+    requestedShouldReuseExisting = false;
+  }
   // An ordinary clean task directory already has a new per-attempt identity.
   // It is not a repository source and must not pass through Git copy admission.
   const controllerOnly = isDotRun || providerApiPlacement !== null;
@@ -395,7 +410,7 @@ async function prepareHeartbeatWorkspaceLocked(db: Db, input: HeartbeatWorkspace
         { reason: "remote_workspace_migration_in_progress" });
     }
   }
-  const enrolledRemoteWorkspace = reusableExistingExecutionWorkspace ?? existingExecutionWorkspace;
+  const enrolledRemoteWorkspace = reusableExistingExecutionWorkspace ?? existingExecutionWorkspace ?? retiredRemoteWorkspace;
   const enrolledRemoteAuthority = readRemoteWorkspaceAuthority(enrolledRemoteWorkspace?.metadata) !== null;
   // Fork directory overrides do not consume saved remote storage.
   const useRemoteStorage = !sessionOnly && !managedWorkspace && !controllerOnly && !remoteWorkerHost && !fixedBinding;
@@ -427,7 +442,7 @@ async function prepareHeartbeatWorkspaceLocked(db: Db, input: HeartbeatWorkspace
     environmentDriver: selectedEnvironmentForConfig?.driver ?? null,
     experimentalEnabled: (process.env.PAPERCLIP_EPHEMERAL_SERVER === "true" || resolvedInstanceSettings.experimental.remoteWorkspaceStorageEnabled) && Boolean(issueId && issueRef)
       && !projectExecutionWorkspacePolicy?.storageProviderPluginId,
-    existingWorkspace: reusableExistingExecutionWorkspace ?? existingExecutionWorkspace,
+    existingWorkspace: enrolledRemoteWorkspace,
   });
   const projectStorageEnvironmentIncompleteFailure = (details: {
     message: string;
@@ -1239,6 +1254,7 @@ async function prepareHeartbeatWorkspaceLocked(db: Db, input: HeartbeatWorkspace
       heartbeatRunId: run.id,
       responsibleUserId: run.responsibleUserId,
       agentId: agent.id,
+      purpose: "workspace_prepare",
     },
   );
   if (freshNeedsSeed && issueId && !pluginPrepared && !pluginTaskWorkspace && !remoteAuthority && !remoteWorkerHost) {

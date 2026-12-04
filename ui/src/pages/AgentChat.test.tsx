@@ -38,6 +38,17 @@ async function render(path = "/chats/main/2") {
   for (let i = 0; i < 6; i++) await flush();
 }
 describe("AgentChat numbered routes", () => {
+  it("starts a numbered lookup before the roster and adopts its pending read", async () => {
+    let resolveRoster!: (value: unknown[]) => void;
+    fixture.list.mockReturnValue(new Promise(resolve => { resolveRoster = resolve; }));
+    await render();
+    expect(fixture.get).toHaveBeenCalledExactlyOnceWith("company", "main", 2);
+    await act(async () => resolveRoster([{ id: "main", urlKey: "main", name: "Main", companyId: "company" }]));
+    for (let index = 0; index < 3; index++) await flush();
+    expect(container.textContent).toContain("2:draft");
+    expect(fixture.get).toHaveBeenCalledTimes(1);
+    expect(fixture.ensure).not.toHaveBeenCalled();
+  });
   it("reads a bookmarked slot without creating it, creates only on first send, and isolates route changes", async () => {
     await render(); expect(container.textContent).toContain("2:draft");
     expect(fixture.get).toHaveBeenCalledWith("company", "main", 2); expect(fixture.ensure).not.toHaveBeenCalled();

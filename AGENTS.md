@@ -173,6 +173,9 @@ Fork migration compatibility checks compare SQL blobs at ancestor merge bases of
 are inherited history. This guard never substitutes for pending-migration review,
 production backup/history reconciliation, or the isolated clone upgrade. Keep
 published SQL bytes unchanged. See `doc/DATABASE.md`.
+HOM-953 keeps upstream 0514 and shifts fork migrations to 0515–0528;
+Saturday integration remains on its sync branch. Upgrade qualification must
+apply only upstream 0511–0514 with zero fork replay.
 
 When changing data model:
 
