@@ -1,3 +1,6 @@
+import { apiServerTiming } from "../middleware/api-server-timing.js";
+import { issueRoutes } from "../routes/issues.js";
+import type { StorageService } from "../storage/types.js";
 import express from "express";
 import request from "supertest";
 import { and, eq, sql } from "drizzle-orm";
@@ -287,7 +290,9 @@ describeEmbeddedPostgres("attention summary: the counts of the full feed", () =>
         (req as unknown as { actor: unknown }).actor = actor;
         next();
       });
+      testApp.use("/api", apiServerTiming());
       testApp.use("/api", attentionRoutes(db));
+      testApp.use("/api", issueRoutes(db, {} as StorageService));
       testApp.use(errorHandler);
       return testApp;
     };
@@ -296,10 +301,21 @@ describeEmbeddedPostgres("attention summary: the counts of the full feed", () =>
       const options = reader(name);
       const response = await request(app(options.actor)).get(route).expect(200);
       expect(response.body, name).not.toHaveProperty("items");
+      const timing = response.headers["server-timing"] as string;
+      expect(timing).toMatch(/db_queries;desc="[1-9]\d*"/);
+      for (const phase of ["setup", "sources", "enrichment", "projection"]) {
+        expect(timing).toMatch(new RegExp(`attention_${phase};dur=\\d+(?:\\.\\d+)?`));
+      }
+      console.info("request timing evidence", name, "attention/summary", timing);
       expect(counts(response.body as AttentionSummary), name)
         .toEqual(counts(await attentionService(db).summary(fixture.companyId, options)));
       const page = await request(app(options.actor)).get(`/api/companies/${fixture.companyId}/attention?limit=5`).expect(200);
       expect(counts(response.body as AttentionSummary), name).toEqual(counts(page.body as AttentionFeed));
+      expect(page.headers["server-timing"]).toMatch(/db_queries;desc="[1-9]\d*"/);
+      console.info("request timing evidence", name, "attention", page.headers["server-timing"]);
+      const comments = await request(app(options.actor)).get(`/api/issues/${fixture.publicIds[0]}/comments`).expect(200);
+      expect(comments.headers["server-timing"]).toMatch(/db_queries;desc="[1-9]\d*"/);
+      console.info("request timing evidence", name, "comments", comments.headers["server-timing"]);
     }
     await request(app(fixture.actors["board without membership"])).get(route).expect(403);
     await request(app(fixture.actors["agent key"])).get(route).expect(403);

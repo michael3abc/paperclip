@@ -1,3 +1,4 @@
+import { createRequestDatabaseTiming, withRequestDatabaseTiming, requestDatabaseTimingSnapshot } from "./request-timing.js";
 import v8 from "node:v8";
 import { and, eq, sql, TransactionRollbackError } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -58,6 +59,27 @@ describeEmbeddedPostgres("transactions on the Paperclip database client", () => 
       await tx.query.announcementPublications.findMany();
     });
     expect(databaseStatementCount() - before).toBe(4);
+  });
+
+  it("times actual lazy, prepared, relational, failed and nested transaction queries per request", async () => {
+    const state = createRequestDatabaseTiming();
+    const prepared = db.select().from(announcementPublications).prepare("request_timing");
+    await withRequestDatabaseTiming(state, async () => {
+      await prepared.execute();
+      await db.transaction(async tx => {
+        await tx.select().from(announcementPublications);
+        await tx.transaction(async nested => { await nested.query.announcementPublications.findMany(); });
+      });
+      await expect(db.execute(sql`select 1/0`)).rejects.toThrow();
+    });
+    expect(state.queryCount).toBe(4);
+    expect(state.inFlight).toBe(0);
+    const snapshot = requestDatabaseTimingSnapshot(state);
+    expect(snapshot.queryMs).toBeGreaterThan(0);
+    expect(snapshot.activeMs).toBeGreaterThan(0);
+    expect(snapshot.activeMs).toBeLessThanOrEqual(snapshot.queryMs + 0.01);
+    await db.select().from(announcementPublications);
+    expect(state.queryCount).toBe(4);
   });
 
   describe("relational query builders", () => {

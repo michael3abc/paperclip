@@ -1,3 +1,4 @@
+import { attentionTiming, requestSegments } from "../services/request-timing.js";
 import express from "express";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -28,7 +29,7 @@ describe("apiServerTiming", () => {
     const response = await fetch(`${await serve(app)}/api/thing`);
 
     expect(response.status).toBe(200);
-    const match = /^paperclip_api;dur=(\d+(?:\.\d+)?)$/.exec(response.headers.get("server-timing") ?? "");
+    const match = /^paperclip_api;dur=(\d+(?:\.\d+)?), handler;dur=\d+(?:\.\d+)?, db;dur=0\.0, db_active;dur=0\.0, db_queries;desc="0"$/.exec(response.headers.get("server-timing") ?? "");
     expect(match).not.toBeNull();
     expect(Number(match![1])).toBeGreaterThanOrEqual(20);
   });
@@ -43,8 +44,39 @@ describe("apiServerTiming", () => {
     const response = await fetch(`${await serve(app)}/api/issue`);
 
     expect(response.headers.get("server-timing")).toMatch(
-      /^paperclip_issue;dur=3\.0, issue_lookup;dur=1\.0, paperclip_api;dur=\d+(\.\d+)?$/,
+      /^paperclip_issue;dur=3\.0, issue_lookup;dur=1\.0, paperclip_api;dur=\d+(\.\d+)?, handler;dur=\d+(\.\d+)?, db;dur=0\.0, db_active;dur=0\.0, db_queries;desc="0"$/,
     );
+  });
+
+  it("keeps overlapping request phases private to their own response", async () => {
+    const app = express();
+    app.use("/api", apiServerTiming());
+    let release!: () => void;
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const ready = new Promise<void>(resolve => { entered = resolve; });
+    app.get("/api/first", async (_req, res) => {
+      const mark = attentionTiming();
+      entered();
+      await waiting;
+      mark("sources");
+      res.json({ ok: true });
+    });
+    app.get("/api/second", (_req, res) => {
+      attentionTiming()("read");
+      res.status(204).end();
+    });
+    const base = await serve(app);
+    const first = fetch(`${base}/api/first`);
+    await ready;
+    const second = await fetch(`${base}/api/second`);
+    release();
+    const response = await first;
+    expect(response.headers.get("server-timing")).toContain("attention_sources;dur=");
+    expect(response.headers.get("server-timing")).not.toContain("attention_read");
+    expect(second.headers.get("server-timing")).toContain("attention_read;dur=");
+    expect(second.headers.get("server-timing")).not.toContain("attention_sources");
+    expect(requestSegments.getStore()).toBeUndefined();
   });
 
   it("times responses with explicit writeHead calls and errors once", async () => {
