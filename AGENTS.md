@@ -226,6 +226,11 @@ include routine agent IDs and the dashboard routine filter; see `doc/PRODUCT.md`
 - Surface failures clearly; do not silently ignore API errors
 - Follow `DESIGN.md` for every UI design decision, including the token-only rule and form footers.
 
+Artifacts V1 Chat/file rows preview audio in `ArtifactPreviewProvider`. Untyped
+same-origin attachment/asset content opens the window before header-only type
+lookup; unsupported types offer Download there, and lookup failures stay visible.
+Preserve modifier clicks and raw/download actions. See `docs/agents/ui-features.md`.
+
 Progress documents use the shared JSONL v1 contract and the company/issue-authorized
 `GET /api/issues/:id/progress`; filesystem/SSH parsing stays server-owned. Preserve
 bounded reads and per-track errors without raw logs. See `docs/api/issues.md` and

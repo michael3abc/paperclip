@@ -8,6 +8,7 @@ import { useArtifactsV1Enabled } from "@/hooks/useArtifactsV1Enabled";
 import { ArtifactRow, ArtifactRowGroup, inlineRowStyle, subjectFromAttachmentRef } from "@/components/artifacts/v1";
 import { isTextAttachment } from "@/lib/issue-attachments";
 import { ArtifactPreview } from "@/components/artifacts/ArtifactCard";
+import { useArtifactFileRowPreview } from "@/components/artifacts/ArtifactPreviewProvider";
 import { isVideoLikeOutput } from "@/lib/issue-output";
 import { AgentAvatar, type AvatarAgent } from "../AgentAvatar";
 import { Identity } from "../Identity";
@@ -179,6 +180,7 @@ function TaskChatBubbleContent({
   const { enabled: artifactsV1 } = useArtifactsV1Enabled();
   const openText = useContext(TextAttachmentContext);
   const onPdfClick = usePdfLink();
+  const previewFile = useArtifactFileRowPreview();
   const runFileCards = useContext(RunFileCardsContext);
   // Task attachments share the page gallery; standalone images retain the bubble viewer.
   const openIssueGallery = useContext(IssueGalleryContext);
@@ -501,7 +503,8 @@ function TaskChatBubbleContent({
       {artifactsV1 && imageRefs.length + attachmentRefs.length > 0 ? (
         // Artifacts V1 (doc/plans/2026-10-22-artifacts-mvp-v1.md): the files a message produced hang under its
         // footer, 12px below, as rows inline at equal widths, wrapping past three. Pictures and video open the
-        // gallery, text opens a text tab when the panel offers one, anything else opens in a new tab.
+        // gallery, text opens a text tab when the panel offers one. Audio and untyped local files
+        // use the shared preview; other files open in a new tab.
         <div className="w-full pt-2" data-testid="task-chat-bubble-artifacts-v1">
           <ArtifactRowGroup>
             {[...imageRefs, ...attachmentRefs].map((ref) => {
@@ -511,7 +514,7 @@ function TaskChatBubbleContent({
               if (picture) return <ArtifactRow key={ref.url} subject={subject} onClick={() => openImage(ref.url)} style={inlineRowStyle} />;
               // A text file keeps its link (modifier clicks, copying the address) while a plain click opens the text tab.
               if (textTab) return <ArtifactRow key={ref.url} subject={subject} href={ref.openPath ?? ref.url} external onClick={() => openText?.(ref.id!, ref.name)} style={inlineRowStyle} />;
-              return <ArtifactRow key={ref.url} subject={subject} href={ref.openPath ?? ref.url} external style={inlineRowStyle} />;
+              return <ArtifactRow key={ref.url} subject={subject} href={ref.openPath ?? ref.url} external onClick={previewFile({ href: ref.openPath ?? ref.url, filename: ref.name, contentType: ref.contentType ?? null, downloadHref: ref.downloadPath })} style={inlineRowStyle} />;
             })}
           </ArtifactRowGroup>
         </div>
