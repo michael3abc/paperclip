@@ -160,6 +160,7 @@ import {
   createApprovalSchema,
   resolveApprovalSchema,
   updateDecisionDelegationSchema,
+  escalateDelegatedRequestSchema,
   requestApprovalRevisionSchema,
   cancelApprovalSchema,
   resubmitApprovalSchema,
@@ -1789,6 +1790,7 @@ function resolveOperationAuthLevel(
   if (AGENT_SETUP_TOKEN_OPERATIONS.has(key)) return "agent_setup_token";
   if (key === "POST /api/companies/{companyId}/agent-commentary") return "agent_heartbeat";
   if (key === "POST /api/agents/me/chat/messages") return "agent_heartbeat";
+  if (path === "/api/agents/me/delegated-requests" || path.startsWith("/api/agents/me/delegated-requests/")) return "agent_heartbeat";
   // An approved connected-app skill's file: an agent in an active run only.
   if (key === "GET /api/agents/me/mcp-skills/{skillId}/files") return "agent_heartbeat";
   // Agents may read their own commentary, or all of it with commentary:view; the routes enforce that.
@@ -3856,6 +3858,28 @@ registry.registerPath({
   tags: ["agents"],
   summary: "Get current agent inbox (lite)",
   responses: { 200: r.ok(), 401: r.unauthorized },
+});
+
+const delegatedRequestPathParams = z.object({ kind: z.enum(["interaction", "approval"]), requestId: z.string().uuid() });
+registry.registerPath({
+  method: "get", path: "/api/agents/me/delegated-requests", tags: ["agents"],
+  summary: "List pending decisions delegated to the current agent",
+  description: "Agent self only; requires a running run in the same company, even for an empty list. Current grants, scopes and fingerprints are validated. Returns kind, requestId, revision and delegation; does not claim the source task.",
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+registry.registerPath({
+  method: "get", path: "/api/agents/me/delegated-requests/{kind}/{requestId}", tags: ["agents"],
+  summary: "Read a delegated decision, current revision and original source tasks",
+  description: "Agent self only with a running run and current grant. Returns request, revision, delegation, sources and replyTemplates (method, path, reasonField, body). Respond requires delegationRevision, summaryMarkdown and answers [{questionId, optionIds:[\"paperclip_text_answer\"], otherText}] for text or offered option IDs. Accept/reject and item verdicts require reason; approvals require decisionNote. Interaction reasons are non-empty, max 4000 characters; reason is not an alias for summaryMarkdown. Preserve the original worker assignment and existing card-specific requirements.",
+  request: { params: delegatedRequestPathParams },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+registry.registerPath({
+  method: "post", path: "/api/agents/me/delegated-requests/{kind}/{requestId}/escalate", tags: ["agents"],
+  summary: "Escalate an assigned decision to its human Owner",
+  description: "Agent self only with a running run and current grant/revision. Uses the original request and transactional delegation.escalated activity audit. Identity comes from authentication; kind/requestId come from the path. No replacement card or worker reassignment.",
+  request: { params: delegatedRequestPathParams, body: jsonBody(escalateDelegatedRequestSchema.omit({ kind: true, requestId: true, runId: true })) },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
 
 const AgentSecretListResponseSchema = z.object({

@@ -11,6 +11,10 @@ import { deliverLegacyRuntimeDecision, requestLegacyRuntimeDecision } from "../s
 import { budgetService, flushBudgetEvaluationWork } from "../services/budgets.js";
 import { delegatedDecisionDelivery } from "../services/delegated-decision-delivery.js";
 import { documentService } from "../services/documents.js";
+import express, { Router } from "express";
+import request from "supertest";
+import { registerAgentDelegatedRequestRoutes } from "../routes/agent-delegated-requests.js";
+import { errorHandler } from "../middleware/error-handler.js";
 
 describe("Owner-issued layered decision authority", () => {
   let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
@@ -232,6 +236,141 @@ describe("Owner-issued layered decision authority", () => {
           options: [{ id: "a", label: "Plan A" }, { id: "b", label: "Plan B" }] }] } },
     }, { agentId: requester, runId: sourceRunId });
   }
+
+  function http(actor = { type: "agent", companyId, agentId: momoId, runId } as express.Request["actor"]) {
+    const app = express();
+    app.use(express.json(), (req, _res, next) => { req.actor = actor; next(); });
+    const router = Router();
+    registerAgentDelegatedRequestRoutes(router, db);
+    app.use("/api", router);
+    app.use(errorHandler);
+    return request(app);
+  }
+  const delegatedPath = "/api/agents/me/delegated-requests";
+  async function delegatedFixture(kind: "interaction" | "approval") {
+    await activate();
+    return kind === "interaction" ? question(workerId)
+      : approvalRecords(db).create(companyId, { type: "request_board_approval", requestedByAgentId: workerId,
+        payload: { proposal: "Review scoped work" } });
+  }
+  it.each(["interaction", "approval"] as const)("exposes authorized HTTP list/get/escalate for %s with current templates and audit", async kind => {
+    const card = await delegatedFixture(kind);
+    const path = `${delegatedPath}/${kind}/${card.id}`;
+    expect((await http().get(delegatedPath).expect(200)).body).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind, requestId: card.id, revision: card.delegation!.revision }),
+    ]));
+    const detail = (await http().get(path).expect(200)).body;
+    expect(detail).toMatchObject({ kind, revision: card.delegation!.revision, request: { id: card.id } });
+    expect(detail.replyTemplates[0]).toMatchObject({ method: "POST", reasonField: kind === "interaction" ? "summaryMarkdown" : "decisionNote",
+      path: kind === "interaction" ? `/api/issues/${issueId}/interactions/${card.id}/respond` : `/api/approvals/${card.id}/approve`,
+      body: { delegationRevision: card.delegation!.revision } });
+    if (kind === "interaction") {
+      expect(detail.sources[0]).toMatchObject({ id: issueId, assigneeAgentId: workerId });
+      expect(detail.replyTemplates[0].body.answers).toEqual([{ questionId: "plan", optionIds: ["a"] }]);
+    }
+    await http().post(`${path}/escalate`).send({ revision: detail.revision, reason: "Cannot override identity", runId: randomUUID() }).expect(400);
+    await http().post(`${path}/escalate`).send({ revision: randomUUID(), reason: "Stale" }).expect(409);
+    const escalated = (await http().post(`${path}/escalate`).send({ revision: detail.revision, reason: "Owner must decide" }).expect(200)).body;
+    expect(escalated.delegation).toMatchObject({ level: "human", recipientAgentId: null });
+    const { activityLog } = await import("@paperclipai/db");
+    const audit = await db.select().from(activityLog).where(eq(activityLog.entityId, card.id));
+    expect(audit).toEqual(expect.arrayContaining([expect.objectContaining({ action: "delegation.escalated", actorId: momoId, runId })]));
+    await http().get(path).expect(403);
+    expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0].assigneeAgentId).toBe(workerId);
+  });
+  it.each(["interaction", "approval"] as const)("rejects other agents, companies, board and absent/terminal runs over HTTP for %s", async kind => {
+    const card = await delegatedFixture(kind);
+    const path = `${delegatedPath}/${kind}/${card.id}`;
+    for (const actor of [
+      { type: "agent" as const, companyId, agentId: workerId, runId: await runningRun(workerId) },
+      { type: "agent" as const, companyId: randomUUID(), agentId: momoId, runId },
+      { type: "agent" as const, companyId, agentId: momoId },
+      { type: "agent" as const, companyId, agentId: momoId, runId: randomUUID() },
+      { type: "board" as const, userId: ownerId, companyIds: [companyId] },
+    ]) {
+      expect((await http(actor).get(path)).status).toBeOneOf([403, 404]);
+      expect((await http(actor).post(`${path}/escalate`).send({ revision: card.delegation!.revision, reason: "No authority" })).status).toBeOneOf([403, 404]);
+      const list = await http(actor).get(delegatedPath);
+      // A different running agent may list its own empty inbox; never this card.
+      if (list.status === 200) expect(list.body).toEqual([]);
+      else expect(list.status).toBe(403);
+    }
+    await db.update(heartbeatRuns).set({ status: "succeeded" }).where(eq(heartbeatRuns.id, runId));
+    await http().get(delegatedPath).expect(403);
+    await http().get(path).expect(403);
+    await http().post(`${path}/escalate`).send({ revision: card.delegation!.revision, reason: "Finished run" }).expect(403);
+  });
+  it("rejects revoked grants for HTTP discovery and mutations", async () => {
+    const card = await delegatedFixture("interaction");
+    await saveDecisionDelegation(db, { companyId, ownerUserId: ownerId, agentId: momoId,
+      baseRevision: card.delegation!.grantRevision, enabled: false, allowSelfApproval: true, scopes: ["task_decisions"] });
+    const path = `${delegatedPath}/interaction/${card.id}`;
+    await http().get(delegatedPath).expect(403);
+    await http().get(path).expect(403);
+    await http().post(`${path}/escalate`).send({ revision: card.delegation!.revision, reason: "Revoked" }).expect(403);
+  });
+  it("hides cross-company requests even from an otherwise valid running actor", async () => {
+    const card = await delegatedFixture("interaction");
+    const foreignCompany = randomUUID(), foreignAgent = randomUUID(), foreignRun = randomUUID();
+    await db.insert(companies).values({ id: foreignCompany, name: "Other company", issuePrefix: `F${foreignCompany.slice(0, 6)}` });
+    await db.insert(agents).values({ id: foreignAgent, companyId: foreignCompany, name: "Other main", adapterType: "process" });
+    await db.insert(heartbeatRuns).values({ id: foreignRun, companyId: foreignCompany, agentId: foreignAgent, status: "running" });
+    const caller = { type: "agent" as const, companyId: foreignCompany, agentId: foreignAgent, runId: foreignRun };
+    expect((await http(caller).get(delegatedPath).expect(200)).body).toEqual([]);
+    const path = `${delegatedPath}/interaction/${card.id}`;
+    await http(caller).get(path).expect(404);
+    await http(caller).post(`${path}/escalate`).send({ revision: card.delegation!.revision, reason: "Other company" }).expect(404);
+  });
+  it("names summaryMarkdown in the delegated respond denial and does not accept reason as an alias", async () => {
+    const card = await delegatedFixture("interaction");
+    const respond = (data: Record<string, unknown>) => issueThreadInteractionService(db).answerQuestions({ id: issueId, companyId }, card.id,
+      { answers: [{ questionId: "plan", optionIds: ["a"] }], delegationRevision: card.delegation!.revision, ...data }, { agentId: momoId, runId });
+    for (const data of [{}, { reason: "Wrong field" }, { summaryMarkdown: "x".repeat(4001) }])
+      await expect(respond(data)).rejects.toMatchObject({ status: 403, message: "A delegated decision requires a bounded reason in summaryMarkdown" });
+    expect(await respond({ summaryMarkdown: "Plan A fits the source evidence" })).toMatchObject({ status: "answered" });
+  });
+  it.each(["approve", "reject"] as const)("names decisionNote in delegated approval %s denials", async action => {
+    const card = await delegatedFixture("approval");
+    await expect(approvalService(db)[action](card.id, { agentId: momoId, runId, revision: card.delegation!.revision }))
+      .rejects.toMatchObject({ status: 403, message: "A delegated approval requires a decision reason in decisionNote" });
+  });
+  it.each(["accept", "reject", "verdicts"] as const)("requires reason for delegated %s and returns the original route template", async action => {
+    await activate();
+    const svc = issueThreadInteractionService(db);
+    const card = await svc.create({ id: issueId, companyId }, {
+      kind: action === "verdicts" ? "request_item_verdicts" : "request_confirmation", continuationPolicy: "none",
+      payload: action === "verdicts" ? { version: 1, prompt: "Review output", items: [{ id: "output", label: "Output" }] }
+        : { version: 1, prompt: "Confirm implementation" },
+    }, { agentId: workerId });
+    const path = `${delegatedPath}/interaction/${card.id}`;
+    const detail = (await http().get(path).expect(200)).body;
+    expect(detail.replyTemplates).toEqual(expect.arrayContaining([expect.objectContaining({
+      path: `/api/issues/${issueId}/interactions/${card.id}/${action}`, reasonField: "reason",
+    })]));
+    const issue = { id: issueId, companyId, projectId, goalId: null };
+    const decide = (reason?: string) => action === "accept"
+      ? svc.acceptInteraction(issue, card.id, { delegationRevision: card.delegation!.revision, reason }, { agentId: momoId, runId })
+      : action === "reject" ? svc.rejectInteraction(issue, card.id, { delegationRevision: card.delegation!.revision, reason }, { agentId: momoId, runId })
+        : svc.submitItemVerdicts(issue, card.id, { delegationRevision: card.delegation!.revision, reason,
+          verdicts: [{ id: "output", verdict: "approve" }] }, { agentId: momoId, runId });
+    await expect(decide()).rejects.toMatchObject({ status: 403, message: "A delegated decision requires a bounded reason in reason" });
+    await decide("The original evidence supports this decision");
+  });
+  it("returns a directly usable text-answer template", async () => {
+    await activate();
+    const card = await issueThreadInteractionService(db).create({ id: issueId, companyId }, {
+      kind: "ask_user_questions", continuationPolicy: "none", payload: { version: 1,
+        questionSet: { schema: "paperclip.question_set.v1", questions: [
+          { id: "explanation", prompt: "Explain the decision", required: true, answerMode: "text" },
+        ] } },
+    }, { agentId: workerId });
+    const detail = (await http().get(`${delegatedPath}/interaction/${card.id}`).expect(200)).body;
+    expect(detail.replyTemplates[0].body.answers).toEqual([
+      { questionId: "explanation", optionIds: ["paperclip_text_answer"], otherText: "<answer text>" },
+    ]);
+    expect(await issueThreadInteractionService(db).answerQuestions({ id: issueId, companyId }, card.id,
+      detail.replyTemplates[0].body, { agentId: momoId, runId })).toMatchObject({ status: "answered" });
+  });
 
   it("routes a PM question to the lead main without a worker lookup and returns source context", async () => {
     const mainId = await addLeadMain();
@@ -630,10 +769,36 @@ describe("Owner-issued layered decision authority", () => {
       delegatedRequest: expect.objectContaining({ requestId }),
     }) }));
   });
+  it.each([false, true])("delivers approval source context only when linked=%s", async linked => {
+    const card = await delegatedFixture("approval"), conversationId = randomUUID();
+    await db.update(issues).set({ identifier: `D${companyId.slice(0, 6)}-963` }).where(eq(issues.id, issueId));
+    if (linked) await db.insert(issueApprovals).values({ companyId, issueId, approvalId: card.id });
+    await db.insert(issues).values({ id: conversationId, companyId, title: "Delegate conversation", conversationAgentId: momoId,
+      conversationUserId: ownerId, assigneeAgentId: momoId, conversationState: "active" });
+    const wakeup = vi.fn(async (id: string, input: Parameters<Parameters<typeof delegatedDecisionDelivery>[1]["wakeup"]>[1] = {}) => {
+      const [wake] = await db.insert(agentWakeupRequests).values({ companyId, agentId: id, source: "automation",
+        idempotencyKey: String(input.idempotencyKey), payload: input.payload as Record<string, unknown> }).returning();
+      return wake as never;
+    });
+    const delivery = delegatedDecisionDelivery(db, { wakeup });
+    await delivery.sweep(); await delivery.sweep();
+    expect(wakeup).toHaveBeenCalledTimes(1);
+    for (const value of [wakeup.mock.calls[0]?.[1]?.payload, wakeup.mock.calls[0]?.[1]?.contextSnapshot]) {
+      const delegated = (value as { delegatedRequest: Record<string, unknown> }).delegatedRequest;
+      expect(delegated).toMatchObject({ kind: "approval", requestId: card.id, revision: card.delegation!.revision,
+        replyTemplates: [expect.objectContaining({ path: `/api/approvals/${card.id}/approve`, reasonField: "decisionNote" }),
+          expect.objectContaining({ path: `/api/approvals/${card.id}/reject`, reasonField: "decisionNote" })] });
+      if (linked) expect(delegated.sourceIssues).toEqual([{ id: issueId, identifier: `D${companyId.slice(0, 6)}-963` }]);
+      else expect(delegated).not.toHaveProperty("sourceIssues");
+    }
+    const detail = (await http().get(`${delegatedPath}/approval/${card.id}`).expect(200)).body;
+    expect(detail.sources.map((source: { id: string }) => source.id)).toEqual(linked ? [issueId] : []);
+  });
   it("delivers a worker decision once to the lead main's conversation", async () => {
     const mainId = await addLeadMain();
     await activate();
     const request = await question(workerId), conversationId = randomUUID();
+    await db.update(issues).set({ identifier: `D${companyId.slice(0, 6)}-963` }).where(eq(issues.id, issueId));
     expect(request.delegation).toMatchObject({ level: "pm", recipientAgentId: mainId });
     await db.insert(issues).values({ id: conversationId, companyId, projectId, title: "Main conversation", conversationAgentId: mainId,
       conversationUserId: ownerId, assigneeAgentId: mainId, conversationState: "active" });
@@ -647,5 +812,9 @@ describe("Owner-issued layered decision authority", () => {
     expect(wakeup).toHaveBeenCalledTimes(1);
     expect(wakeup.mock.calls[0]?.[0]).toBe(mainId);
     expect(wakeup.mock.calls[0]?.[1]?.payload).toMatchObject({ issueId: conversationId, delegatedRequest: { requestId: request.id } });
+    for (const value of [wakeup.mock.calls[0]?.[1]?.payload, wakeup.mock.calls[0]?.[1]?.contextSnapshot])
+      expect(value).toMatchObject({ delegatedRequest: { kind: "interaction", requestId: request.id,
+        revision: request.delegation!.revision, sourceIssues: [{ id: issueId, identifier: `D${companyId.slice(0, 6)}-963` }] } });
+    expect(wakeup.mock.calls[0]?.[1]?.contextSnapshot?.message).toContain("summaryMarkdown");
   });
 });

@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { agentWakeupRequests, approvals, issueApprovals, issues, issueThreadInteractions, type Db } from "@paperclipai/db";
 import type { DelegatedDecisionContext } from "@paperclipai/shared";
 import type { heartbeatService } from "./heartbeat.js";
@@ -8,6 +8,7 @@ import { findChatHandoffConversation } from "./chat-completion-delivery.js";
 import { logActivity } from "./activity-log.js";
 import { readDecisionAuthority } from "./delegated-decision-policy.js";
 import { registerDeadlineWork } from "./deadline-work.js";
+import { delegatedDecisionReplyTemplates } from "./delegated-decision-replies.js";
 
 export const notifyDelegatedDecision = (tx: object, companyId: string) => notifyDeliveryWork(tx, DELIVERY_QUEUES.delegatedDecisions, companyId);
 
@@ -68,6 +69,16 @@ export function delegatedDecisionDelivery(db: Db, heartbeat: Pick<ReturnType<typ
           eq(issues.conversationUserId, context.ownerUserId), isNull(issues.hiddenAt),
         )).orderBy(asc(issues.createdAt)).limit(1);
         if (!conversation) throw new Error("delegate_decision_conversation_unavailable");
+        const sourceIssues = sourceTasks.length ? await db.select({ id: issues.id, identifier: issues.identifier }).from(issues).where(and(
+          eq(issues.companyId, item.companyId), inArray(issues.id, sourceTasks.map(row => row.issueId)),
+        )).orderBy(asc(issues.createdAt), asc(issues.id)) : [];
+        const [request] = await db.select().from(table).where(and(eq(table.id, item.id), eq(table.companyId, item.companyId))).limit(1);
+        if (!request) throw new Error("delegated_request_unavailable");
+        const delegatedRequest = { kind: item.kind, requestId: item.id, revision: context.revision,
+          ...(sourceIssues.length ? { sourceIssues } : {}),
+          replyTemplates: delegatedDecisionReplyTemplates({ kind: item.kind, requestId: item.id, revision: context.revision,
+            ...("kind" in request ? { issueId: request.issueId, interactionKind: request.kind } : {}), payload: request.payload }),
+        };
         // Reconcile a persisted receipt after a crash; never submit a second wake.
         const [receipt] = await db.select().from(agentWakeupRequests).where(and(
           eq(agentWakeupRequests.companyId, item.companyId), eq(agentWakeupRequests.idempotencyKey, key),
@@ -75,10 +86,10 @@ export function delegatedDecisionDelivery(db: Db, heartbeat: Pick<ReturnType<typ
         if (!receipt) await heartbeat.wakeup(context.recipientAgentId!, {
           source: "automation", triggerDetail: "system", reason: "delegated_decision_pending", idempotencyKey: key,
           requestedByActorType: "system", requestedByActorId: "decision-delegation",
-          payload: { issueId: conversation.id, delegatedRequest: { kind: item.kind, requestId: item.id, revision: context.revision } },
+          payload: { issueId: conversation.id, delegatedRequest },
           contextSnapshot: { issueId: conversation.id, taskId: conversation.id, wakeReason: "delegated_decision_pending",
-            delegatedRequest: { kind: item.kind, requestId: item.id, revision: context.revision },
-            source: "decision-delegation", message: "Use get_delegated_request, then resolve_delegated_request or escalate_delegated_request. Keep the original task assigned to its worker." },
+            delegatedRequest,
+            source: "decision-delegation", message: "Use get_delegated_request, then resolve_delegated_request or escalate_delegated_request. Without native tools: GET /api/agents/me/delegated-requests, then GET /api/agents/me/delegated-requests/:kind/:requestId for current revision, sources and replyTemplates. POST the original /api/issues/:issueId/interactions/:requestId/respond with delegationRevision, summaryMarkdown (reason, 1–4000 characters) and answers [{questionId, optionIds:[\"paperclip_text_answer\"], otherText}] for text, or optionIds containing the offered option IDs. /accept and /reject require delegationRevision and reason; /api/approvals/:requestId/approve or /reject require delegationRevision and decisionNote. Or POST /api/agents/me/delegated-requests/:kind/:requestId/escalate with revision and reason. Use the supplied replyTemplates for this card; keep the original task assigned to its worker." },
         });
         const [saved] = await db.select().from(agentWakeupRequests).where(and(
           eq(agentWakeupRequests.companyId, item.companyId), eq(agentWakeupRequests.idempotencyKey, key),

@@ -202,14 +202,20 @@ export async function assertDelegatedDecisionActor(db: Db, input: {
   const grant = await readDecisionAuthority(db, input.companyId, context, { lock: true });
   if (!grant || grant.id !== context.grantId || grant.scope.revision !== context.grantRevision || grant.agentId !== context.delegateAgentId) throw forbidden("The delegation is no longer current");
   if (!context.requiredScopes.every(scope => (grant.scope.scopes as string[]).includes(scope))) throw forbidden("This operation is outside the delegation scope");
-  const [run] = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.companyId, input.companyId), eq(heartbeatRuns.agentId, input.agentId))).limit(1).for("share");
-  if (!run || run.status !== "running") throw forbidden("A current running agent turn is required to decide");
-  const [agent] = await db.select().from(agents).where(and(eq(agents.id, input.agentId), eq(agents.companyId, input.companyId))).limit(1).for("share");
-  if (!agent || ["paused", "terminated", "pending_approval"].includes(agent.status)) throw forbidden("The deciding agent is unavailable");
+  const agent = await assertDelegatedDecisionRun(db, input);
   if (context.level === "pm" && !mainAgentProjectId(agent)
     && !(context.projectId && await projectLeadAgentId(db, input.companyId, context.projectId) === agent.id))
     throw forbidden("PM-level decisions are limited to a main or the project's lead");
   return grant;
+}
+
+/** Also enforce the run boundary for an empty delegated inbox. */
+export async function assertDelegatedDecisionRun(db: Db, input: { companyId: string; agentId: string; runId: string }) {
+  const [run] = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.id, input.runId), eq(heartbeatRuns.companyId, input.companyId), eq(heartbeatRuns.agentId, input.agentId))).limit(1).for("share");
+  if (!run || run.status !== "running") throw forbidden("A current running agent turn is required to decide");
+  const [agent] = await db.select().from(agents).where(and(eq(agents.id, input.agentId), eq(agents.companyId, input.companyId))).limit(1).for("share");
+  if (!agent || ["paused", "terminated", "pending_approval"].includes(agent.status)) throw forbidden("The deciding agent is unavailable");
+  return agent;
 }
 
 /** Escalation goes to the human Owner from either level (Owner 2026-11-14). */

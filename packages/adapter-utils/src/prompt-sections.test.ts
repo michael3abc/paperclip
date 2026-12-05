@@ -3,6 +3,16 @@ import { selectPaperclipPromptSections as selectSections } from "./server-utils.
 import { createPromptContextFixture } from "./test-fixtures/prompt-context.js";
 
 describe("task and event section ownership", () => {
+  it.each([false, true])("renders delegated source and HTTP instructions on resumed=%s", (resumedSession) => {
+    const context = { ...createPromptContextFixture(), wakeReason: "delegated_decision_pending",
+      delegatedRequest: { kind: "interaction", requestId: "card-1", revision: "revision-1",
+        sourceIssues: [{ id: "source-1", identifier: "HOM-963" }] } };
+    const prompt = selectSections(context, { resumedSession }).wakePrompt;
+    for (const text of ["interaction", "card-1", "revision-1", "HOM-963",
+      "/api/agents/me/delegated-requests", "/respond", "/accept", "/reject", "/escalate",
+      "delegationRevision", "summaryMarkdown", "reason", "decisionNote", "paperclip_text_answer"])
+      expect(prompt).toContain(text);
+  });
   it("preserves resumed wake data without reintroducing generic procedures", () => {
     const context = createPromptContextFixture();
     for (const includeExecutionContract of [undefined, false, true]) {

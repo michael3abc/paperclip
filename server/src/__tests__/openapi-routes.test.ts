@@ -23,6 +23,7 @@ const apiPrefixes: Record<string, string> = {
   "adapters.ts": "/api",
   "agents.ts": "/api",
   "agent-project-access.ts": "/api",
+  "agent-delegated-requests.ts": "/api",
   "agent-permission-grants.ts": "/api",
   "agent-interaction-permissions.ts": "/api",
   "agent-commentary.ts": "/api",
@@ -387,6 +388,21 @@ function loadSpecRoutes() {
 }
 
 describe("openapi routes", () => {
+  it("documents delegated decision HTTP contracts as agent heartbeat only", () => {
+    const spec = buildOpenApiSpec();
+    for (const [path, method] of [
+      ["/api/agents/me/delegated-requests", "get"],
+      ["/api/agents/me/delegated-requests/{kind}/{requestId}", "get"],
+      ["/api/agents/me/delegated-requests/{kind}/{requestId}/escalate", "post"],
+    ]) {
+      expect(spec.paths[path]?.[method]).toMatchObject({
+        security: [{ AgentBearerAuth: [] }],
+        "x-paperclip-authorization": { actor: "agent", heartbeatBound: true },
+      });
+    }
+    expect(spec.paths["/api/agents/me/delegated-requests/{kind}/{requestId}"].get.description)
+      .toContain("summaryMarkdown");
+  });
   it("advertises the project-scoped session diagnostic API to Runner discovery", () => {
     const route = buildOpenApiSpec().paths["/api/projects/{id}/sessions"]?.get;
     expect(route?.description).toContain("providerWorkStarted");

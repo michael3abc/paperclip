@@ -1,4 +1,5 @@
 import type { ExecutionContinuationEnvelope } from "@paperclipai/shared";
+import { renderDelegatedDecisionPrompt } from "./delegated-decision-prompt.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, promises as fs, type Dirent } from "node:fs";
@@ -2298,13 +2299,13 @@ export function selectPaperclipPromptSections(
   const taskContextNote = selectPaperclipTaskMarkdown(context, options);
   return {
     taskContextNote,
-    wakePrompt: renderPaperclipWakePrompt(context?.paperclipWake, {
+    wakePrompt: joinPromptSections([renderPaperclipWakePrompt(context?.paperclipWake, {
       resumedSession: options.resumedSession,
       includeExecutionContract: options.includeExecutionContract,
       nativeWakeReaderAvailable: options.nativeWakeReaderAvailable,
       conversationMode: context?.conversationMode === true,
       suppressIssueDescription: taskContextNote.length > 0,
-    }),
+    }), renderDelegatedDecisionPrompt(context)]),
   };
 }
 

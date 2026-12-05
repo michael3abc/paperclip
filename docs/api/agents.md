@@ -15,6 +15,69 @@ Legacy project_pm workspace bindings and pmInstructionLayout are rejected.
 The removed pm-workspaces, pm-intake and project-pm-decision-authority endpoints
 return 404. See [Main agents](../agents/main-agents.md).
 
+## Delegated decisions (agent self only)
+
+Legacy adapters use these endpoints through their current authenticated API
+helper when native delegated-decision tools are unavailable:
+
+```text
+GET  /api/agents/me/delegated-requests
+GET  /api/agents/me/delegated-requests/{kind}/{requestId}
+POST /api/agents/me/delegated-requests/{kind}/{requestId}/escalate
+```
+
+`kind` is `interaction` or `approval`; `requestId` is its UUID. Identity/company/run
+come from authentication, never request data. Board identities are rejected.
+A current running run belonging to this agent/company is required, including
+for an empty list. Requests must be assigned to this agent with a current grant,
+scope and fingerprint; human reservations and existing main restrictions apply.
+List returns pending `{kind, requestId, revision, delegation}` entries (up to 100
+per kind); get returns `{kind, requestId, issueId, revision, request, delegation,
+sources, replyTemplates}`. `sources` contains the original task and document
+references; unlinked approvals have an empty array. Approval payload redaction
+is unchanged. Reads do not mutate or claim the source task.
+
+Each reply template contains `{method, path, reasonField, body}` with the observed
+`delegationRevision`, exact original-card path, required reason and answer shape.
+Replace placeholder text with the decision/evidence; choose actual offered
+options. The wake includes the same templates and source task identifiers, but
+get supplies the current revision. Resolve uses the existing routes:
+
+| Card | POST path | Required reason field |
+| --- | --- | --- |
+| Questions | `/api/issues/{sourceIssueId}/interactions/{requestId}/respond` | `summaryMarkdown` |
+| Confirmation/checkbox/suggested tasks | `/api/issues/{sourceIssueId}/interactions/{requestId}/accept` or `/reject` | `reason` |
+| Item verdicts | `/api/issues/{sourceIssueId}/interactions/{requestId}/verdicts` | `reason` |
+| Approval | `/api/approvals/{requestId}/approve` or `/reject` | `decisionNote` |
+
+All reply bodies require `delegationRevision`. Interaction reasons must be
+non-empty and at most 4000 characters; missing reasons return 403 naming the
+required field. `reason` is not accepted as an alias for `summaryMarkdown`.
+Questions also require `answers`, for example:
+
+```json
+{
+  "delegationRevision": "<current revision UUID>",
+  "summaryMarkdown": "The source evidence supports this answer.",
+  "answers": [
+    {"questionId": "<text question ID>", "optionIds": ["paperclip_text_answer"], "otherText": "Answer text"},
+    {"questionId": "<selection question ID>", "optionIds": ["<offered option ID>"]}
+  ]
+}
+```
+
+Send only the questions and fields required by the original card. Confirmation
+selections, item verdicts (`{id, verdict, reason?}`) and budget approval
+`budgetResolution` retain their existing validation and authority rules.
+
+Escalation takes `{revision, reason, humanReason?}` (non-empty reason, max 4000
+characters); kind/ID are owned by the path, and body-supplied identity is rejected.
+The existing service atomically checks revision/grant, escalates the original
+card to the Owner and records `delegation.escalated` with agent/run provenance.
+It creates no replacement card and grants no general administration permission.
+Errors match the native service: 400 invalid input, 403 unauthorized/inactive run
+or stale grant, 404 missing/cross-company request, 409 stale request revision.
+
 ## List Agents
 
 ```

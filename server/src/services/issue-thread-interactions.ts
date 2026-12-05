@@ -231,9 +231,10 @@ async function assertInteractionRunWriteAllowed(tx: Db, issue: { id: string; com
   await assertAgentRunWriteAllowed(tx, issue.companyId, actor, write);
 }
 
-async function recordDelegatedInteractionDecision(tx: Db, interaction: IssueThreadInteraction, reason: string | null | undefined) {
+async function recordDelegatedInteractionDecision(tx: Db, interaction: IssueThreadInteraction, reason: string | null | undefined,
+  reasonField: "reason" | "summaryMarkdown") {
   if (!interaction.delegation || !interaction.resolvedByAgentId) return;
-  if (!reason?.trim() || reason.length > 4000) throw forbidden("A delegated decision requires a bounded reason");
+  if (!reason?.trim() || reason.length > 4000) throw forbidden(`A delegated decision requires a bounded reason in ${reasonField}`);
   await persistActivity(tx, { companyId: interaction.companyId, actorType: "agent",
     actorId: interaction.resolvedByAgentId, agentId: interaction.resolvedByAgentId,
     runId: interaction.resolvedByRunId, issueId: interaction.issueId,
@@ -2779,7 +2780,7 @@ export function issueThreadInteractionService(
 
       await repointChatHandoff(tx, args.issue, args.actor);
       const acceptedInteraction = hydrateInteraction(updated);
-      await recordDelegatedInteractionDecision(tx as unknown as Db, acceptedInteraction, args.input.reason);
+      await recordDelegatedInteractionDecision(tx as unknown as Db, acceptedInteraction, args.input.reason, "reason");
       await args.mutationOptions?.afterResolveInTransaction?.(
         tx,
         acceptedInteraction,
@@ -3090,7 +3091,7 @@ export function issueThreadInteractionService(
       }
       await repointChatHandoff(tx, args.issue, args.actor);
       const rejectedInteraction = hydrateInteraction(resolved);
-      await recordDelegatedInteractionDecision(tx as unknown as Db, rejectedInteraction, reason);
+      await recordDelegatedInteractionDecision(tx as unknown as Db, rejectedInteraction, reason, "reason");
       await args.mutationOptions?.afterResolveInTransaction?.(
         tx,
         rejectedInteraction,
@@ -5998,7 +5999,7 @@ export function issueThreadInteractionService(
         await mutationOptions.afterResolveInTransaction?.(tx, hydrateInteraction(updated));
         if (complete) await enqueueTerminalIssueInteractionChatPublications(tx as unknown as Db, hydrateInteraction(updated));
         await recordDelegatedInteractionDecision(tx as unknown as Db, { ...hydrateInteraction(updated),
-          resolvedByAgentId: actor.agentId ?? null, resolvedByRunId: actor.runId ?? null }, data.reason);
+          resolvedByAgentId: actor.agentId ?? null, resolvedByRunId: actor.runId ?? null }, data.reason, "reason");
         return {
           interaction: hydrateInteraction(updated),
           newlyResolvedItemIds,
@@ -6891,7 +6892,7 @@ export function issueThreadInteractionService(
         if (!row) throw interactionAlreadyResolvedError();
         await repointChatHandoff(tx, issue, actor);
         const answered = hydrateInteraction(row) as AskUserQuestionsInteraction;
-        await recordDelegatedInteractionDecision(tx as unknown as Db, answered, input.summaryMarkdown);
+        await recordDelegatedInteractionDecision(tx as unknown as Db, answered, input.summaryMarkdown, "summaryMarkdown");
         // This answer updates conversation history only. It must not resume
         // the completed source run or enqueue new work for the closed task.
         // A form whose caller owns delivery must not also enqueue a continuation.

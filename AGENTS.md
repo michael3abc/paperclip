@@ -217,6 +217,12 @@ checks. See `/home/michael/services/README.md` for the deployment contract.
 
 ## 8. API and Auth
 
+Delegated-decision wakes carry the original source tasks and reply templates.
+Legacy agents use `/api/agents/me/delegated-requests` to list/get/escalate under
+their own running run and current grant. Reply on the original card with
+`delegationRevision`: questions use `summaryMarkdown`, accept/reject and item
+verdicts use `reason`, approvals use `decisionNote`. See `docs/api/agents.md`.
+
 Every route under `server/src/routes/` that reads or writes company data checks
 company access and actor permissions, logs mutations to the activity log, and
 returns consistent HTTP errors. See [`rules/api-route-expectations.mdc`](rules/api-route-expectations.mdc).

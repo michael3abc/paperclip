@@ -68,6 +68,38 @@ cap, unlimited, each attempt with a new receipt key (`:retry-N`), activity on th
 first and fifth consecutive failure. Only `delegation_changed` is deterministic.
 Delivery clears the error fields; nothing is replayed beyond the one wake.
 
+Legacy delegated decisions (HOM-995): both wake payload and contextSnapshot carry
+`delegatedRequest.kind`, `requestId`, `revision`, `replyTemplates`, and
+`sourceIssues` (`id`, `identifier`) when a source exists. Interaction sources are
+their original task; approvals include their linked tasks and omit sourceIssues
+when unlinked. The recipient's Chat remains the wake's issueId/taskId. Delivery
+keys and notifiedRevision retain their existing deduplication semantics.
+`selectPaperclipPromptSections` renders this metadata on fresh and resumed turns,
+including ccpocket_bridge's main and worker prompt carriers.
+
+Without native tools, use the current authenticated helper's `api` command:
+`GET /api/agents/me/delegated-requests`, then
+`GET /api/agents/me/delegated-requests/:kind/:requestId`. The latter returns the
+current revision, original request, delegation, sources and POST replyTemplates.
+Read these before deciding; the wake's revision is a delivery snapshot.
+The agent must act as itself in its company with a running run and current
+delegation/grant. These routes do not claim the source task or widen permission.
+List also checks the run when its result is empty and validates returned grants.
+
+Submit on the original interaction/approval route with `delegationRevision`:
+questions (`/respond`) require `summaryMarkdown` as the reason, confirmation
+`/accept` and `/reject` and item `/verdicts` require `reason`, and approval
+`/approve` and `/reject` require `decisionNote`. Interaction reasons must be
+non-empty and at most 4000 characters. `reason` is not an alias for
+`summaryMarkdown`; a missing reason's 403 names the required field. Text answers
+use `{questionId, optionIds:["paperclip_text_answer"], otherText}`; option answers
+use the offered option IDs. Preserve any additional original-card requirements.
+For escalation use
+`POST /api/agents/me/delegated-requests/:kind/:requestId/escalate` with
+`{revision, reason, humanReason?}`. It uses the same current-revision check,
+transaction and activity audit as the native tool, and routes to the Owner.
+Do not create a replacement card or change the worker assignment.
+
 Main-agent secret delegation is task-scoped API access through existing bindings,
 not an agent-wide shared-worker grant. Reauthorize the running standard JWT,
 current project lead, own task, v2 worker policy, same-host eligibility and original

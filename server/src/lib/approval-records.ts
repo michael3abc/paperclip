@@ -64,7 +64,7 @@ export function approvalResolutionRecords(db: Db) {
         await assertDelegatedDecisionActor(tx, { companyId: current.companyId, context: current.delegation,
           agentId: actor.agentId, runId: actor.runId, revision: actor.revision,
           fingerprint: decisionFingerprint({ type: current.type, payload: current.payload }) });
-        if (!decisionNote?.trim()) throw forbidden("A delegated approval requires a decision reason");
+        if (!decisionNote?.trim()) throw forbidden("A delegated approval requires a decision reason in decisionNote");
       }
       await notifyToolReviewChange(tx, existing.companyId);
       const saved = await tx.update(approvals)
