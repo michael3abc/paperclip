@@ -1,3 +1,4 @@
+import { repointChatHandoff } from "./chat-completion-delivery.js";
 import { createHash, randomUUID } from "node:crypto";
 import { and, count, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { activityLog, agents, agentWakeupRequests, heartbeatRuns, issueComments, issueContinuations, issues, issueTreeHoldMembers,
@@ -173,6 +174,7 @@ export function issueContinuationService(db: Db) {
               mainActor.runId !== actorRunId || !actorRunId || (mainActor.keyScope && mainActor.keyScope.kind !== "standard"))
             throw forbidden("Main continuation requires a current standard run credential");
           await assertMainContinuation(tx as unknown as Db, { companyId: current.companyId, agentId: actorId, runId: actorRunId }, current.id, body);
+          await repointChatHandoff(tx, current, { agentId: actorId, runId: actorRunId });
         }
         const unsettledOperations = await tx.select().from(issueContinuations).where(and(
           eq(issueContinuations.companyId, issue.companyId), eq(issueContinuations.issueId, issue.id),

@@ -71,3 +71,28 @@ column. Historical periodic PM watchdogs are not scheduled or evaluated.
 
 Host main autonomy settings and their migration belong to the adapter/host owner;
 this repository does not modify those host files or deploy services.
+
+## Task notification Chat
+
+An authorized task interaction answer/accept/reject (including suggestions and item
+verdicts), main Continue, or task comment from a current Chat run updates that
+task's `chat_task_handoffs` audience in the action's transaction. The run, agent
+and task must share a company; the source must be that agent's unhidden Chat at
+its recorded session generation. Worker/task runs do not move the audience.
+Creation still records the initial handoff without replacing an existing one.
+
+Worker-card notifications prefer the current valid handoff, then the origin Chat,
+then the latest available Chat. Delegated decisions use the interaction's task or
+an approval's linked tasks (oldest link first), require the recipient and Owner to
+match, and otherwise retain the oldest unhidden recipient/Owner Chat. Both paths
+reject hidden or stale-generation handoffs. Pending completion deliveries join the
+current handoff and retain completion's existing generation checks.
+
+Live-task indicators and decision/task receipts move with the handoff; its original
+`createdAt` stays unchanged, so taking over an old task does not make it newly
+created. Direct subtasks retain their parent-based projection. Conversation idle
+proof also follows pending deliveries to the new Chat. The global chat-channel
+idle-history proof compares delivered comments and target runs with the current
+handoff: moving a task after a delivered completion can invalidate that historical
+proof (and postpone idle sleep), because the old reply remains in the old Chat.
+This change does not rewrite those delivery receipts or their comments.

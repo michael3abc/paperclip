@@ -4,6 +4,8 @@ import request from "supertest";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agents, chatTaskHandoffs, companies, createDb, heartbeatRuns, issues } from "@paperclipai/db";
+import { repointChatHandoff } from "../services/chat-completion-delivery.js";
+import { conversationDecisionReceiptsService } from "../services/conversation-decision-receipts.js";
 import { conversationsWithLiveChildTasks } from "../services/agent-chat-live-tasks.js";
 import type { AuthorizationActor } from "../services/authorization.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
@@ -76,6 +78,25 @@ const LOCAL_BOARD: AuthorizationActor = { type: "board", userId: VIEWER, source:
     expect(await f.live()).toEqual([f.chatId]);
     await db.update(issues).set({ status: "done" }).where(eq(issues.id, taskId));
     expect(await f.live()).toEqual([]);
+  });
+
+  it("moves live-task indicators and task receipts to the latest handoff Chat", async () => {
+    const f = await seed(), taskId = await f.task({ status: "in_progress" });
+    await f.handOff(taskId);
+    const [chat2] = await db.insert(issues).values({ companyId: f.companyId, title: "Chat 2", status: "in_review",
+      assigneeAgentId: f.mainId, conversationAgentId: f.mainId, conversationUserId: VIEWER,
+      conversationSlot: 2, conversationState: "waiting" }).returning();
+    const receipts = conversationDecisionReceiptsService(db);
+    const list = (id: string) => receipts.listCreatedTasks(f.companyId, id, { actor: LOCAL_BOARD, userId: VIEWER });
+    expect((await list(f.chatId)).items.map(item => item.issueId)).toEqual([taskId]);
+    const [run] = await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.mainId, status: "running",
+      nativeIssueId: chat2.id, contextSnapshot: { issueId: chat2.id, conversationSessionGeneration: 0 } }).returning();
+    await db.transaction(tx => repointChatHandoff(tx, { id: taskId, companyId: f.companyId }, { agentId: f.mainId, runId: run.id }));
+    expect([...await conversationsWithLiveChildTasks(db, f.companyId, LOCAL_BOARD, [
+      { id: f.chatId, conversationAgentId: f.mainId }, { id: chat2.id, conversationAgentId: f.mainId },
+    ])]).toEqual([chat2.id]);
+    expect((await list(f.chatId)).items).toEqual([]);
+    expect((await list(chat2.id)).items.map(item => item.issueId)).toEqual([taskId]);
   });
 
   it("marks a chat while a direct subtask runs", async () => {
