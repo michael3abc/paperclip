@@ -218,10 +218,29 @@ describe("isInlineAttachmentContentType", () => {
     }
   });
 
+  it.each([
+    "audio/mpeg",
+    "audio/mp3",
+    "audio/mp4",
+    "audio/x-m4a",
+    "audio/aac",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/wave",
+    "audio/ogg",
+    "audio/opus",
+    "audio/webm",
+    "audio/flac",
+    "audio/x-flac",
+  ])("allows inline audio playback for %s", (contentType) => {
+    expect(isInlineAttachmentContentType(contentType)).toBe(true);
+  });
+
   it("rejects potentially unsafe or binary download types", () => {
     expect(INLINE_ATTACHMENT_TYPES).not.toContain("text/html");
     expect(isInlineAttachmentContentType("text/html")).toBe(false);
     expect(isInlineAttachmentContentType("application/zip")).toBe(false);
+    expect(isInlineAttachmentContentType("audio/unknown")).toBe(false);
   });
 });
 

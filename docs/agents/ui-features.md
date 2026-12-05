@@ -142,7 +142,7 @@ spinner replaces the icon. The adapter drops fast on a family's Compass route in
 Chat bubbles and `ArtifactFileRow` use `ArtifactPreviewProvider` for `audio/*`
 and generic-MIME audio filenames. Existing picture/video galleries, PDF and text
 handlers keep precedence. Modifier clicks, Open raw and Download retain native
-link behavior; the server's attachment disposition is unchanged.
+link behavior. Open raw serves explicitly supported audio MIME types inline for playback; attachment `?download=1` still forces a download.
 
 For an untyped/generic file without a recognized media filename, only same-origin
 `/api/attachments|assets/<id>/content` links are sniffed. Open the preview window
