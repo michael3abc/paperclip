@@ -351,10 +351,12 @@ describe("Owner-issued layered decision authority", () => {
   it.each(["accept", "reject", "verdicts"] as const)("requires reason for delegated %s and returns the original route template", async action => {
     await activate();
     const svc = issueThreadInteractionService(db);
-    const card = await svc.create({ id: issueId, companyId }, {
-      kind: action === "verdicts" ? "request_item_verdicts" : "request_confirmation", continuationPolicy: "none",
-      payload: action === "verdicts" ? { version: 1, prompt: "Review output", items: [{ id: "output", label: "Output" }] }
-        : { version: 1, prompt: "Confirm implementation" },
+    const card = await svc.create({ id: issueId, companyId }, action === "verdicts" ? {
+      kind: "request_item_verdicts", continuationPolicy: "none",
+      payload: { version: 1, prompt: "Review output", items: [{ id: "output", label: "Output" }] },
+    } : {
+      kind: "request_confirmation", continuationPolicy: "none",
+      payload: { version: 1, prompt: "Confirm implementation" },
     }, { agentId: workerId });
     const path = `${delegatedPath}/interaction/${card.id}`;
     const detail = (await http().get(path).expect(200)).body;
