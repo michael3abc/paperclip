@@ -33,8 +33,26 @@ export function previewKind(input: Pick<ArtifactFileLink, "href" | "filename" | 
   return "other";
 }
 
-type OpenPreview = (input: ArtifactPreviewInput) => void;
+type OpenPreview = (input: ArtifactPreviewInput, sniff?: boolean) => void;
 const ArtifactPreviewContext = createContext<OpenPreview | null>(null);
+
+/**
+ * V1 rows already preserve native modifier clicks. Only supply an override for
+ * audio or an untyped same-origin file; the caller keeps its gallery/PDF/text
+ * handlers ahead of this one. Unknown files open synchronously, so even an
+ * unsupported response can offer Download without an asynchronous popup.
+ */
+export function useArtifactFileRowPreview() {
+  const open = useContext(ArtifactPreviewContext);
+  return useCallback((input: ArtifactPreviewInput): (() => void) | undefined => {
+    if (!open) return undefined;
+    if (previewKind(input) === "audio") return () => open(input);
+    const type = input.contentType?.split(";")[0].trim().toLowerCase() ?? "";
+    const generic = !type || type === "application/octet-stream" || type === "binary/octet-stream";
+    const path = generic && previewKind(input) === "other" ? mediaLinkPath(input.href) : null;
+    return path ? () => open({ ...input, href: path }, true) : undefined;
+  }, [open]);
+}
 
 /**
  * The click handler for an artifact file link: a plain click shows the file in
@@ -129,11 +147,28 @@ function PreviewBody({ input }: { input: ArtifactPreviewInput }) {
 /** A small, page-local window for artifact files; navigation closes it. */
 export function ArtifactPreviewProvider({ children }: { children: ReactNode }) {
   const location = useLocation();
-  const [preview, setPreview] = useState<{ input: ArtifactPreviewInput; locationKey: string } | null>(null);
+  const [preview, setPreview] = useState<{
+    input: ArtifactPreviewInput;
+    locationKey: string;
+    loading?: boolean;
+    error?: string;
+  } | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
-  const open = useCallback<OpenPreview>((input) => {
+  const open = useCallback<OpenPreview>((input, sniff = false) => {
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setPreview({ input, locationKey: location.key });
+    const pending = { input, locationKey: location.key, loading: sniff };
+    setPreview(pending);
+    if (sniff) {
+      void sniffContentType(input.href).then((contentType) => {
+        if (!contentType) throw new Error("Missing file type");
+        // A late response must not reopen a dismissed/navigated/replaced preview.
+        setPreview((current) => current === pending
+          ? { ...pending, input: { ...input, contentType }, loading: false } : current);
+      }).catch(() => {
+        setPreview((current) => current === pending
+          ? { ...pending, loading: false, error: "Could not read the file type. Open the original or download it." } : current);
+      });
+    }
   }, [location.key]);
   useEffect(() => { setPreview(null); }, [location.key]);
   const input = preview?.locationKey === location.key ? preview.input : null;
@@ -165,7 +200,11 @@ export function ArtifactPreviewProvider({ children }: { children: ReactNode }) {
               </>
             ) : null}
           </div>
-          <div className="min-h-0 overflow-auto">{input ? <PreviewBody key={input.href} input={input} /> : null}</div>
+          <div className="min-h-0 overflow-auto">
+            {preview?.loading ? <p className="p-4 text-sm" role="status">Loading preview…</p>
+              : preview?.error ? <p className="p-4 text-sm" role="alert">{preview.error}</p>
+              : input ? <PreviewBody key={input.href} input={input} /> : null}
+          </div>
         </DialogContent>
       </Dialog>
     </ArtifactPreviewContext.Provider>
