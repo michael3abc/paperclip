@@ -180,6 +180,12 @@ HOM-953 keeps upstream 0514 and shifts fork migrations to 0515–0528;
 Saturday integration remains on its sync branch. Upgrade qualification must
 apply only upstream 0511–0514 with zero fork replay.
 
+Sunday HOM-997 upgrade qualification uses the services reviewed profile
+`upstream-sync-0511-0514` (523→527 entries, prefix 509). Preserve its pinned
+SQL, journal metadata and fourteen byte-identical fork migrations; require
+complete public/plugin preservation, scope backfill and existing attachment
+`issue_level=false` checks. See the host's `services/docs/paperclip-release-cutover.md`.
+
 When changing data model:
 
 1. Edit `packages/db/src/schema/*.ts`
