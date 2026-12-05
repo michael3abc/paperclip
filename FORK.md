@@ -752,3 +752,8 @@ filtering alongside upstream Chat telemetry and issue-level attachments.
 Migration 0511–0514 remains upstream-owned; fourteen published fork files move
 to 0515–0528 without SQL or timestamp changes. Release evidence and decisions
 live in HOM-997 `sync-decisions`; the new upstream `c0114da89d` is excluded.
+
+HOM-997 test-only follow-ups: `e7780aa2db` preserves discriminated fixture
+input typing; `e1935c3a17` bounds the attachment routes cold-import hook at
+120 seconds after main verified ~45-second transforms on the 4-CPU host.
+All assertions, per-test limits and global configuration remain unchanged.
