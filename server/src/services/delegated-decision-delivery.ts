@@ -1,9 +1,10 @@
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
-import { agentWakeupRequests, approvals, issues, issueThreadInteractions, type Db } from "@paperclipai/db";
+import { agentWakeupRequests, approvals, issueApprovals, issues, issueThreadInteractions, type Db } from "@paperclipai/db";
 import type { DelegatedDecisionContext } from "@paperclipai/shared";
 import type { heartbeatService } from "./heartbeat.js";
 import type { createDeliveryWorkCoordinator } from "./delivery-work-coordinator.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
+import { findChatHandoffConversation } from "./chat-completion-delivery.js";
 import { logActivity } from "./activity-log.js";
 import { readDecisionAuthority } from "./delegated-decision-policy.js";
 import { registerDeadlineWork } from "./deadline-work.js";
@@ -54,7 +55,15 @@ export function delegatedDecisionDelivery(db: Db, heartbeat: Pick<ReturnType<typ
       try {
         const grant = await readDecisionAuthority(db, item.companyId, context);
         if (!grant || grant.scope.revision !== context.grantRevision) throw new Error("delegation_changed");
-        const [conversation] = await db.select({ id: issues.id }).from(issues).where(and(
+        const sourceTasks = item.kind === "interaction"
+          ? await db.select({ issueId: issueThreadInteractions.issueId }).from(issueThreadInteractions).where(and(
+            eq(issueThreadInteractions.id, item.id), eq(issueThreadInteractions.companyId, item.companyId)))
+          : await db.select({ issueId: issueApprovals.issueId }).from(issueApprovals).where(and(
+            eq(issueApprovals.approvalId, item.id), eq(issueApprovals.companyId, item.companyId)))
+            .orderBy(asc(issueApprovals.createdAt), asc(issueApprovals.issueId));
+        const handoff = await findChatHandoffConversation(db, { companyId: item.companyId,
+          taskIds: sourceTasks.map(row => row.issueId), agentId: context.recipientAgentId!, userId: context.ownerUserId });
+        const [conversation] = handoff ? [handoff] : await db.select({ id: issues.id }).from(issues).where(and(
           eq(issues.companyId, item.companyId), eq(issues.conversationAgentId, context.recipientAgentId!),
           eq(issues.conversationUserId, context.ownerUserId), isNull(issues.hiddenAt),
         )).orderBy(asc(issues.createdAt)).limit(1);

@@ -14,6 +14,8 @@ import { buildLowTrustSourceTrust } from "../services/source-trust.js";
 import { documentService } from "../services/documents.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import { chatCompletionDeliveryService, chatCompletionInstruction, isCompletedOnboardingHandoffWake, prepareChatCompletionTurn, recordChatCompletion, recordChatHandoff, chatCompletionAlreadyReported, chatCompletionSuperseded, recordCompletedHandoffRead, chatCompletionSettleMs } from "../services/chat-completion-delivery.js";
+import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
+import * as handoffRouting from "../services/chat-completion-delivery.js";
 import { heartbeatService, shouldQueueFollowupForRunningIssueWake } from "../services/heartbeat.js";
 import { createHeartbeatQueue } from "../services/heartbeat/queue.js";
 import { createHeartbeatQueueTestDependencies } from "./helpers/heartbeat-queue.js";
@@ -66,6 +68,69 @@ import { ALREADY_REPORTED_WAKE_REASON, createPostgresWakeQueueAdapter } from "..
     };
     return { companyId, agentId, sourceId, runId, task, create, finish, rows, due, wakeup, service, run };
   }
+  async function secondChat(f: Awaited<ReturnType<typeof seed>>) {
+    const [chat] = await db.insert(issues).values({ companyId: f.companyId, title: "Chat 2", conversationSlot: 2, conversationState: "active", status: "in_review",
+      conversationAgentId: f.agentId, conversationUserId: "operator", assigneeAgentId: f.agentId,
+      conversationSessionGeneration: 2 }).returning();
+    const [run] = await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.agentId, status: "running",
+      nativeIssueId: chat.id, contextSnapshot: { issueId: chat.id, conversationSessionGeneration: 2 } }).returning();
+    return { chat, run };
+  }
+  it.each(["answer", "accept", "reject"] as const)("repoints the handoff when Chat 2 resolves a card (%s)", async action => {
+    const f = await seed(), { chat, run } = await secondChat(f);
+    const [worker] = await db.insert(agents).values({ companyId: f.companyId, name: "Worker", adapterType: "process" }).returning();
+    await db.update(issues).set({ assigneeAgentId: worker.id, status: "in_progress" }).where(eq(issues.id, f.task.id));
+    const interactions = issueThreadInteractionService(db);
+    const request = await interactions.create(f.task, action === "answer" ? {
+      kind: "ask_user_questions", payload: { version: 1, questions: [{ id: "q", selectionMode: "single", prompt: "Choose", options: [{ id: "a", label: "A" }] }] },
+      addresseeAgentId: f.agentId, continuationPolicy: "none",
+    } : { kind: "request_confirmation", payload: { version: 1, prompt: "Approve?" }, addresseeAgentId: f.agentId, continuationPolicy: "none" }, { agentId: worker.id });
+    const actor = { agentId: f.agentId, runId: run.id };
+    if (action === "answer") await interactions.answerQuestions(f.task, request.id, { answers: [{ questionId: "q", optionIds: ["a"] }] }, actor);
+    else if (action === "accept") await interactions.acceptInteraction(f.task, request.id, {}, actor);
+    else await interactions.rejectInteraction(f.task, request.id, {}, actor);
+    expect(await db.select().from(handoffs).where(eq(handoffs.taskId, f.task.id)))
+      .toMatchObject([{ conversationId: chat.id, agentId: f.agentId, sessionGeneration: 2 }]);
+  });
+  it("moves pending completion delivery to the new Chat and keeps its generation", async () => {
+    const f = await seed(), { chat, run } = await secondChat(f);
+    await f.finish();
+    await db.transaction(tx => handoffRouting.repointChatHandoff(tx, f.task, { agentId: f.agentId, runId: run.id }));
+    const [delivery] = await f.rows();
+    await f.service.deliver(delivery.id);
+    expect(f.wakeup).toHaveBeenCalledWith(f.agentId, expect.objectContaining({
+      contextSnapshot: expect.objectContaining({ issueId: chat.id, conversationSessionGeneration: 2 }),
+    }));
+    await db.update(issues).set({ conversationSessionGeneration: 3 }).where(eq(issues.id, chat.id));
+    const [queued] = await f.rows();
+    const [target] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, queued.targetRunId!));
+    await expect(prepareChatCompletionTurn(db, target)).rejects.toThrow("chat_completion_superseded");
+  });
+  it.each(["chat", "worker", "hidden", "generation", "foreign-agent", "foreign-company", "conversation", "malformed-run", "missing-run"])("only a current owned Chat run repoints on comment (%s)", async mode => {
+    const f = await seed(), { chat, run } = await secondChat(f);
+    const [workerRun] = mode === "worker" ? await db.insert(heartbeatRuns).values({ companyId: f.companyId,
+      agentId: f.agentId, status: "running", nativeIssueId: f.task.id, contextSnapshot: { issueId: f.task.id } }).returning() : [];
+    const commentRunId = workerRun?.id ?? run.id;
+    if (mode === "hidden") await db.update(issues).set({ hiddenAt: new Date() }).where(eq(issues.id, chat.id));
+    if (mode === "generation") await db.update(issues).set({ conversationSessionGeneration: 3 }).where(eq(issues.id, chat.id));
+    if (["foreign-agent", "foreign-company", "conversation", "malformed-run", "missing-run"].includes(mode)) {
+      await handoffRouting.repointChatHandoff(db, mode === "conversation" ? chat : {
+        ...f.task, ...(mode === "foreign-company" ? { companyId: randomUUID() } : {}),
+      }, { agentId: mode === "foreign-agent" ? randomUUID() : f.agentId,
+        runId: mode === "malformed-run" ? "invalid-run-id" : mode === "missing-run" ? randomUUID() : run.id });
+    } else await issueService(db).addComment(f.task.id, "Continue with the revision", { agentId: f.agentId, runId: commentRunId });
+    expect(await db.select().from(handoffs).where(eq(handoffs.taskId, f.task.id)))
+      .toMatchObject([{ conversationId: mode === "chat" ? chat.id : f.sourceId }]);
+  });
+  it("rolls back the Chat handoff together with a failed task comment transaction", async () => {
+    const f = await seed(), { run } = await secondChat(f);
+    await expect(db.transaction(async tx => {
+      await issueService(db).addComment(f.task.id, "Rolled back handoff", { agentId: f.agentId, runId: run.id }, undefined, tx);
+      throw new Error("caller rolled back");
+    })).rejects.toThrow("caller rolled back");
+    expect(await db.select().from(handoffs).where(eq(handoffs.taskId, f.task.id))).toMatchObject([{ conversationId: f.sourceId }]);
+    expect(await db.select().from(issueComments).where(eq(issueComments.issueId, f.task.id))).toEqual([]);
+  });
   /** The person's own message woke a turn that read the task done and linked it in its reply. */
   async function reportedByEarlierTurn(f: Awaited<ReturnType<typeof seed>>, read = true) {
     const identifier = `CHAT-${Math.floor(Math.random() * 1e6)}`;

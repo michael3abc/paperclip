@@ -16,7 +16,10 @@ configured project's conversation; Chat GETs stay read-only. Bridge main Chats
 use positive conversation slots, with per-person open-tab limits from the main's
 heartbeat.maxConcurrentRuns. Chat 1 is permanent; closing another slot preserves
 its history as a done task and refuses pending runs or unfinished handoffs. See
-`docs/agents/main-agents.md`.
+`docs/agents/main-agents.md`. Task notifications follow the latest authorized Chat
+handoff: answering/accepting/rejecting an interaction, main Continue, or a Chat-run
+comment repoints it transactionally. Worker runs cannot repoint it; hidden or
+stale-generation handoffs use the documented routing fallbacks.
 
 Execution is liveness-first (Owner 2026-11-13):
 `/home/michael/services/docs/agents/liveness-first.md` overrides conflicting

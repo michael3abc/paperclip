@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, notInArray } from "drizzle-orm";
+import { and, desc, eq, isNull, notInArray } from "drizzle-orm";
 import { agents, heartbeatRuns, issueComments, issues, type Db } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
+
+import { findChatHandoffConversation } from "./chat-completion-delivery.js";
 
 type Issue = typeof issues.$inferSelect;
 type Interaction = { id: string; kind: string; addresseeAgentId?: string | null; createdByAgentId?: string | null;
@@ -17,7 +19,7 @@ const KIND_LABELS: Record<string, string> = {
  * A worker card addressed to another agent (usually the project main) cannot run
  * on the worker's task: the addressee does not own it, so dispatch drops the wake
  * and the main adapter opens no card there. Deliver it where the addressee works:
- * its original Chat with the Owner (the conversation that created the task), else
+ * its current handoff Chat, then the original Chat with the Owner, then
  * its most recent active Chat. Returns the conversation issue ID, or null when the
  * addressee owns the task or has no active Chat (caller keeps the direct wake).
  */
@@ -25,7 +27,9 @@ export async function findAddresseeConversation(db: Db, issue: Issue, addresseeA
   if (issue.assigneeAgentId === addresseeAgentId) return null;
   const usable = (row: Issue | undefined) => Boolean(row && row.companyId === issue.companyId
     && row.conversationAgentId === addresseeAgentId && row.assigneeAgentId === addresseeAgentId
-    && row.conversationUserId && !INACTIVE.includes(row.status));
+    && row.conversationUserId && !row.hiddenAt && !INACTIVE.includes(row.status));
+  const handoff = await findChatHandoffConversation(db, { companyId: issue.companyId, taskIds: [issue.id], agentId: addresseeAgentId });
+  if (usable(handoff ?? undefined)) return handoff!;
   if (issue.originRunId) {
     const [origin] = await db.select().from(heartbeatRuns).where(and(
       eq(heartbeatRuns.companyId, issue.companyId), eq(heartbeatRuns.id, issue.originRunId))).limit(1);
@@ -40,7 +44,7 @@ export async function findAddresseeConversation(db: Db, issue: Issue, addresseeA
   }
   const [latest] = await db.select().from(issues).where(and(
     eq(issues.companyId, issue.companyId), eq(issues.conversationAgentId, addresseeAgentId),
-    eq(issues.assigneeAgentId, addresseeAgentId), notInArray(issues.status, INACTIVE),
+    eq(issues.assigneeAgentId, addresseeAgentId), isNull(issues.hiddenAt), notInArray(issues.status, INACTIVE),
   )).orderBy(desc(issues.updatedAt)).limit(1);
   return usable(latest) ? latest! : null;
 }

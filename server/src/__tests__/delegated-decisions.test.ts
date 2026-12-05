@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { agents, approvals, authUsers, budgetIncidents, budgetPolicies, costEvents, companies, companyMemberships, createDb, heartbeatRuns, issues, projects, issueThreadInteractions, agentWakeupRequests } from "@paperclipai/db";
+import { agents, chatTaskHandoffs, issueApprovals, approvals, authUsers, budgetIncidents, budgetPolicies, costEvents, companies, companyMemberships, createDb, heartbeatRuns, issues, projects, issueThreadInteractions, agentWakeupRequests } from "@paperclipai/db";
 import { startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { approvalRecords, approvalService } from "../services/approvals.js";
 import { assertDelegatedDecisionActor, decisionFingerprint, nextDelegatedDecision, routeDelegatedDecision, saveDecisionDelegation } from "../services/delegated-decision-policy.js";
@@ -597,6 +597,38 @@ describe("Owner-issued layered decision authority", () => {
     const requested = wakeup.mock.calls.map(call => (call[1]?.payload as { delegatedRequest?: { requestId?: string } })?.delegatedRequest?.requestId);
     expect(requested).toContain(legacy.id);
     expect(requested).not.toContain(changed.id);
+  });
+  it.each(["interaction", "approval", "hidden", "generation", "owner"] as const)("routes a delegated decision through its task handoff (%s)", async mode => {
+    const mainId = await addLeadMain();
+    await activate();
+    const request = await question(workerId), originalId = randomUUID(), handoffId = randomUUID();
+    await db.insert(issues).values([
+      { id: originalId, companyId, projectId, title: "Chat 1", conversationState: "active", conversationAgentId: mainId,
+        conversationUserId: ownerId, assigneeAgentId: mainId, createdAt: new Date(0) },
+      { id: handoffId, companyId, projectId, title: "Chat 2", conversationSlot: 2, conversationState: "active", conversationAgentId: mainId,
+        conversationUserId: mode === "owner" ? "another-owner" : ownerId, assigneeAgentId: mainId,
+        hiddenAt: mode === "hidden" ? new Date() : null, conversationSessionGeneration: 2 },
+    ]);
+    await db.insert(chatTaskHandoffs).values({ companyId, taskId: issueId, conversationId: handoffId, agentId: mainId,
+      sessionGeneration: mode === "generation" ? 1 : 2 });
+    let requestId = request.id;
+    if (mode === "approval") {
+      await db.update(issueThreadInteractions).set({ status: "cancelled" }).where(eq(issueThreadInteractions.id, request.id));
+      const [approval] = await db.insert(approvals).values({ companyId, type: "request_board_approval", requestedByAgentId: workerId,
+        payload: {}, delegation: request.delegation }).returning();
+      requestId = approval.id;
+      await db.insert(issueApprovals).values({ companyId, issueId, approvalId: requestId });
+    }
+    const wakeup = vi.fn(async (id: string, input: Parameters<Parameters<typeof delegatedDecisionDelivery>[1]["wakeup"]>[1] = {}) => {
+      const [wake] = await db.insert(agentWakeupRequests).values({ companyId, agentId: id, source: "automation",
+        idempotencyKey: String(input.idempotencyKey), payload: input.payload as Record<string, unknown> }).returning();
+      return wake as never;
+    });
+    await delegatedDecisionDelivery(db, { wakeup }).sweep();
+    expect(wakeup).toHaveBeenCalledWith(mainId, expect.objectContaining({ payload: expect.objectContaining({
+      issueId: ["interaction", "approval"].includes(mode) ? handoffId : originalId,
+      delegatedRequest: expect.objectContaining({ requestId }),
+    }) }));
   });
   it("delivers a worker decision once to the lead main's conversation", async () => {
     const mainId = await addLeadMain();

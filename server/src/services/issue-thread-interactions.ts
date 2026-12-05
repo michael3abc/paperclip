@@ -178,7 +178,7 @@ import {
   runWorkspaceIsFinalized,
 } from "./issues.js";
 import { questionResponseDeliveryValues } from "./question-response-delivery.js";
-import { lockAcceptedChatHandoffSource } from "./chat-completion-delivery.js";
+import { repointChatHandoff, lockAcceptedChatHandoffSource } from "./chat-completion-delivery.js";
 import {
   cancelPendingIssueInteractionChatPublications,
   enqueueIssueInteractionChatPublications,
@@ -2777,6 +2777,7 @@ export function issueThreadInteractionService(
         );
       }
 
+      await repointChatHandoff(tx, args.issue, args.actor);
       const acceptedInteraction = hydrateInteraction(updated);
       await recordDelegatedInteractionDecision(tx as unknown as Db, acceptedInteraction, args.input.reason);
       await args.mutationOptions?.afterResolveInTransaction?.(
@@ -3087,6 +3088,7 @@ export function issueThreadInteractionService(
           "Interaction has already been resolved",
         );
       }
+      await repointChatHandoff(tx, args.issue, args.actor);
       const rejectedInteraction = hydrateInteraction(resolved);
       await recordDelegatedInteractionDecision(tx as unknown as Db, rejectedInteraction, reason);
       await args.mutationOptions?.afterResolveInTransaction?.(
@@ -5796,6 +5798,7 @@ export function issueThreadInteractionService(
           .where(eq(issueThreadInteractions.id, interactionId))
           .returning();
 
+        await repointChatHandoff(tx, issue, actor);
         await touchIssue(tx, issue.id, issue.companyId);
         await mutationOptions.afterResolveInTransaction?.(tx, hydrateInteraction(updated));
         await enqueueTerminalIssueInteractionChatPublications(tx as unknown as Db, hydrateInteraction(updated));
@@ -5990,6 +5993,7 @@ export function issueThreadInteractionService(
           throw interactionAlreadyResolvedError();
         }
 
+        await repointChatHandoff(tx, issue, actor);
         await touchIssue(tx, issue.id, issue.companyId);
         await mutationOptions.afterResolveInTransaction?.(tx, hydrateInteraction(updated));
         if (complete) await enqueueTerminalIssueInteractionChatPublications(tx as unknown as Db, hydrateInteraction(updated));
@@ -6056,6 +6060,7 @@ export function issueThreadInteractionService(
           ),
         )
         .returning();
+        if (rows[0]) await repointChatHandoff(tx, issue, actor);
         if (rows[0]) await mutationOptions.afterResolveInTransaction?.(tx, hydrateInteraction(rows[0]));
         if (rows[0]) await enqueueTerminalIssueInteractionChatPublications(tx as unknown as Db, hydrateInteraction(rows[0]));
         return rows;
@@ -6884,6 +6889,7 @@ export function issueThreadInteractionService(
           .returning();
 
         if (!row) throw interactionAlreadyResolvedError();
+        await repointChatHandoff(tx, issue, actor);
         const answered = hydrateInteraction(row) as AskUserQuestionsInteraction;
         await recordDelegatedInteractionDecision(tx as unknown as Db, answered, input.summaryMarkdown);
         // This answer updates conversation history only. It must not resume
