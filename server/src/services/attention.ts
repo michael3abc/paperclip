@@ -1,3 +1,4 @@
+import { attentionTiming } from "./request-timing.js";
 import { attentionReaderKey, attentionReadCoalescer } from "./attention-read-coalescer.js";
 import { attachProviderRetryChains, groupProviderLimits, recoveredProviderRuns, scheduledProviderWaits, providerHoldRuns, providerLimitForHold } from "./attention-provider-limits.js";
 import { recoveryActionAttentionCondition, ATTENTION_BUDGET_WARNING_PERCENT, ATTENTION_AGENT_ERROR_STATUS, collapsePendingConfirmationsToNewest, loadNewestSettledConfirmationAt, readRunIssueId, listFailedRunsWithNewerRun, requiresReviewAttention, terminalBlockerRequiresAttention } from "./attention-source-eligibility.js";
@@ -1513,6 +1514,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
       if (options.all && !options.queue && !options.allowUnscopedAll) {
         throw badRequest("all requires a queue filter");
       }
+      const markTiming = attentionTiming();
       const includeDismissed = options.includeDismissed === true;
       const now = serviceOptions.now?.() ?? Date.now();
       const countsOnly = options.countsOnly === true;
@@ -1546,6 +1548,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
             dismissalByKey(readDb, companyId, options.userId),
           ]),
       );
+      markTiming("setup");
       const prefix = companyConfig.prefix;
       const collected: AttentionItem[] = [];
       // Raw audience inputs and important-change facts captured per item during
@@ -2330,6 +2333,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
       }
 
       const providerTasks = new Set(collected.flatMap(item => item.providerLimit && item.relatedIssue ? [item.relatedIssue.id] : []));
+      markTiming("sources");
       const deduped = new Map<string, AttentionItem>();
       for (const item of collected) {
         // The active hold already explains this terminal task's stalled path. An
@@ -2439,6 +2443,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
         return enrichAttentionItemsForSummary(readDb, companyId, collectedItems, now);
       });
 
+      markTiming("enrichment");
       const activitySince = parseActivityBoundary(options.activitySince, "activitySince");
       const activityUntil = parseActivityBoundary(options.activityUntil, "activityUntil");
       if (activitySince != null && activityUntil != null && activitySince > activityUntil) {
@@ -2510,6 +2515,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
 
       const waiting = { ...(waitingCount ? { waitingCount } : {}), ...(nextSnoozeAt ? { nextSnoozeAt } : {}) };
       const summary: AttentionSummary = { companyId, ...waiting, generatedAt: new Date().toISOString(), totalCount: visibleItems.length, deskBadgeCount: viewCounts.mine, viewCounts, countsBySourceKind };
+      if (summaryOnly) markTiming("projection");
       if (summaryOnly) return { feed: { ...summary, nextCursor: null, items: visibleItems }, summary };
       // A concurrent summary may join a full read of any audience view. Its
       // totals describe the default unfiltered feed, while viewCounts already
@@ -2727,6 +2733,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
         "attention.read.total_count": rankedItems.length,
         "attention.read.item_count": items.length,
       });
+      markTiming("projection");
       return { summary: companySummary, feed: {
         companyId,
         generatedAt: new Date().toISOString(),
@@ -2745,6 +2752,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
 
   }
   function readFeed(companyId: string, options: AttentionListOptions) {
+    const markRead = attentionTiming();
     const readerKey = attentionReaderKey(companyId, options.userId, options.actor);
     const key = `${readerKey}:${JSON.stringify({ ...options, actor: undefined, timing: undefined })}`;
     const result = reads.run(key, () => buildFeed(companyId, options));
@@ -2755,7 +2763,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
       const clear = () => { if (fullReads.get(readerKey) === result) fullReads.delete(readerKey); };
       void result.then(clear, clear);
     }
-    return result;
+    return result.then(value => { markRead("read"); return value; }, error => { markRead("read"); throw error; });
   }
   return {
     list: async (companyId: string, options: AttentionListOptions = {}) => ({ ...(await readFeed(companyId, options)).feed }),
@@ -2775,7 +2783,10 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
     summary: async (companyId: string, options: Pick<AttentionListOptions, "userId" | "actor" | "timing"> = {}): Promise<AttentionSummary> => {
       const readerKey = attentionReaderKey(companyId, options.userId, options.actor);
       const pendingFull = fullReads.get(readerKey);
-      if (pendingFull) return (await pendingFull).summary;
+      if (pendingFull) {
+        const mark = attentionTiming();
+        try { return (await pendingFull).summary; } finally { mark("read"); }
+      }
       return (await readFeed(companyId, {
         ...options, all: true, allowUnscopedAll: true, countsOnly: true,
       })).summary;

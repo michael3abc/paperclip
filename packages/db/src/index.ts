@@ -70,3 +70,5 @@ export * from "./schema/index.js";
 export { databaseWorkScopeKey, primeDatabaseWorkTransactionId, signalDatabaseWork, subscribeDatabaseWork, databaseWorkPending, reconcileDatabaseWork } from "./work-signals.js";
 export { withDatabaseOperation } from "./response-capture.js";
 export { databaseStatementCount } from "./statement-count.js";
+
+export { createRequestDatabaseTiming, withRequestDatabaseTiming, requestDatabaseTimingSnapshot, type RequestDatabaseTiming } from "./request-timing.js";
