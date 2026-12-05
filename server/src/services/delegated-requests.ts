@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { approvals, documents, issueApprovals, issueDocuments, issueThreadInteractions, issues, type Db } from "@paperclipai/db";
 import { escalateDelegatedRequestSchema, type DelegatedDecisionContext } from "@paperclipai/shared";
-import { conflict, forbidden, notFound } from "../errors.js";
+import { conflict, forbidden, HttpError, notFound } from "../errors.js";
 import { redactEventPayload } from "../redaction.js";
 import { assertDelegatedDecisionActor, assertDelegatedDecisionRun, decisionFingerprint, nextDelegatedDecision } from "./delegated-decision-policy.js";
 import { delegatedDecisionReplyTemplates } from "./delegated-decision-replies.js";
@@ -61,9 +61,15 @@ export async function listDelegatedRequests(db: Db, actor: DelegatedRequestActor
       sql`${table.delegation}->>'recipientAgentId' = ${actor.agentId}`,
     )).limit(100);
     for (const row of rows) if (row.delegation) {
-      await assertDelegatedDecisionActor(db, { ...actor, context: row.delegation, revision: row.delegation.revision,
-        fingerprint: decisionFingerprint("kind" in row ? { kind: row.kind, payload: row.payload, sourceRunId: row.sourceRunId }
-          : { type: row.type, payload: row.payload }) });
+      // A stale card (changed grant, payload or scope) is omitted, never allowed to hide current ones.
+      try {
+        await assertDelegatedDecisionActor(db, { ...actor, context: row.delegation, revision: row.delegation.revision,
+          fingerprint: decisionFingerprint("kind" in row ? { kind: row.kind, payload: row.payload, sourceRunId: row.sourceRunId }
+            : { type: row.type, payload: row.payload }) });
+      } catch (error) {
+        if (error instanceof HttpError && (error.status === 403 || error.status === 409)) continue;
+        throw error;
+      }
       result.push({ kind, requestId: row.id, revision: row.delegation.revision, delegation: row.delegation });
     }
   }

@@ -305,9 +305,23 @@ describe("Owner-issued layered decision authority", () => {
     await saveDecisionDelegation(db, { companyId, ownerUserId: ownerId, agentId: momoId,
       baseRevision: card.delegation!.grantRevision, enabled: false, allowSelfApproval: true, scopes: ["task_decisions"] });
     const path = `${delegatedPath}/interaction/${card.id}`;
-    await http().get(delegatedPath).expect(403);
+    // Discovery lists only cards this agent can still decide; the card itself stays denied.
+    expect((await http().get(delegatedPath).expect(200)).body).toEqual([]);
     await http().get(path).expect(403);
     await http().post(`${path}/escalate`).send({ revision: card.delegation!.revision, reason: "Revoked" }).expect(403);
+  });
+  it("keeps current cards listable when an older pending card's grant changed", async () => {
+    const stale = await delegatedFixture("interaction");
+    // Saving delegation settings bumps the grant revision without restamping pending cards.
+    await saveDecisionDelegation(db, { companyId, ownerUserId: ownerId, agentId: momoId,
+      baseRevision: stale.delegation!.grantRevision, enabled: true, allowSelfApproval: true,
+      scopes: ["task_decisions", "general_approvals", "ordinary_operations", "agent_model_budget", "external_writes"] });
+    const current = await question(workerId);
+    expect(current.delegation!.grantRevision).not.toBe(stale.delegation!.grantRevision);
+    const listed = (await http().get(delegatedPath).expect(200)).body as { requestId: string }[];
+    expect(listed.map(row => row.requestId)).toEqual([current.id]);
+    await http().get(`${delegatedPath}/interaction/${stale.id}`).expect(403);
+    await http().get(`${delegatedPath}/interaction/${current.id}`).expect(200);
   });
   it("hides cross-company requests even from an otherwise valid running actor", async () => {
     const card = await delegatedFixture("interaction");

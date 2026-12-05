@@ -32,7 +32,9 @@ A current running run belonging to this agent/company is required, including
 for an empty list. Requests must be assigned to this agent with a current grant,
 scope and fingerprint; human reservations and existing main restrictions apply.
 List returns pending `{kind, requestId, revision, delegation}` entries (up to 100
-per kind); get returns `{kind, requestId, issueId, revision, request, delegation,
+per kind); a card whose grant, scope or fingerprint is no longer current is
+omitted rather than failing the whole list, while its get/escalate still return
+403/409. Get returns `{kind, requestId, issueId, revision, request, delegation,
 sources, replyTemplates}`. `sources` contains the original task and document
 references; unlinked approvals have an empty array. Approval payload redaction
 is unchanged. Reads do not mutate or claim the source task.
