@@ -1,4 +1,5 @@
 import { usePdfPreview } from "@/components/PdfPreviewProvider";
+import { useArtifactFileRowPreview } from "@/components/artifacts/ArtifactPreviewProvider";
 import { pdfPreviewSource } from "@/lib/pdf-preview";
 import { useQueryView } from "@/components/QueryView";
 import { Download, ExternalLink } from "lucide-react";
@@ -24,7 +25,8 @@ export const ROW_ACTION_CLASS = "shrink-0 rounded-md px-1.5 py-1.5 text-muted-fo
  * that opens the way the shipped card does: pictures and video in the task's
  * gallery (or a gallery of their own), text in a text tab when the panel
  * offers one — through an anchor that keeps its address for modifier clicks
- * and copying — and anything else in a new tab. Open raw and download stay
+ * and copying. Audio and untyped local files use the shared preview window;
+ * other files open in a new tab. Open raw and download stay
  * beside the name, and an eligible CSV keeps its "Preview data" table.
  */
 export function ArtifactFileRow({
@@ -46,6 +48,8 @@ export function ArtifactFileRow({
   const { id, attachmentId, filename, contentType, contentPath, openPath, downloadPath, byteSize } = source;
   const openGallery = useContext(IssueGalleryContext);
   const openPdf = usePdfPreview();
+  const previewFile = useArtifactFileRowPreview();
+  const onPreview = previewFile({ href: openPath || contentPath, filename, contentType, downloadHref: downloadPath });
   const pdf = pdfPreviewSource({ href: openPath || contentPath, filename, contentType });
   const openTextAttachment = useContext(TextAttachmentContext);
   const [galleryOpen, setGalleryOpen] = useState(false);
@@ -91,7 +95,7 @@ export function ArtifactFileRow({
   ) : textTab ? (
     <ArtifactRow subject={subject} href={openPath || contentPath} external onClick={() => openTextAttachment?.(attachmentId!, filename)} trailing={trailing} now={now} testId={testId} />
   ) : (
-    <ArtifactRow subject={subject} href={openPath || contentPath} external trailing={trailing} now={now} testId={testId} />
+    <ArtifactRow subject={subject} href={openPath || contentPath} external onClick={onPreview} trailing={trailing} now={now} testId={testId} />
   );
 
   return (

@@ -137,6 +137,23 @@ fast tier", though a saved fast setting can still be turned off. Picking a model
 spinner replaces the icon. The adapter drops fast on a family's Compass route instead of failing.
 
 
+## Artifacts V1 audio and untyped file rows
+
+Chat bubbles and `ArtifactFileRow` use `ArtifactPreviewProvider` for `audio/*`
+and generic-MIME audio filenames. Existing picture/video galleries, PDF and text
+handlers keep precedence. Modifier clicks, Open raw and Download retain native
+link behavior; the server's attachment disposition is unchanged.
+
+For an untyped/generic file without a recognized media filename, only same-origin
+`/api/attachments|assets/<id>/content` links are sniffed. Open the preview window
+synchronously, then read response headers with same-origin credentials and reject
+redirects; cancel the body without consuming it. Images, video, audio and PDF use
+the existing preview bodies. Other types show the existing Download screen,
+avoiding popup blocking after an asynchronous lookup. Lookup failures show an
+error with the original/download links still available. Late responses cannot
+reopen dismissed, replaced or navigated previews. Row labels are not rehydrated
+from this lookup. Markdown body links retain their existing handler.
+
 ## Image gallery zoom
 
 Artifacts image previews also use `ZoomableGalleryImage` in a bounded 70vh viewport,
