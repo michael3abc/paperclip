@@ -494,17 +494,22 @@ describe("GET /api/assets/:assetId/content", () => {
     expect(res.headers["content-security-policy"]).toBe("sandbox; default-src 'none'");
   });
 
-  it("keeps curated image types inline", async () => {
-    const image = Buffer.from("png-bytes");
-    const storage = createStorageService("image/png");
+  it.each([
+    { contentType: "image/png", filename: "logo.png" },
+    { contentType: "audio/mpeg", filename: "recording.mp3" },
+  ])("keeps $contentType inline", async ({ contentType, filename }) => {
+    const bytes = Buffer.from("media-bytes");
+    const storage = createStorageService(contentType);
     getAssetByIdMock.mockResolvedValue({
       ...createAsset(),
-      byteSize: image.byteLength,
+      contentType,
+      originalFilename: filename,
+      byteSize: bytes.byteLength,
     });
     vi.mocked(storage.getObject).mockResolvedValue({
-      stream: Readable.from(image),
-      contentType: "image/png",
-      contentLength: image.byteLength,
+      stream: Readable.from(bytes),
+      contentType,
+      contentLength: bytes.byteLength,
     });
 
     const res = await requestApp(await createApp(storage), (baseUrl) =>
@@ -512,7 +517,7 @@ describe("GET /api/assets/:assetId/content", () => {
     );
 
     expect(res.status).toBe(200);
-    expect(res.headers["content-disposition"]).toBe('inline; filename="logo.png"');
+    expect(res.headers["content-disposition"]).toBe(`inline; filename="${filename}"`);
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
     expect(res.headers).not.toHaveProperty("content-security-policy");
   });

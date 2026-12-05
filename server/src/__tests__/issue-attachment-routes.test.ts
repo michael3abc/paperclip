@@ -601,6 +601,11 @@ describe("issue attachment routes", () => {
 
   it.each([
     {
+      filename: "recording.mp3",
+      contentType: "audio/mpeg",
+      filenameParameters: 'filename="recording.mp3"',
+    },
+    {
       filename: '猫 "chart"; 100%.png',
       contentType: "image/png",
       filenameParameters: String.raw`filename="? \"chart\"; 100%.png"; filename*=UTF-8''%E7%8C%AB%20%22chart%22%3B%20100%25.png`,

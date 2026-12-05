@@ -232,7 +232,8 @@ include routine agent IDs and the dashboard routine filter; see `doc/PRODUCT.md`
 Artifacts V1 Chat/file rows preview audio in `ArtifactPreviewProvider`. Untyped
 same-origin attachment/asset content opens the window before header-only type
 lookup; unsupported types offer Download there, and lookup failures stay visible.
-Preserve modifier clicks and raw/download actions. See `docs/agents/ui-features.md`.
+Preserve modifier clicks and raw/download actions. Open raw serves explicitly listed
+audio MIME types inline; attachment `?download=1` still forces a download. See `docs/agents/ui-features.md`.
 
 Progress documents use the shared JSONL v1 contract and the company/issue-authorized
 `GET /api/issues/:id/progress`; filesystem/SSH parsing stays server-owned. Preserve
