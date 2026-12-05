@@ -234,7 +234,7 @@ describe("issue attachment routes", () => {
     vi.doUnmock("../middleware/index.js");
     registerRouteMocks();
     await loadRouteModules();
-  });
+  }, 120_000); // Cold transforms take ~45s on this 4-CPU host; allow more than the 30s config while bounding hangs to 2min.
 
   beforeEach(() => {
     vi.clearAllMocks();
