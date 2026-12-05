@@ -54,7 +54,7 @@ import { requestRestorePointDeletion } from "./git-restore-point-ledger.js";
 import { requestIssueConnectionContentDeletion } from "./tool-access/connections/issue-content-deletion.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 import { MENTION_SUBTASK_ORIGIN_KIND } from "./mention-subtasks.js";
-import { recordChatHandoff, recordAcceptedChatHandoff, lockAcceptedChatHandoffSource, recordChatCompletion, existingChatCompletionReply, acknowledgeChatCompletionReply } from "./chat-completion-delivery.js";
+import { repointChatHandoff, recordChatHandoff, recordAcceptedChatHandoff, lockAcceptedChatHandoffSource, recordChatCompletion, existingChatCompletionReply, acknowledgeChatCompletionReply } from "./chat-completion-delivery.js";
 import { mirrorSlackBoardComment, slackBoardReplyBindings } from "./slack-board-messages.js";
 import { agentRunWritesRevoked, assertAgentRunWriteAllowed } from "../agent-run-cancellation.js";
 import { assertHandedOffRunTaskOwnership } from "../run-task-ownership.js";
@@ -14290,6 +14290,7 @@ export function issueService(db: Db) {
         }));
       }
       if (!comment) throw new Error("Failed to create issue comment");
+      await repointChatHandoff(dbOrTx, { id: issueId, companyId: issue.companyId }, actor);
       if (options?.completionReply && actor.agentId && createdByRunId) await acknowledgeChatCompletionReply(dbOrTx, createdByRunId, comment.id);
 
       const boundAttachments: Array<{

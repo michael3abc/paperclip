@@ -60,8 +60,8 @@ Coordinator Agents rows also show a presentation-only violet frame, tint and
 `waiting for task` label (`--sidebar-waiting-*` tokens in `ui/src/index.css`) when the
 viewer's chat with that agent reports `hasLiveChildTasks` from
 `GET /companies/:id/chats` and the agent has no working run of its own. The server
-sets it when a readable, unhidden task that chat created in its current session
-(`chat_task_handoffs`) or a direct subtask of the chat has a `queued`, `running` or
+sets it when a readable, unhidden task handed off to that chat in its current session
+(`chat_task_handoffs`, including a later authorized Chat takeover; see `main-agents.md`) or a direct subtask of the chat has a `queued`, `running` or
 `scheduled_retry` run (`server/src/services/agent-chat-live-tasks.ts`). Working and
 `pending` outrank it; it is computed from runs, not chat state, and does not use any retired PM preference. Run lifecycle live events (queued, and every status
 except `running`) refetch the viewer's chat list; a run of the chat itself refetches

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { agents, companies, createDb, environmentLeases, heartbeatRuns, issueComments, issues } from "@paperclipai/db";
+import { agents, chatTaskHandoffs, companies, createDb, environmentLeases, heartbeatRuns, issueComments, issues } from "@paperclipai/db";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded-postgres.js";
@@ -47,6 +47,17 @@ describe.skipIf(!support.supported)("worker cards addressed to the project main"
     expect(comment!.body).toContain("Which transport should the push use?");
     expect(wakeup).toHaveBeenCalledWith(f.mainId, expect.objectContaining({ reason: "interaction_pending",
       contextSnapshot: expect.objectContaining({ issueId: f.chat.id, wakeCommentIds: [delivered!.commentId], interactionIssueId: f.task.id }) }));
+  });
+
+  it.each(["current", "hidden", "generation", "agent"])("prefers only a usable handoff Chat (%s)", async mode => {
+    const f = await fixture();
+    const [chat2] = await db.insert(issues).values({ companyId: f.companyId, title: "Chat 2", conversationSlot: 2, conversationState: "active", status: "in_review",
+      assigneeAgentId: f.mainId, conversationAgentId: f.mainId, conversationUserId: "owner",
+      hiddenAt: mode === "hidden" ? new Date() : null, conversationSessionGeneration: 2 }).returning();
+    await db.insert(chatTaskHandoffs).values({ companyId: f.companyId, taskId: f.task.id,
+      conversationId: chat2!.id, agentId: mode === "agent" ? f.workerId : f.mainId,
+      sessionGeneration: mode === "generation" ? 1 : 2 });
+    expect((await findAddresseeConversation(db, f.task, f.mainId))?.id).toBe(mode === "current" ? chat2!.id : f.chat.id);
   });
 
   it("keeps the direct wake when the addressee owns the task or has no active Chat", async () => {

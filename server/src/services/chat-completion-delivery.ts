@@ -4,7 +4,7 @@ import { nativeResponsePresentationCandidates } from "./native-runtime/native-re
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import { agents, agentWakeupRequests, chatCompletionDeliveries as deliveries, chatTaskHandoffs as handoffs,
   heartbeatRunEvents, heartbeatRuns, issueComments, issueDocuments, issueThreadInteractions, issues, type Db } from "@paperclipai/db";
-import { extractIssueReferenceMatches } from "@paperclipai/shared";
+import { extractIssueReferenceMatches, isUuidLike } from "@paperclipai/shared";
 import { appendHeartbeatRunEventBatch } from "./heartbeat-run-events.js";
 import { conflict, forbidden, notFound } from "../errors.js";
 
@@ -76,6 +76,44 @@ export async function recordChatHandoff(tx: Connection, task: Issue, actorRunId:
     source.conversationSessionGeneration !== sessionGeneration) return;
   await tx.insert(handoffs).values({ taskId: task.id, companyId: task.companyId,
     conversationId: source.id, agentId: source.conversationAgentId, sessionGeneration }).onConflictDoNothing();
+}
+
+/** Reassign the durable audience only after an authorized task action, in its
+ * transaction. Worker/task runs have no conversation audience and are a no-op. */
+export async function repointChatHandoff(tx: Connection, task: Pick<Issue, "id" | "companyId">,
+  actor: { agentId?: string | null; runId?: string | null }) {
+  if (!actor.agentId || !actor.runId || !isUuidLike(actor.runId)) return;
+  const [target] = await tx.select({ conversationAgentId: issues.conversationAgentId }).from(issues)
+    .where(and(eq(issues.id, task.id), eq(issues.companyId, task.companyId))).for("update");
+  if (!target || target.conversationAgentId) return;
+  const [run] = await tx.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.id, actor.runId),
+    eq(heartbeatRuns.agentId, actor.agentId), eq(heartbeatRuns.companyId, task.companyId)));
+  const sourceId = run?.nativeIssueId ?? run?.contextSnapshot?.issueId;
+  const sessionGeneration = run?.contextSnapshot?.conversationSessionGeneration;
+  if (typeof sourceId !== "string" || !isUuidLike(sourceId) || typeof sessionGeneration !== "number") return;
+  const [source] = await tx.select().from(issues).where(and(eq(issues.id, sourceId),
+    eq(issues.companyId, task.companyId), eq(issues.conversationAgentId, actor.agentId), isNull(issues.hiddenAt),
+    eq(issues.conversationSessionGeneration, sessionGeneration))).for("share");
+  if (!source) return;
+  const audience = { conversationId: source.id, agentId: actor.agentId, sessionGeneration };
+  await tx.insert(handoffs).values({ companyId: task.companyId, taskId: task.id, ...audience })
+    .onConflictDoUpdate({ target: handoffs.taskId, set: audience });
+}
+
+/** Shared current handoff lookup for worker-card and delegated-decision wakes.
+ * Approval decisions can have several linked source tasks, ordered by that link. */
+export async function findChatHandoffConversation(tx: Connection, input: {
+  companyId: string; taskIds: string[]; agentId: string; userId?: string;
+}) {
+  if (!input.taskIds.length) return null;
+  const rows = await tx.select({ conversation: issues, taskId: handoffs.taskId }).from(handoffs)
+    .innerJoin(issues, and(eq(issues.id, handoffs.conversationId), eq(issues.companyId, handoffs.companyId),
+      eq(issues.conversationAgentId, handoffs.agentId), eq(issues.conversationSessionGeneration, handoffs.sessionGeneration)))
+    .where(and(eq(handoffs.companyId, input.companyId), inArray(handoffs.taskId, input.taskIds),
+      eq(handoffs.agentId, input.agentId), isNull(issues.hiddenAt),
+      input.userId === undefined ? undefined : eq(issues.conversationUserId, input.userId)));
+  const byTask = new Map(rows.map(row => [row.taskId, row.conversation]));
+  return input.taskIds.map(id => byTask.get(id)).find(row => row !== undefined) ?? null;
 }
 
 /** Must run on the same transaction as status projection (including native arbitration). */

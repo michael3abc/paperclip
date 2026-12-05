@@ -8,7 +8,7 @@ export const LIVE_CHAT_TASK_RUN_STATUSES = ["queued", "running", "scheduled_retr
 
 /**
  * Agent Chat list presentation ("waiting for task"): the IDs of conversations
- * with a live task, meaning a task the chat created in its current session
+ * with a live task, meaning a task handed off to the chat in its current session
  * (`chat_task_handoffs`, the same scope as the chat's task list and completion
  * delivery) or a direct subtask of the chat, that has a queued, running or
  * scheduled-retry run, is in progress, or has a scheduled monitor check. Native subagents exist only in run transcripts and are

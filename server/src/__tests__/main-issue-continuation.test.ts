@@ -6,7 +6,7 @@ import request from "supertest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { activityLog, agents, agentTaskSessions, agentWakeupRequests, authUsers, companies, createDb, heartbeatRuns,
+import { activityLog, chatTaskHandoffs, agents, agentTaskSessions, agentWakeupRequests, authUsers, companies, createDb, heartbeatRuns,
   companyMemberships, issueComments, issueContinuations, issueRecoveryActions, issues, issueTreeHoldMembers, issueTreeHolds,
   projects, runIdentityContexts, type Db } from "@paperclipai/db";
 import { startRecoveryPostgres } from "./helpers/recovery-postgres.js";
@@ -104,6 +104,22 @@ describe("main continuation from any current run of the project main", () => {
         continuationReceiptId: operation.receipt.id, continuationStatusVersion: f.task.statusVersion + 1 } as Record<string, unknown> };
   }
   const consume = (input: Awaited<ReturnType<typeof admitted>>) => db.transaction(tx => assertIssueContinuationWake(tx as unknown as Db, input));
+
+  it("repoints a continuation to the Chat that most recently handled the task", async () => {
+    const f = await fixture();
+    await db.insert(chatTaskHandoffs).values({ companyId: f.companyId, taskId: f.task.id,
+      conversationId: f.chat.id, agentId: f.mainId, sessionGeneration: 0 });
+    const [chat2] = await db.insert(issues).values({ companyId: f.companyId, projectId: f.projectId,
+      title: "Chat 2", conversationSlot: 2, conversationState: "active", status: "in_progress", assigneeAgentId: f.mainId, conversationAgentId: f.mainId,
+      conversationUserId: f.userId, conversationSessionGeneration: 2 }).returning();
+    const [run] = await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.mainId,
+      status: "running", nativeIssueId: chat2.id, responsibleUserId: f.userId,
+      contextSnapshot: { issueId: chat2.id, conversationSessionGeneration: 2 } }).returning();
+    await claimAdapterSessionAuthority(db, { companyId: f.companyId, agentId: f.mainId, runId: run.id, taskKey: chat2.id }, claimFor());
+    await issueContinuationService(db).begin(f.task, f.mainId, f.body, run.id, { ...f.actor, runId: run.id });
+    expect(await db.select().from(chatTaskHandoffs).where(eq(chatTaskHandoffs.taskId, f.task.id)))
+      .toMatchObject([{ conversationId: chat2.id, sessionGeneration: 2 }]);
+  });
 
   /** A main run that no Owner message triggered: a task turn or a worker-completion turn on the main's own task. */
   async function independentMainRun(f: Fixture, agentId = f.mainId, projectId = f.projectId) {
