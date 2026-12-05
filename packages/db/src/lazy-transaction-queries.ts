@@ -3,6 +3,7 @@ import { RelationalQueryBuilder } from "drizzle-orm/pg-core/query-builders/query
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { TableRelationalConfig } from "drizzle-orm";
 import type postgres from "postgres";
+import { installRequestQueryTiming } from "./request-timing.js";
 import { statementCountingLogger } from "./statement-count.js";
 
 type Callback = (tx: Transaction) => unknown;
@@ -37,6 +38,7 @@ export function drizzleWithLazyTransactionQueries<TSchema extends Record<string,
   schema: TSchema,
 ): PostgresJsDatabase<TSchema> & { $client: TClient } {
   const db = drizzle(client, { schema, logger: statementCountingLogger });
+  installRequestQueryTiming(db._.session);
   const tables = db._.schema;
   if (!tables) return db;
   const { fullSchema, tableNamesMap } = db._;
@@ -61,6 +63,7 @@ export function drizzleWithLazyTransactionQueries<TSchema extends Record<string,
     },
   };
   const within = (callback: Callback): Callback => (tx) => {
+    installRequestQueryTiming(tx._.session);
     tx._.schema = tables;
     tx._.fullSchema = fullSchema;
     tx._.tableNamesMap = tableNamesMap;

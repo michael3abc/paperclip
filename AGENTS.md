@@ -212,6 +212,11 @@ checks. See `/home/michael/services/README.md` for the deployment contract.
 `node scripts/typecheck-low-memory.mjs` instead of `pnpm -r typecheck`. See
 "Typecheck memory" in `doc/test-infrastructure.md`.
 
+API request timing is local and content-free: `Server-Timing` reports handler wall
+time, Drizzle query count/sum/active intervals and attention phases. Shared builds
+belong to their initiating request; wall time is not CPU. See `doc/observability.md`
+for scope, exclusions and the owned synthetic profiling command.
+
 ## 8. API and Auth
 
 Every route under `server/src/routes/` that reads or writes company data checks

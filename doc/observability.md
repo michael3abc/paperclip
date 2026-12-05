@@ -48,6 +48,61 @@ the application healthy. For Honeycomb, configure the ingest key in the
 [Honeycomb authentication](https://docs.honeycomb.io/api/query-annotations/authorization).
 Keep credential values out of logs and diagnostic reports.
 
+## Local request timing
+
+Rank an existing journal window without storing raw requests:
+
+```sh
+journalctl --user -u paperclip.service --since START --until END --output=json --no-pager |
+  python3 server/scripts/rank-request-durations.py > /absolute/evidence/ranking.json
+```
+
+The script combines UUID/identifier aliases, reports counts, total elapsed time
+and nearest-rank p95, and flags long-lived event streams. It only retains static
+route segments from source; other path values become placeholders. Query strings
+and headers are discarded. Logs exclude suppressed successes and in-flight
+requests, so this is a completion-log ranking, not a CPU or traffic census.
+
+API responses append content-free `Server-Timing` fields before writing headers.
+The existing HTTP completion log records them in `res.headers["server-timing"]`
+where its privacy policy permits response headers. This requires no OTLP endpoint,
+exports nothing, and does not change the first-party Telemetry or run-log paths.
+
+- `paperclip_api` and `handler`: elapsed milliseconds from API middleware entry
+  through header emission, including admission, authorization and JSON encoding;
+  they exclude response-body transfer. `handler` is wall time, not CPU time.
+- `db_queries;desc="N"`: executed Drizzle query count in this request's async
+  context; prepared and relational queries, failed queries, transactions and
+  savepoints are included. Lazy query construction is not execution.
+- `db`: sum of query elapsed milliseconds, including pool/IO waits, driver
+  decoding and ORM mapping. Parallel queries can make it exceed `handler`.
+- `db_active`: union of those query intervals, including queries still active at
+  header emission. `handler - db_active` is **not** CPU: it also includes other
+  asynchronous waits, event-loop scheduling and unrelated process load.
+- `attention_setup`, `attention_sources`, `attention_enrichment` and
+  `attention_projection`: consecutive completed feed-build phases. `attention_read`
+  includes waiting for a shared in-flight read. Build/query work is attributed to
+  the request that starts it; a joining request can report zero DB queries.
+
+Counts exclude raw `$client` calls and driver-owned BEGIN/COMMIT/SAVEPOINT or
+transaction setup statements. The timing snapshot stops at headers; later stream
+work is absent. New queries after response finish/close are not charged to it.
+No SQL, parameters, bodies, query strings, user or company identifiers are added.
+
+For a reproducible CPU sample without a production connection or running agents:
+
+```sh
+pnpm --filter @paperclipai/server exec tsx scripts/profile-request-timing.ts /absolute/evidence/directory
+```
+
+This creates and removes an owned disposable PostgreSQL fixture, seeds 500
+synthetic comments, and records 25 warm reads each of issue detail, comments,
+attention and summary. The JSON contains response bytes and numeric timings; CPU profiles
+contain code locations. Process CPU also includes the loopback client and profiler;
+use sample stacks to distinguish server work. This is a synthetic cost estimate,
+not production CPU attribution. Never infer CPU ranking from request wall time or
+long-poll duration alone.
+
 ## Enabling tracing
 
 ### 1. Install the OTel peer dependencies
