@@ -37,7 +37,7 @@ for example, a remote company uses remote-host-a through a finite SSH collector.
 Credentials remain remote;
 cache keys include company and source, without local fallback. See doc/DEVELOPING.md.
 
-Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `629281b1e8a4bae014d682a99aa6cd790508414d` (2026-11-29 integration). Previous sync base: `c72c4687083db82348baa03a7d57cb6963245f44`.
+Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `638530f273be28f21a4ee33e8a7247cc24233d46` (2026-12-05 integration branch only). Previous sync base: `0208bbfbf7`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
 
 ## 2026-12-01 release qualification repairs (HOM-851)
@@ -72,7 +72,7 @@ Bridge main agents support personal numbered Chat tabs capped by their own
 `heartbeat.maxConcurrentRuns`. Default/onboarding/proactive delivery remains on
 Chat 1. Secondary Chats close into ordinary done tasks after execution/handoff
 checks; records and assignees remain intact. Agent sidebar rows aggregate slots.
-Migration `0524_fresh_morg.sql` adds a positive default-1 `conversation_slot` and
+Migration `0528_fresh_morg.sql` adds a positive default-1 `conversation_slot` and
 replaces upstream's three-column `issues_conversation_identity_idx` with
 `issues_conversation_slot_identity_idx` over company/agent/person/slot. The new
 index builds before the old one drops; prior-release inserts keep slot-1
@@ -656,3 +656,99 @@ HOM-624 (`michael/chat-picker-host`, trailer HOM-411): agent-pinned host model
 discovery and same-host saves use server-verified catalog context without
 widening company host membership. Requires paired CC Pocket adapter change.
 Development branches only; no merge or deployment in this task.
+
+## 2026-12-02 upstream integration (HOM-875)
+
+Wednesday integration only; not merged into michael/main. Fixed upstream tip
+`b63445c8f1ec7c6dafe25fb7f7e1a72c9eba319e` adds 50 commits after
+`3621d7204d`; fork baseline is `f817e0c1eb5b3c4105c77558cc3fa7d0eef7b999`.
+Keep upstream migrations 0511/0512 and renumber the 14 fork migrations
+0511–0524 to 0513–0526 without changing SQL bytes or journal timestamps.
+Owned empty/old-release upgrade checks cover scope backfill for numbered Chats,
+closed Chat history and agent/board tasks; the upgrade applies only the two new
+upstream migrations with zero fork replay. Preserve numbered Chat and liveness-first
+contracts while integrating headless channels, SDK/pc CLI, onboarding and recovery
+fixes. Migration hashes and conflict choices are recorded in HOM-875
+`sync-decisions`. Sunday release must add the reviewed services renumber profile;
+this integration neither changes services nor deploys.
+
+## 2026-12-03 upstream integration (HOM-904)
+
+Thursday integration only; not merged into michael/main.
+Starting from HOM-875 `47142e47a4`, merge main `76078a1505` (+11 commits),
+then fixed upstream `f5f47b1ec4` (+34 since `b63445c8f1`). Upstream migration
+0513 keeps its filename and bytes; the fourteen fork migrations move to
+0514–0527 without SQL or journal timestamp changes.
+
+Upstream agy acp 1.5.19 replaces fork Antigravity helper fix `3f59410b8d`.
+The generic helper mechanism remains without a current provider user;
+`agy_local`, shared host CLI workers and subscription bindings retain their
+existing policy. No host binary change or live sign-in is part of this sync.
+Sunday release acceptance must include sign-in and one native Linux x64
+Antigravity turn using the 1.5.19 closure. Detailed decisions, migration hashes
+and verification receipts are in HOM-904's `sync-decisions` document.
+
+HOM-904 integration follow-up keeps the upstream lifecycle/login gate and all
+fork unsaved-edit/login cases by refreshing their ready-agent fixtures.
+Terminal remote writers release admission before cleanup; legacy writer-only
+escalations settle with one durable wake/run, including crash recovery.
+Explicit Owner controls and board-owned unsaved-file export protection remain.
+Upstream wait assertions are fork-adapted in the release, retry and heartbeat
+workspace suites; dirty-root retirement guards are tested separately from
+admission. The original failed verification receipts remain on HOM-904.
+
+## 2026-12-04 upstream integration (HOM-923)
+
+Friday integration only; not merged into michael/main and not deployed.
+Start at HOM-904 `18cd2d88e8`, merge main `b5c54ef714` (+15 commits),
+then fixed upstream `0208bbfbf7` (+40 since `f5f47b1ec4`). The migration
+collection, journal and DB schema are unchanged from HOM-904; its DB (a)(b)(c)
+evidence remains applicable. Pending upstream migrations 0511–0513 and fork
+0514–0527 stay on this integration branch for Sunday's release.
+
+Keep company-scoped Bridge catalogs and fork adapters, voice routes, numbered
+Chats, live cards, requester ownership and liveness-first execution. Add headless
+UI invalidation, native stopped-session retention, unclaimed-follow-up restart,
+startup requeue and compact Antigravity MCP schemas. Retaining a saved session
+does not authorize execution after Owner Stop, cancellation or pause. Directory
+overrides retain precedence over saved remote-storage configuration; actual
+remote storage incompatibility uses the upstream named configuration reason.
+SDK public inputs are regenerated with the repository generator. Restore the
+attention-summary fixture exports still used by the fork counts suite after
+upstream orphan cleanup; keep every existing test and assertion. Detailed
+conflict choices and verification receipts are in HOM-923 `sync-decisions`.
+
+## 2026-12-05 upstream integration (HOM-953)
+
+Saturday integration only; not merged into michael/main and not deployed.
+Start at HOM-923 `69f488395f`, merge main `74b63563f5` (+4 commits), then
+fixed upstream `638530f273` (+40 since `0208bbfbf7`). Retain upstream migration
+0514 unchanged; fork 14 migrations move to 0515–0528 with identical SQL and
+journal timestamps. The services upgrade profile remains a Sunday release step.
+
+Keep fork first-paint core/bootstrap, account-scoped numbered Chat caches,
+idle-deferred detail/sidebar/saved transcripts, UUID alias single-flight,
+attention coalescing, delegation/human-only relay, Compass billing and routing,
+Codex transport and directory-first workspace admission. Adopt upstream indexed
+activity reads, linear transcript indexing, task-description attachments,
+retired remote workspace replacement, low-trust quarantine, native journal
+retirement space, plugin responsibilities wakeups and sidebar/Recents changes.
+Detailed decisions, migration hashes and verification results are recorded in
+HOM-953 `sync-decisions`.
+
+HOM-953 main-approved follow-up restores per-agent Recent Chat aggregation on
+upstream's linear scan. UI fixtures include the fork voice provider and exact
+issueLevel upload arguments. Recents tests follow upstream passive-visit ordering;
+archive success no longer expects the upstream-removed Undo toast. Preserve the
+classified baseline failures and hook/journal timeout evidence without changing
+other assertions or timeouts.
+
+## 2026-12-06 Sunday release integration (HOM-997)
+
+Merge main `2928bf5d75` with reviewed HOM-953 `d0ad49fdf4` (upstream
+`638530f273`). Preserve Unicode attachment names and audio inline delivery,
+latest authorized Chat handoff routing, delegated source context and stale-card
+filtering alongside upstream Chat telemetry and issue-level attachments.
+Migration 0511–0514 remains upstream-owned; fourteen published fork files move
+to 0515–0528 without SQL or timestamp changes. Release evidence and decisions
+live in HOM-997 `sync-decisions`; the new upstream `c0114da89d` is excluded.

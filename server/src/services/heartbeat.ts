@@ -1,3 +1,4 @@
+import { cancelledRunRejectsAutomaticRetry } from "./automatic-retry-authority.js";
 import { prepareBridgeWorkerRoute } from "./heartbeat/bridge-worker-routing.js";
 import { isMainAgent } from "./main-agent-workers.js";
 import { expandStoredWorkerSelection } from "./worker-selection-expansion.js";
@@ -33,6 +34,8 @@ import { nativeRecoveryNoticeWork } from "./native-runtime/native-recovery-notic
 import { nativeRunProjectionWork } from "./native-runtime/native-run-projection-work.js";
 import { nativeResultCommitWork } from "./native-runtime/native-result-commit-work.js";
 import { nativeStatusReassessmentWork } from "./native-runtime/native-status-reassessment-work.js";
+import { publishStoppedNativeSession } from "./native-runtime/native-stopped-session-publication.js";
+import type { NativeTaskSessionPublicationContext } from "./native-runtime/native-task-session-publication.js";
 import { registerNativeReviewResponseWork } from "./native-runtime/native-review-response-work.js";
 import { registerNativeResponsePresentationWork } from "./native-runtime/native-response-presentation-work.js";
 import { registerNativePendingEffectWork } from "./native-runtime/native-pending-effect-work.js";
@@ -2238,6 +2241,7 @@ export function heartbeatService(
       return true;
     };
     let nativeWorkspaceFinalizeScheduled = false;
+    let taskSessionPublication: NativeTaskSessionPublicationContext | undefined;
     let nativeWorkspaceSync: Awaited<
       ReturnType<typeof prepareNativeWorkspaceSync>
     > = null;
@@ -3934,6 +3938,7 @@ export function heartbeatService(
           effects: {
             onUsageCaptureReady: (value) => { persistUsageCaptureFailure = value; },
             onNativeDispatchStarted: () => { nativeDispatchStarted = true; },
+            onTaskSessionPublicationReady: (value) => { taskSessionPublication = value; },
             onLegacyAdapterEntered: () => {
               legacyAdapterEntered = true;
               // A direct adapter reports its own progress from here on.
@@ -4366,6 +4371,11 @@ export function heartbeatService(
             providerResourceDisposition: providerResourceDispositionForRun,
             nativeLifecycleTelemetry: nativeLifecycleTelemetryForRun,
           }));
+          if (taskSessionPublication && latestRun?.status === "cancelled" && latestRun.runtimeMode === "native") {
+            await publishStoppedNativeSession(db, run.id, taskSessionPublication)
+              .then(outcome => logger.info({ runId: run.id, outcome }, "stopped run's task session"))
+              .catch(err => logger.warn({ err, runId: run.id }, "could not keep a stopped run's task session"));
+          }
           crashPoint("environment.lease.after_release_before_runtime_services");
           await releaseRuntimeServicesForRun(run.id).catch(() => undefined);
           caseHandoffCleanupSettled = true;
@@ -4990,6 +5000,15 @@ export function heartbeatService(
       if (run && isHeartbeatRunTerminalStatus(run.status) && !options?.cancellationRequestId) {
         await runControl.cancelTerminalRunHandoffs(run.id, reason ?? "Cancelled by control plane", options);
         options?.onCancellationRecorded?.();
+        // Completed system startup cleanup still owes its durable requeue.
+        // Stored and newly requested Owner controls retain the central guard.
+        const cancellation = { status: run.status, errorCode: options?.errorCode ?? run.errorCode,
+          resultJson: { ...run.resultJson, ...options?.resultJson } };
+        if (run.status === "cancelled" && readNativeStartupCleanup(run)?.state === "complete"
+          && cancellation.resultJson.pauseStop == null && !cancelledRunRejectsAutomaticRetry(cancellation)
+          && (await getAgentInvokability(await getAgent(run.agentId))).invokable) {
+          await cancelRunInternal(runId, reason, options);
+        }
         return await stopSettlement.reconcile(run.id, run.companyId, { manual: true }) ?? run;
       }
       return cancelRunInternal(runId, reason, options);

@@ -24,7 +24,7 @@ const candidate = (): AcpxCandidateAdmission => ({ schema: "paperclip.acpx-candi
 describe("released Antigravity admission rejects candidate grants", () => {
   it("admits released Antigravity without candidate authority and rejects every candidate grant", () => {
     const profile = resolveQualifiedAcpxProfile("antigravity", expected.model);
-    expect(profile.agentProfileVersion).toBe(2);
+    expect(profile.agentProfileVersion).toBe(3);
     expect(profile.qualificationStatus).toBeUndefined();
     expect(() => assertAcpxProfileReleased("antigravity")).not.toThrow();
     expect(() => assertAcpxExecutionAdmission(profile)).not.toThrow();
@@ -42,13 +42,13 @@ describe("released Antigravity admission rejects candidate grants", () => {
     }
   });
 
-  it("declares verified native targets and rejects darwin-x64", () => {
-    expect(Object.keys(ANTIGRAVITY_DISTRIBUTION_PINS).sort()).toEqual(["darwin-arm64", "linux-arm64", "linux-x64"]);
+  it("declares verified native targets for macOS and Linux and rejects win32", () => {
+    expect(Object.keys(ANTIGRAVITY_DISTRIBUTION_PINS).sort()).toEqual(["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"]);
     for (const target of Object.keys(ANTIGRAVITY_DISTRIBUTION_PINS)) {
       const [platform, architecture] = target.split("-");
       expect(isAntigravityNativeTarget(platform, architecture)).toBe(true);
     }
-    expect(isAntigravityNativeTarget("darwin", "x64")).toBe(false);
+    expect(isAntigravityNativeTarget("win32", "x64")).toBe(false);
   });
 
   it.each([
@@ -67,15 +67,14 @@ describe("released Antigravity installation remains cryptographically verified",
     profileDigest: profile.commandDigest, nativeClosureDigest: `sha256:${ANTIGRAVITY_DISTRIBUTION_PINS["darwin-arm64"].closureSha256}`,
     platform: "darwin" as const, architecture: "arm64" as const, expiresAt: Date.now() + 60_000, runId: "run-candidate", normalizedSessionId: "session-candidate" });
 
-  it.each([["darwin", "arm64", "darwin-arm64", []], ["linux", "x64", "linux-x64", ["--uid="]]] as const)("delegates the released runtime on %s-%s to the exact complete native closure verifier", async (platform, arch, target, fixedArguments) => {
-    if (process.platform !== platform || process.arch !== arch) return;
+  it.skipIf(!isAntigravityNativeTarget(process.platform, process.arch))("delegates released Antigravity to the exact complete native closure verifier without a candidate grant", async () => {
     const native = { commandDigest: "native-closure-verifier-result" } as integrity.VerifiedAcpxInstallation;
     vi.mocked(integrity.verifyNativeAcpxInstallation).mockResolvedValue(native);
     const result = await verifyAcpxProfileInstallation(profile);
     expect(result.commandDigest).toBe(profile.commandDigest);
     expect(integrity.verifyNativeAcpxInstallation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      expectedClosureSha256: ANTIGRAVITY_DISTRIBUTION_PINS[target].closureSha256,
-      executable: "agy_acp_server.par", fixedArguments: [...fixedArguments],
+      expectedClosureSha256: ANTIGRAVITY_DISTRIBUTION_PINS[`${process.platform}-${process.arch}` as keyof typeof ANTIGRAVITY_DISTRIBUTION_PINS].closureSha256,
+      executable: "agy", fixedArguments: ["acp"],
     }));
   });
 

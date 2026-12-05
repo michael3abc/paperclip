@@ -362,14 +362,13 @@ describe("Google local sign-in service admission", () => {
 });
 
 describe("Google remote-browser redirect submission", () => {
-  const ADDRESS = "http://127.0.0.1:18973/?state=state-canary&code=code-canary";
+  const ADDRESS = "https://antigravity.google/oauth-callback?state=state-canary&code=code-canary";
   // Starting the attempt logs its own activity; only the submission is asserted here.
   async function redirectFixture() { const f = await fixture(); mocks.activity.mockClear(); return f; }
   const live = () => ({ status: "waiting_for_user", expiresAt: new Date(Date.now() + 60_000) });
-  class AntigravityRedirectError extends Error { constructor(message: string) { super(message); this.name = "AntigravityRedirectError"; } }
 
-  it("replays the pasted address through the live attempt once and logs only the provider", async () => {
-    const f = await redirectFixture(); const submit = vi.fn(async () => undefined); f.browser.submitCode = submit;
+  it("submits the pasted callback through the live attempt once and logs only the provider", async () => {
+    const f = await redirectFixture(); const submit = vi.fn(async () => undefined); f.browser.submitRedirect = submit;
     f.db.selections.push([live()]);
     await f.service.submitRedirect("company", "user", f.attempt.sessionId, ADDRESS);
     expect(submit).toHaveBeenCalledOnce(); expect(submit).toHaveBeenCalledWith(ADDRESS);
@@ -381,7 +380,7 @@ describe("Google remote-browser redirect submission", () => {
   });
 
   it("is not found for another user, company or adapter (empty authorization selection)", async () => {
-    const f = await redirectFixture(); const submit = vi.fn(); f.browser.submitCode = submit;
+    const f = await redirectFixture(); const submit = vi.fn(); f.browser.submitRedirect = submit;
     f.db.selections.push([]);
     await expect(f.service.submitRedirect("company", "other-user", f.attempt.sessionId, ADDRESS)).rejects.toMatchObject({ status: 404 });
     expect(submit).not.toHaveBeenCalled(); expect(mocks.activity).not.toHaveBeenCalled();
@@ -393,7 +392,7 @@ describe("Google remote-browser redirect submission", () => {
     ["expired", { status: "waiting_for_user", expiresAt: new Date(Date.now() - 1) }],
     ["without a deadline", { status: "waiting_for_user", expiresAt: null }],
   ])("refuses a %s attempt without touching the browser", async (_label, row) => {
-    const f = await redirectFixture(); const submit = vi.fn(); f.browser.submitCode = submit;
+    const f = await redirectFixture(); const submit = vi.fn(); f.browser.submitRedirect = submit;
     f.db.selections.push([row]);
     await expect(f.service.submitRedirect("company", "user", f.attempt.sessionId, ADDRESS)).rejects.toMatchObject({ status: 422 });
     expect(submit).not.toHaveBeenCalled(); expect(mocks.activity).not.toHaveBeenCalled();
@@ -401,9 +400,9 @@ describe("Google remote-browser redirect submission", () => {
   });
 
   it.each([
-    ["no live browser process", (browser: LocalBrowserLoginState) => { delete browser.submitCode; }],
-    ["a finished sign-in", (browser: LocalBrowserLoginState) => { browser.submitCode = vi.fn(); browser.outcome = "success"; }],
-    ["no authorization address yet", (browser: LocalBrowserLoginState) => { browser.submitCode = vi.fn(); delete browser.authorizationUrl; }],
+    ["no live browser process", (browser: LocalBrowserLoginState) => { delete browser.submitRedirect; }],
+    ["a finished sign-in", (browser: LocalBrowserLoginState) => { browser.submitRedirect = vi.fn(); browser.outcome = "success"; }],
+    ["no authorization address yet", (browser: LocalBrowserLoginState) => { browser.submitRedirect = vi.fn(); delete browser.authorizationUrl; }],
   ])("refuses %s", async (_label, mutate) => {
     const f = await redirectFixture(); mutate(f.browser);
     f.db.selections.push([live()]);
@@ -412,15 +411,15 @@ describe("Google remote-browser redirect submission", () => {
     f.release();
   });
 
-  it("maps a runner redirect error to its fixed 422 message and keeps the attempt open for another paste", async () => {
+  it("maps a runner redirect error to a safe 422 message and keeps the attempt open for another paste", async () => {
     const f = await redirectFixture();
-    const submit = vi.fn().mockRejectedValueOnce(new AntigravityRedirectError("That address belongs to a different sign-in attempt. Start sign-in again and use the new Google window.")).mockResolvedValueOnce(undefined);
-    f.browser.submitCode = submit;
+    const submit = vi.fn().mockRejectedValueOnce(new Error("That address belongs to a different sign-in attempt. Start sign-in again and use the new Google window.")).mockResolvedValueOnce(undefined);
+    f.browser.submitRedirect = submit;
     f.db.selections.push([live()]);
     const failure = await f.service.submitRedirect("company", "user", f.attempt.sessionId, ADDRESS).catch((error: any) => error);
-    expect(failure).toMatchObject({ status: 422, message: expect.stringContaining("different sign-in attempt"), details: { code: "ai_connection_redirect_rejected" } });
+    expect(failure).toMatchObject({ status: 422, message: "The sign-in could not be completed on the server. Start sign-in again.", details: { code: "ai_connection_redirect_rejected" } });
     expect(mocks.activity).not.toHaveBeenCalled();
-    expect(f.browser.submitCode).toBe(submit);
+    expect(f.browser.submitRedirect).toBe(submit);
     f.db.selections.push([live()]);
     await f.service.submitRedirect("company", "user", f.attempt.sessionId, ADDRESS);
     expect(submit).toHaveBeenCalledTimes(2); expect(mocks.activity).toHaveBeenCalledOnce();
@@ -428,7 +427,7 @@ describe("Google remote-browser redirect submission", () => {
   });
 
   it("never reflects an unexpected failure's text", async () => {
-    const f = await redirectFixture(); f.browser.submitCode = vi.fn().mockRejectedValue(new Error("boom " + ADDRESS));
+    const f = await redirectFixture(); f.browser.submitRedirect = vi.fn().mockRejectedValue(new Error("boom " + ADDRESS));
     f.db.selections.push([live()]);
     const failure = await f.service.submitRedirect("company", "user", f.attempt.sessionId, ADDRESS).catch((error: any) => error);
     expect(failure).toMatchObject({ status: 422 });

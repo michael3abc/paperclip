@@ -183,7 +183,7 @@ import {
       expect((await request(app).get(route)).body).toBeNull();
       const created = await request(app).post(route);
       expect(created.status, JSON.stringify(created.body)).toBe(200);
-      expect(created.body).toMatchObject({ projectId, conversationAgentId: pmId, conversationUserId: "local-board", parentId: null });
+      expect(created.body).toMatchObject({ projectId, scope: "chat", conversationAgentId: pmId, conversationUserId: "local-board", parentId: null });
       await db.update(issues).set({ projectId: null }).where(eq(issues.id, created.body.id));
       expect((await request(app).get(route)).body.projectId).toBeNull();
       const adopted = await request(app).post(route);
@@ -213,7 +213,7 @@ import {
       const second = concurrent[0].body;
       const [comment] = await db.insert(issueComments).values({ companyId, issueId: second.id, body: "Keep this history", authorUserId: "local-board" }).returning();
       const { document } = await documentService(db).upsertIssueDocument({ issueId: second.id, key: "plan", title: "Plan", format: "markdown", body: "Keep this plan" });
-      expect(second).toMatchObject({ conversationSlot: 2, conversationAgentId: mainId });
+      expect(second).toMatchObject({ scope: "chat", conversationSlot: 2, conversationAgentId: mainId });
       const third = await request(app).post(`${route}/3`);
       expect(third.status).toBe(200);
       const excess = await request(app).post(`${route}/4`);
@@ -228,7 +228,7 @@ import {
       expect((await request(app).post(`${route}/4`)).status).toBe(409);
       const closed = await request(app).post(`${route}/2/close`);
       expect(closed.status, JSON.stringify(closed.body)).toBe(200);
-      expect(await issueService(db).getById(second.id)).toMatchObject({ status: "done", conversationAgentId: null,
+      expect(await issueService(db).getById(second.id)).toMatchObject({ status: "done", scope: "board", conversationAgentId: null,
         conversationUserId: null, conversationState: null, conversationSlot: 2, assigneeAgentId: mainId });
       expect(await db.select().from(issueComments).where(eq(issueComments.id, comment.id))).toHaveLength(1);
       expect((await documentService(db).getIssueDocumentByKey(second.id, "plan"))?.id).toBe(document.id);

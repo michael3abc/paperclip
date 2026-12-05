@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "@paperclipai/db";
-import { agents, agentWakeupRequests, companies, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, heartbeatRunEvents, heartbeatRuns, issueComments, issueThreadInteractions, projects, issues, activityLog, projectWorkspaces } from "@paperclipai/db";
+import { agents, agentWakeupRequests, companies, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, executionWorkspaces, heartbeatRunEvents, heartbeatRuns, issueComments, issueThreadInteractions, projects, issues, activityLog, projectWorkspaces } from "@paperclipai/db";
 import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { writePaperclipSkillSyncPreference } from "@paperclipai/adapter-utils/server-utils";
@@ -12,6 +12,7 @@ import * as legacy from "../heartbeat.js";
 import { createHeartbeatRunState } from "./run-state.js";
 import { pendingCaseHandoffForRun } from "./case-handoff-lifecycle.js";
 import * as extracted from "./retries.js";
+import { REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE } from "../remote-workspace-writer-hold.js";
 import type { HeartbeatRetryDependencies } from "./retries.js";
 
 type Run = typeof heartbeatRuns.$inferSelect;
@@ -363,6 +364,45 @@ describePostgres("heartbeat retry module database wiring", () => {
       await db.delete(issues).where(eq(issues.companyId, companyId));
       await db.delete(projectWorkspaces).where(eq(projectWorkspaces.companyId, companyId));
       await db.delete(projects).where(eq(projects.companyId, companyId));
+    }
+  });
+
+  it.each(["running", "failed"] as const)("fork retries a workspace setup failure as soon as its %s writer ends", async writerStatus => {
+    const { run, agent, issue, companyId } = await fixture();
+    const [writer] = await db.insert(heartbeatRuns).values({ companyId, agentId: agent.id, scopeKind: "issue", issueId: issue.id,
+      createdAt: new Date(now.getTime() - 9 * 3_600_000), startedAt: new Date(now.getTime() - 9 * 3_600_000),
+      lastOutputAt: new Date(now.getTime() - 9 * 3_600_000),
+      status: writerStatus, errorCode: "native_finalization_superseded", finishedAt: new Date(now.getTime() - 9 * 3_600_000),
+      contextSnapshot: { issueId: issue.id } }).returning();
+    const remoteWorkspace = { schema: "paperclip.remote-workspace.v1", epoch: 3, snapshotId: randomUUID(), source: { kind: "empty" },
+      writerRunId: writer!.id, dirty: true, location: null };
+    const [workspace] = await db.insert(executionWorkspaces).values({ companyId, sourceIssueId: issue.id, name: "Task workspace",
+      mode: "isolated_workspace", strategyType: "project_primary", status: "active", providerType: "cloud_sandbox",
+      metadata: { remoteWorkspace } }).returning();
+    try {
+      await db.update(issues).set({ executionWorkspaceId: workspace!.id }).where(eq(issues.id, issue.id));
+      const [failed] = await db.update(heartbeatRuns).set({ errorCode: "setup_failed", error: REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE })
+        .where(eq(heartbeatRuns.id, run.id)).returning();
+      const { retries } = boundRetries();
+      if (writerStatus === "running") {
+        expect(await retries.scheduleBoundedRetryForRun(failed!, agent, { now }))
+          .toMatchObject({ outcome: "not_scheduled", errorCode: "remote_workspace_writer_pending", issueId: issue.id });
+        expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, run.id))).toEqual([]);
+        await db.update(heartbeatRuns).set({ status: "failed", finishedAt: now }).where(eq(heartbeatRuns.id, writer!.id));
+      }
+      // Fork-adapted: terminal writer status admits the retry before physical cleanup.
+      expect(await retries.scheduleBoundedRetryForRun(failed!, agent, { now })).toMatchObject({ outcome: "scheduled" });
+      const beforeCleanup = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, run.id));
+      expect(beforeCleanup).toHaveLength(1);
+      await db.update(executionWorkspaces).set({ metadata: { remoteWorkspace: { ...remoteWorkspace, epoch: 4, writerRunId: null, dirty: false } } })
+        .where(eq(executionWorkspaces.id, workspace!.id));
+      await retries.scheduleBoundedRetryForRun(failed!, agent, { now });
+      // Fork-adapted: later hold cleanup cannot schedule a duplicate successor.
+      expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, run.id))).map(row => row.id))
+        .toEqual(beforeCleanup.map(row => row.id));
+    } finally {
+      await db.update(issues).set({ executionWorkspaceId: null }).where(eq(issues.id, issue.id));
+      await db.delete(executionWorkspaces).where(eq(executionWorkspaces.companyId, companyId));
     }
   });
 

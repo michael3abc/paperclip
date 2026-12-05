@@ -233,6 +233,8 @@ export type IssueReviewPolicy = (typeof ISSUE_REVIEW_POLICIES)[number];
  */
 export const ISSUE_WORK_MODES = ["standard", "ask", "planning", "native_plan", "skill_test"] as const;
 export type IssueWorkMode = (typeof ISSUE_WORK_MODES)[number];
+export const ISSUE_SCOPES = ["board", "channel", "agent", "chat"] as const;
+export type IssueScope = (typeof ISSUE_SCOPES)[number];
 export const ISSUE_HARNESS_KINDS = ["skill_test"] as const;
 export type IssueHarnessKind = (typeof ISSUE_HARNESS_KINDS)[number];
 export const MAX_ISSUE_REQUEST_DEPTH = 1024;
@@ -426,6 +428,7 @@ export const RESPONSIBILITY_STATUS_UPDATE_ORIGIN_KIND = "responsibility_status_u
  */
 export const RESPONSIBILITY_DASHBOARD_ORIGIN_KIND = "responsibility_dashboard";
 export const ONBOARDING_CHAT_ORIGIN_KIND = "onboarding_chat";
+export const ONBOARDING_WELCOME_CHOICE_KEY_PREFIX = "onboarding-welcome-choice:";
 
 export const ISSUE_ORIGIN_KINDS = [
   "manual",

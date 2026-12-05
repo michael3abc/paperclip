@@ -2,6 +2,7 @@ import { claimAdapterSessionAuthority } from "../adapter-session-authority.js";
 import { recordChatInputDispatch } from "./chat-input-provenance.js";
 import { appendHeartbeatRunEvent } from "../heartbeat-run-events.js";
 import { verifyMainBlockerRun } from "../recovery/main-blocker.js";
+import type { NativeTaskSessionPublicationContext } from "../native-runtime/native-task-session-publication.js";
 import { readClaimedNativeStopRecovery } from "../native-runtime/native-cancellation-request.js";
 import { readDecisionDelegation } from "../delegated-decision-policy.js";
 import { requestLegacyRuntimeDecision } from "../native-runtime/legacy-runtime-decision-bridge.js";
@@ -218,6 +219,7 @@ export interface HeartbeatRuntimeExecutionInput {
   effects: {
     onUsageCaptureReady: (persistFailure: () => Promise<void>) => void;
     onNativeDispatchStarted: () => void;
+    onTaskSessionPublicationReady: (context: NativeTaskSessionPublicationContext | undefined) => void;
     onLegacyAdapterEntered: () => void;
     onWorkspaceRestoreFailure: (evidence: Record<string, unknown>) => void;
     onProviderResourceDisposition: (disposition: ProviderResourceDisposition) => void;
@@ -647,6 +649,7 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
             ),
           }
         : undefined;
+      input.effects.onTaskSessionPublicationReady(taskSessionPublication);
       const nativeDispatchAtMs = Date.now();
       const runCreatedAtMs = run.createdAt.getTime();
       const runStartedAtMs = (run.startedAt ?? run.createdAt).getTime();

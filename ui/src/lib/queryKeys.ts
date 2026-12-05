@@ -20,6 +20,8 @@ export const queryKeys = {
       ["agent-chats", companyId, userId] as const,
     detail: (companyId: string | null, userId: string | null, agentId: string | undefined, slot = 1) =>
       ["agent-chat", companyId, userId, agentId, slot] as const,
+    byRef: (companyId: string | null, userId: string | null, agentRef: string | undefined, slot = 1) =>
+      ["agent-chat", "by-ref", companyId, userId, agentRef, slot] as const,
   },
   companies: {
     /**

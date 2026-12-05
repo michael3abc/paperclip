@@ -32,6 +32,12 @@ once: workspace, holders, slots, retirement and the next run. Native-stop
 verification, stop evidence and cleanup receipts are collected best-effort in the
 background and never block admission, dispatch, retirement or another run.
 Owner Recheck may still inspect a cancelled run; it is diagnostic only.
+A terminal remote writer also releases its admission hold before save/lease cleanup.
+Legacy stranded-work escalations attributable only to that writer are settled
+and owe one durable continuation; the later cleanup/released-writer pass does not
+owe another. Explicit Owner decisions, pauses/cancellation, task dependencies,
+newer runs and board-owned export recovery for accepted unsaved files retain
+their independent controls. Gate release never deletes the retained dirty root.
 Saved-message recovery follows the same rule: a terminal native source does not
 need a committed finalization record. Preserve missing or failed finalization
 evidence while the next authorized input passes normal admission.

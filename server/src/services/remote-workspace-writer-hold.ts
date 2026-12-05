@@ -1,7 +1,7 @@
-import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { environmentLeases, executionWorkspaces, heartbeatRuns, issueRecoveryActions, issues, nativeRunFinalizations,
   workspaceOperations, type Db } from "@paperclipai/db";
-import { remoteWorkspaceRunReferenceSchema, type RemoteWorkspaceAuthority } from "@paperclipai/shared";
+import { readRemoteWorkspaceAuthority, remoteWorkspaceRunReferenceSchema, type RemoteWorkspaceAuthority } from "@paperclipai/shared";
 import { adapterExecutionControls } from "./adapter-execution-control.js";
 import { hasRecoveredCleanupStopReceipt, hasRemoteTerminationReceipt, resolveRemoteTerminationLease } from "./remote-execution-termination.js";
 import { canonicalExecutionUuid } from "./execution-identity.js";
@@ -86,6 +86,7 @@ export function runOwnerFenceHeldSql() {
 
 /** The setup error a run gets when reservation refuses a remote workspace hold. */
 export const REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE = "The workspace still has an unfinished writer or save operation.";
+export const REMOTE_WORKSPACE_WRITER_PENDING_CODE = "remote_workspace_writer_pending";
 
 type RemoteWorkspaceWriterHold = Awaited<ReturnType<typeof readRemoteWorkspaceWriterHold>>;
 
@@ -104,8 +105,8 @@ export function remoteWorkspaceHoldRefusesStart(hold: RemoteWorkspaceWriterHold,
 
 /**
  * Who still holds a remote workspace through its recorded writer run, other
- * than `runId`. A running writer holds it. An ended writer keeps holding it
- * until its save and sandbox release settle. `unattributed` is a hold whose
+ * than `runId`. A running writer holds it. A terminal writer releases its gate immediately;
+ * an explicit board preservation hold or accepted unsaved result stays protected. `unattributed` is a hold whose
  * writer cannot be named (no run or task); `free` means another run may
  * become the writer. Workspace reservation and the parked workspace wait read
  * this one rule, so a wait never ends before reservation would succeed.
@@ -124,6 +125,20 @@ export async function readRemoteWorkspaceWriterHold(tx: Db, input: {
     finishedAt: heartbeatRuns.finishedAt, ownerFenceHeld: runOwnerFenceHeldSql(),
   }).from(heartbeatRuns).where(and(
     eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, authority.writerRunId)));
+  if (prior && TERMINAL_RUN_STATUSES.includes(prior.status)) {
+    // Liveness-first: a terminal writer is not an admission gate. Keep explicit
+    // board-owned preservation and accepted unsaved results separate from it.
+    const [finalizer] = authority.dirty ? await tx.select({ phase: nativeRunFinalizations.phase,
+      resultId: nativeRunFinalizations.resultId }).from(nativeRunFinalizations).where(and(
+      eq(nativeRunFinalizations.companyId, companyId), eq(nativeRunFinalizations.runId, authority.writerRunId))) : [];
+    const boardHolds = authority.dirty ? await tx.select({ status: issueRecoveryActions.status,
+      evidence: issueRecoveryActions.evidence }).from(issueRecoveryActions).where(and(
+      eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.ownerType, "board"),
+      or(sql`${issueRecoveryActions.evidence}->>'runId' = ${authority.writerRunId}`,
+        sql`${issueRecoveryActions.evidence}->>'sourceRunId' = ${authority.writerRunId}`))) : [];
+    if (!(finalizer?.resultId && finalizer.phase !== "committed")
+      && !writerHasBlockingHold(boardHolds, authority.writerRunId)) return { kind: "free" };
+  }
   const writerIssueId = prior ? prior.nativeIssueId ?? prior.issueId ?? prior.contextIssueId : null;
   const [writerIssue] = writerIssueId ? await tx.select({ id: issues.id, identifier: issues.identifier }).from(issues)
     .where(and(eq(issues.companyId, companyId), eq(issues.id, canonicalExecutionUuid(sql`${writerIssueId}::text`)))) : [];
@@ -165,6 +180,35 @@ export async function readRemoteWorkspaceWriterHold(tx: Db, input: {
     } };
   }
   return { kind: "unattributed" };
+}
+
+export async function failedRunWorkspaceHoldRefusesStart(tx: Db, run: {
+  id: string; companyId: string; errorCode: string | null; error: string | null;
+  issueId?: string | null; contextSnapshot?: unknown;
+}, now = Date.now()): Promise<boolean> {
+  if (run.errorCode !== "setup_failed" || run.error !== REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE) return false;
+  const snapshot = object(run.contextSnapshot);
+  const issueId = uuid(run.issueId) ?? uuid(snapshot.issueId) ?? uuid(snapshot.taskId);
+  if (!issueId) return false;
+  const [row] = await tx.select({ metadata: executionWorkspaces.metadata }).from(issues)
+    .innerJoin(executionWorkspaces, and(eq(executionWorkspaces.companyId, issues.companyId),
+      eq(executionWorkspaces.id, issues.executionWorkspaceId)))
+    .where(and(eq(issues.companyId, run.companyId), eq(issues.id, issueId)));
+  const authority = row ? readRemoteWorkspaceAuthority(row.metadata as Record<string, unknown> | null) : null;
+  if (!authority) return false;
+  return remoteWorkspaceHoldRefusesStart(await readRemoteWorkspaceWriterHold(tx, { companyId: run.companyId, authority, runId: run.id }), now);
+}
+
+export async function agentTaskWorkspaceHoldRefusesStart(tx: Db, input: {
+  companyId: string; issueId: string; agentId: string;
+}, now = Date.now()): Promise<boolean> {
+  const [latest] = await tx.select({ id: heartbeatRuns.id, companyId: heartbeatRuns.companyId, errorCode: heartbeatRuns.errorCode,
+    error: heartbeatRuns.error, contextSnapshot: heartbeatRuns.contextSnapshot }).from(heartbeatRuns)
+    .where(and(eq(heartbeatRuns.companyId, input.companyId), eq(heartbeatRuns.agentId, input.agentId),
+      sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${input.issueId}`))
+    .orderBy(desc(heartbeatRuns.createdAt)).limit(1);
+  if (!latest) return false;
+  return failedRunWorkspaceHoldRefusesStart(tx, { ...latest, issueId: input.issueId }, now);
 }
 
 /**

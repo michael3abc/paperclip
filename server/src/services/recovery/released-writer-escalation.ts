@@ -1,8 +1,9 @@
 import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
-import { executionWorkspaces, heartbeatRuns, issueRecoveryActions, issues, statusDecisions, type Db } from "@paperclipai/db";
+import { agents, projects, executionWorkspaces, heartbeatRuns, issueRecoveryActions, issues, statusDecisions, type Db } from "@paperclipai/db";
 import { readRemoteWorkspaceAuthority } from "@paperclipai/shared";
 import { logger } from "../../middleware/logger.js";
 import { persistActivity, publishActivity } from "../activity-log.js";
+import { isDeliberateRunCancellation } from "../automatic-retry-authority.js";
 import { issueService } from "../issues.js";
 import { readRemoteWorkspaceWriterHold, releaseSupersededRemoteWorkspaceWriter, REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE } from "../remote-workspace-writer-hold.js";
 import { notifyStatusCardIssueChange } from "../status-card-notifications.js";
@@ -53,7 +54,7 @@ export async function continueTasksAfterWorkspaceWriterReleased(db: Db, wake: Re
         eq(issueRecoveryActions.kind, STRANDED_KIND), inArray(issueRecoveryActions.status, ["active", "escalated"]),
         sql`${issueRecoveryActions.evidence}->>'routingPolicy' = ${BOARD_ESCALATION_POLICY}`,
         sql`${issueRecoveryActions.evidence}->>'latestRunErrorCode' = 'setup_failed'`,
-        eq(issues.status, "blocked"), isNull(issues.hiddenAt), isNull(issues.assigneeUserId),
+        inArray(issues.status, ["blocked", "in_progress"]), isNull(issues.hiddenAt), isNull(issues.assigneeUserId),
         sql`${issues.assigneeAgentId} is not null`, sql`${issues.executionWorkspaceId} is not null`,
       )).orderBy(asc(issueRecoveryActions.id)).limit(PAGE_SIZE);
     for (const candidate of candidates) {
@@ -80,10 +81,18 @@ async function continueOne(tx: Db, input: { actionId: string; companyId: string;
   const [issue] = await tx.select().from(issues).where(and(eq(issues.companyId, input.companyId), eq(issues.id, input.issueId))).for("update");
   const [action] = await tx.select().from(issueRecoveryActions).where(and(eq(issueRecoveryActions.companyId, input.companyId),
     eq(issueRecoveryActions.id, input.actionId))).for("update");
-  if (!issue || !action || issue.status !== "blocked" || issue.hiddenAt || issue.assigneeUserId || !issue.assigneeAgentId
+  if (!issue || !action || !["blocked", "in_progress"].includes(issue.status) || issue.hiddenAt || issue.assigneeUserId || !issue.assigneeAgentId
     || !issue.executionWorkspaceId || action.sourceIssueId !== issue.id || action.kind !== STRANDED_KIND
     || !["active", "escalated"].includes(action.status) || action.ownerType !== "board"
     || action.evidence.routingPolicy !== BOARD_ESCALATION_POLICY) return null;
+  const [assignee] = await tx.select({ status: agents.status, holds: agents.lifecycleHolds }).from(agents)
+    .where(and(eq(agents.companyId, input.companyId), eq(agents.id, issue.assigneeAgentId)));
+  if (!assignee || ["paused", "terminated", "pending_approval"].includes(assignee.status) || assignee.holds.includes("manual")) return null;
+  if (issue.projectId) {
+    const [project] = await tx.select({ status: projects.status, archivedAt: projects.archivedAt }).from(projects)
+      .where(and(eq(projects.companyId, input.companyId), eq(projects.id, issue.projectId)));
+    if (!project || project.status === "paused" || project.archivedAt) return null;
+  }
   const latestRunId = action.evidence.latestRunId;
   if (typeof latestRunId !== "string") return null;
   const [run] = await tx.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, input.companyId),
@@ -99,18 +108,18 @@ async function continueOne(tx: Db, input: { actionId: string; companyId: string;
     // Each binding has its own (company, task, created) index.
     or(eq(heartbeatRuns.issueId, issue.id), sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issue.id}::text`)))
     .limit(1);
-  if (newer) return null;
+  if (newer || isDeliberateRunCancellation(run)) return null;
   // The Blocked status belongs to this escalation: set after that run, and no blocker keeps it.
   const blockedAt = issue.blockedTransitionAt?.getTime();
-  if (blockedAt === undefined || !run.finishedAt || blockedAt < run.finishedAt.getTime() - 1_000
-    || blockedAt > action.updatedAt.getTime() + BLOCK_OWNERSHIP_SLACK_MS) return null;
+  if (issue.status === "blocked" && (blockedAt === undefined || !run.finishedAt || blockedAt < run.finishedAt.getTime() - 1_000
+    || blockedAt > action.updatedAt.getTime() + BLOCK_OWNERSHIP_SLACK_MS)) return null;
   // A status decision after the block owns the status now, unless it only kept
   // the block it found (a late result never decides a status it did not set).
   if (issue.lastStatusDecisionId) {
     const [decision] = await tx.select({ createdAt: statusDecisions.createdAt, fromStatus: statusDecisions.fromStatus,
       toStatus: statusDecisions.toStatus }).from(statusDecisions).where(and(
       eq(statusDecisions.companyId, input.companyId), eq(statusDecisions.id, issue.lastStatusDecisionId)));
-    if (!decision || decision.createdAt.getTime() >= blockedAt
+    if (!decision || decision.createdAt.getTime() >= (blockedAt ?? action.updatedAt.getTime())
       && !(decision.fromStatus === "blocked" && decision.toStatus === "blocked")) return null;
   }
   // The shared dependency rule: any blocker that still forbids work keeps the task blocked.

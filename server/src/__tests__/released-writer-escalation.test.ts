@@ -13,8 +13,8 @@ import { createStorageService } from "../storage/service.js";
 import { createReusableLeaseHandoff } from "../services/environment-lease-handoff.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { remoteTerminationReceipt } from "../services/remote-execution-termination.js";
-import { readRemoteWorkspaceWriterHold, REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE, remoteWorkspaceHoldRefusesStart }
-  from "../services/remote-workspace-writer-hold.js";
+import { agentTaskWorkspaceHoldRefusesStart, readRemoteWorkspaceWriterHold, releaseSupersededRemoteWorkspaceWriter, REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE,
+  remoteWorkspaceHoldRefusesStart } from "../services/remote-workspace-writer-hold.js";
 import { REMOTE_WORKSPACE_ABANDONED_EPOCH_SCHEMA } from "../services/remote-workspace-epoch-abandonment.js";
 import { reserveRemoteWorkspace } from "../services/remote-workspaces.js";
 import { continueTasksAfterWorkspaceWriterReleased, RELEASED_WORKSPACE_WRITER_OUTCOME }
@@ -149,25 +149,57 @@ describePostgres("a task stranded behind its own workspace's ended writer", () =
   const action = async (id: string) => (await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, id)))[0]!;
   const wakesFor = (issueId: string) => wakes.filter(wake => (wake.options.payload as { issueId?: string }).issueId === issueId);
 
-  it("continues the task once the hold is released, settling the board escalation", async () => {
+  it("fork: a terminal writer releases its gate and crash recovery creates only one continuation", async () => {
+    const f = await seedStrandedTask();
+    const workspace = (await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, f.workspaceId)))[0]!;
+    // Fork-adapted: a terminal run releases its gate before save/lease cleanup completes.
+    expect(await readRemoteWorkspaceWriterHold(db, { companyId: f.companyId,
+      authority: readRemoteWorkspaceAuthority(workspace.metadata)! })).toEqual({ kind: "free" });
+    const wake = vi.fn(async (agentId: string, options: any) => {
+      const [run] = await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId,
+        issueId: f.task.id, status: "queued", contextSnapshot: options.contextSnapshot }).returning();
+      await db.insert(agentWakeupRequests).values({ companyId: f.companyId, agentId, source: "automation",
+        reason: options.reason, status: "completed", runId: run!.id, payload: options.payload });
+      return { id: run!.id };
+    });
+    expect((await continueTasksAfterWorkspaceWriterReleased(db, wake as never, { companyId: f.companyId })).continued).toEqual([f.task.id]);
+    // Fork-adapted: no system block or board escalation remains solely for the ended writer.
+    expect(await issue(f.task.id)).toMatchObject({ status: "todo" });
+    const resolved = await action(f.actionId);
+    expect(resolved).toMatchObject({ status: "resolved", ownerType: "system", resolutionNote: RELEASED_WORKSPACE_WRITER_OUTCOME });
+    expect(wake).toHaveBeenCalledOnce();
+    // Simulate a crash after the wake/run commit but before its delivery marker.
+    await db.update(issueRecoveryActions).set({ evidence: { ...resolved.evidence,
+      releasedWorkspaceWriter: { ...(resolved.evidence.releasedWorkspaceWriter as Record<string, unknown>), wake: "pending" } } })
+      .where(eq(issueRecoveryActions.id, f.actionId));
+    await f.releaseWriter();
+    const restarted = () => continueTasksAfterWorkspaceWriterReleased(db, wake as never, { companyId: f.companyId });
+    expect((await restarted()).continued).toEqual([]);
+    expect((await restarted()).continued).toEqual([]);
+    expect(wake).toHaveBeenCalledOnce();
+    const runs = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.issueId, f.task.id), eq(heartbeatRuns.status, "queued")));
+    expect(runs).toHaveLength(1);
+    const requests = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
+    expect(requests).toHaveLength(1);
+    expect((await action(f.actionId)).evidence).toMatchObject({ releasedWorkspaceWriter: { wake: "delivered" } });
+    // No dirty files or workspace metadata were deleted to release the gate.
+    const preserved = (await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, f.workspaceId)))[0]!;
+    expect(readRemoteWorkspaceAuthority(workspace.metadata)!.dirty).toBe(true);
+    expect(readRemoteWorkspaceAuthority(preserved.metadata)!.snapshotId).toBe(readRemoteWorkspaceAuthority(workspace.metadata)!.snapshotId);
+  }, 60_000);
+
+  it("fork: continues the task when its writer ends, settling the board escalation before cleanup", async () => {
     const f = await seedStrandedTask();
     const workspaceBefore = (await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, f.workspaceId)))[0];
 
-    // While the ended run still holds the workspace, nothing moves: a new run could only fail setup again.
+    // Fork-adapted: an ended writer cannot leave a system block or board escalation.
     expect(await scheduledRecoveryPass(f.companyId)).toBe(true);
-    expect(await issue(f.task.id)).toMatchObject({ status: "blocked" });
-    expect(await action(f.actionId)).toMatchObject({ status: "active", ownerType: "board" });
-    expect(wakesFor(f.task.id)).toEqual([]);
-    expect((await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, f.workspaceId)))[0]).toEqual(workspaceBefore);
-
-    await f.releaseWriter();
-    expect(await scheduledRecoveryPass(f.companyId)).toBe(true);
-
     expect(await issue(f.task.id)).toMatchObject({ status: "todo", blockedTransitionAt: null, executionWorkspaceId: f.workspaceId });
+    expect((await db.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, f.workspaceId)))[0]).toEqual(workspaceBefore);
     const resolved = await action(f.actionId);
     expect(resolved).toMatchObject({ status: "resolved", outcome: "restored", ownerType: "system",
       resolutionNote: RELEASED_WORKSPACE_WRITER_OUTCOME, returnOwnerAgentId: f.agentId });
-    expect(resolved.evidence).toMatchObject({ releasedWorkspaceWriter: { wake: "delivered", workspaceEpoch: 4 } });
+    expect(resolved.evidence).toMatchObject({ releasedWorkspaceWriter: { wake: "delivered", workspaceEpoch: 3 } });
     expect(String(resolved.nextAction)).not.toMatch(adminText);
     // The assignee is woken exactly once; its run resumes normally in the same workspace.
     expect(wakesFor(f.task.id)).toHaveLength(1);
@@ -179,10 +211,56 @@ describePostgres("a task stranded behind its own workspace's ended writer", () =
     expect(notices.map(row => row.entityId)).toEqual([f.task.id]);
     expect(String(notices[0].details?.note)).not.toMatch(adminText);
 
-    // A later pass changes nothing.
+    // Fork-adapted: later physical cleanup does not owe a second continuation.
+    await f.releaseWriter();
     expect(await scheduledRecoveryPass(f.companyId)).toBe(false);
     expect((await continueTasksAfterWorkspaceWriterReleased(db, null, { companyId: f.companyId })).continued).toEqual([]);
     expect(wakesFor(f.task.id)).toHaveLength(1);
+  }, 60_000);
+
+  it("fork: the sweep repairs a writer-only legacy escalation as soon as its writer is terminal", async () => {
+    const f = await seedStrandedTask({ laterDecision: null });
+    const sweep = recoveryService(db, { enqueueWakeup: enqueueWakeup as never }).assignedWork;
+    // Fork-adapted: the terminal-writer continuation is immediately eligible, not left blocked.
+    expect(await sweep.checkIssue({ companyId: f.companyId, issueId: f.task.id }))
+      .toMatchObject({ outcome: "repaired", verdict: { reason: "recovery_block" } });
+    expect(await issue(f.task.id)).toMatchObject({ status: "todo" });
+    expect(await action(f.actionId)).toMatchObject({ status: "resolved", ownerType: "system" });
+    expect(wakesFor(f.task.id)).toHaveLength(1);
+    // Fork-adapted: cleanup and later passes cannot create a second continuation.
+    await f.releaseWriter();
+    expect(await scheduledRecoveryPass(f.companyId)).toBe(false);
+    expect(wakesFor(f.task.id)).toHaveLength(1);
+  }, 60_000);
+
+  it("fork: a reopened stranded task continues without rebuilding a board escalation", async () => {
+    const f = await seedStrandedTask({ laterDecision: null });
+    await db.update(issues).set({ status: "in_progress", blockedTransitionAt: null }).where(eq(issues.id, f.task.id));
+    // Fork-adapted: reopening cannot turn an ended writer into a new system block.
+    expect(await scheduledRecoveryPass(f.companyId)).toBe(true);
+    expect(await issue(f.task.id)).toMatchObject({ status: "todo" });
+    expect(await action(f.actionId)).toMatchObject({ status: "resolved", ownerType: "system" });
+    expect(wakesFor(f.task.id)).toHaveLength(1);
+    await f.releaseWriter();
+    await scheduledRecoveryPass(f.companyId);
+    expect(wakesFor(f.task.id)).toHaveLength(1);
+  }, 60_000);
+
+  it("holds an agent comment wake only while the agent's latest run failed on the hold that still refuses a start", async () => {
+    const f = await seedStrandedTask({ laterDecision: null });
+    // Fork-adapted: only a live writer defers the comment wake.
+    await db.update(heartbeatRuns).set({ status: "running", finishedAt: null }).where(eq(heartbeatRuns.id, f.writerRunId));
+    const refuses = (agentId = f.agentId) => agentTaskWorkspaceHoldRefusesStart(db, { companyId: f.companyId, issueId: f.task.id, agentId });
+    expect(await refuses()).toBe(true);
+    expect(await refuses(randomUUID())).toBe(false);
+
+    await f.releaseWriter();
+    expect(await refuses()).toBe(false);
+
+    const g = await seedStrandedTask({ laterDecision: null });
+    await db.insert(heartbeatRuns).values({ companyId: g.companyId, agentId: g.agentId, issueId: g.task.id, status: "succeeded",
+      finishedAt: new Date(), contextSnapshot: { issueId: g.task.id } });
+    expect(await agentTaskWorkspaceHoldRefusesStart(db, { companyId: g.companyId, issueId: g.task.id, agentId: g.agentId })).toBe(false);
   }, 60_000);
 
   it("delivers a wake that a crash left pending, and keeps backing off a refused one", async () => {
@@ -237,6 +315,29 @@ describePostgres("a task stranded behind its own workspace's ended writer", () =
       expect(await action(f.actionId), f.task.title).not.toMatchObject({ resolutionNote: RELEASED_WORKSPACE_WRITER_OUTCOME });
       expect(wakesFor(f.task.id)).toEqual([]);
     }
+  }, 60_000);
+
+  it.each(["Owner Stop", "cancelled task", "paused agent", "manual hold", "paused project"])("fork preserves %s while releasing a terminal writer", async control => {
+    const f = await seedStrandedTask();
+    if (control === "Owner Stop") {
+      const latest = String((await action(f.actionId)).evidence.latestRunId);
+      await db.update(heartbeatRuns).set({ resultJson: { cancelledByActorType: "user" } }).where(eq(heartbeatRuns.id, latest));
+    } else if (control === "cancelled task") {
+      await db.update(issues).set({ status: "cancelled" }).where(eq(issues.id, f.task.id));
+    } else if (control === "paused agent") {
+      await db.update(agents).set({ status: "paused", lifecycleHolds: ["manual"] }).where(eq(agents.id, f.agentId));
+    } else if (control === "manual hold") {
+      await db.update(agents).set({ lifecycleHolds: ["manual"] }).where(eq(agents.id, f.agentId));
+    } else {
+      const [project] = await db.insert(projects).values({ companyId: f.companyId, name: "Paused project", status: "paused" }).returning();
+      await db.update(issues).set({ projectId: project!.id }).where(eq(issues.id, f.task.id));
+    }
+    await scheduledRecoveryPass(f.companyId);
+    expect(await issue(f.task.id)).toMatchObject({ status: control === "cancelled task" ? "cancelled" : "blocked" });
+    // Fork-adapted: cancellation may retire the obsolete action, but never restore or wake the task.
+    if (control === "cancelled task") expect(await action(f.actionId)).not.toMatchObject({ resolutionNote: RELEASED_WORKSPACE_WRITER_OUTCOME });
+    else expect(await action(f.actionId)).toMatchObject({ status: "active" });
+    expect(wakesFor(f.task.id)).toEqual([]);
   }, 60_000);
 
   it("keeps a task whose setup failed for another reason", async () => {
@@ -394,14 +495,10 @@ describePostgres("a task stranded behind its own workspace's ended writer", () =
     await db.update(executionWorkspaces).set({ metadata: { remoteWorkspace: held } }).where(eq(executionWorkspaces.id, f.workspace.id));
 
     const hold = await readRemoteWorkspaceWriterHold(db, { companyId: f.company.id, authority: held, runId: f.run.id });
-    if (mode === "destroyed-tip") {
-      expect(hold).toEqual({ kind: "free" });
-      await expect(reserveRemoteWorkspace(f.input)).resolves.toMatchObject({ id: f.workspace.id });
-      expect(readRemoteWorkspaceAuthority((await f.readWorkspace()).metadata)).toMatchObject({ writerRunId: f.run.id, epoch: 4 });
-    } else {
-      expect(hold.kind).toBe("held");
-      await expect(reserveRemoteWorkspace(f.input)).rejects.toThrow("unfinished writer");
-    }
+    // Fork-adapted: no terminal writer waits for a reusable lease's destruction receipt.
+    expect(hold).toEqual({ kind: "free" });
+    await expect(reserveRemoteWorkspace(f.input)).resolves.toMatchObject({ id: f.workspace.id });
+    expect(readRemoteWorkspaceAuthority((await f.readWorkspace()).metadata)).toMatchObject({ writerRunId: f.run.id, epoch: 4 });
   });
 
   async function seedDirtyEndedWriter(options: {
@@ -570,7 +667,11 @@ describePostgres("a task stranded behind its own workspace's ended writer", () =
     ["live finalizer lease", { supersession: "coordinator" as const, liveFinalizerLease: true }],
   ])("refuses to abandon a superseded writer while safety guard holds (%s)", async (_label, opts) => {
     const f = await seedDirtyEndedWriter(opts);
-    await expect(reserveRemoteWorkspace(f.input)).rejects.toThrow("unfinished writer");
+    // Fork-adapted: retirement safety protects dirty files independently of admission gates.
+    await db.transaction(async tx => {
+      const [workspace] = await tx.select().from(executionWorkspaces).where(eq(executionWorkspaces.id, f.workspace.id)).for("update");
+      expect(await releaseSupersededRemoteWorkspaceWriter(tx, { workspace: workspace!, authority: f.held, callerRunId: f.run.id })).toBeNull();
+    });
     expect(readRemoteWorkspaceAuthority((await f.readWorkspace()).metadata)).toEqual(f.held);
   });
 });

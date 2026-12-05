@@ -7,12 +7,13 @@ import { QueryErrorState, useQueryView } from "@/components/QueryView";
 import { useCompany } from "@/context/CompanyContext";
 import { useAgentChatEnabled } from "@/hooks/useAgentChatEnabled";
 import { recordAgentChatVisit } from "@/lib/recent-agent-chats";
+import { startIssueChatBootstrap } from "@/lib/issue-chat-bootstrap";
 import { queryKeys } from "@/lib/queryKeys";
-import { Link, useParams } from "@/lib/router";
+import { Link, useLocation, useParams } from "@/lib/router";
 import { agentRouteRef } from "@/lib/utils";
 import { TaskDetailSurface } from "./IssueDetail";
 import { isUuidLike, type Issue } from "@paperclipai/shared";
-import { afterVisibleConversationPaint } from "@/lib/onboarding-chat";
+import { afterVisibleConversationPaint, OnboardingWelcomeContext, rememberOnboardingWelcome, seenOnboardingWelcome } from "@/lib/onboarding-chat";
 import { captureOnboardingStepFailed } from "@/lib/analytics/onboarding-analytics";
 import { Button } from "@/components/ui/button";
 
@@ -21,6 +22,7 @@ export function AgentChat() {
   const slot = slotParam === undefined ? 1 : Number(slotParam);
   const validSlot = slotParam === undefined || (/^[1-9][0-9]*$/.test(slotParam) && Number.isSafeInteger(slot));
   const { selectedCompanyId } = useCompany();
+  const location = useLocation();
   const { enabled, loaded } = useAgentChatEnabled();
   const client = useQueryClient();
   const agents = useQuery({
@@ -45,20 +47,89 @@ export function AgentChat() {
       && !rosterAgent && isUuidLike(agentRef),
   });
   const agent = rosterAgent ?? (historyAgent.data?.companyId === selectedCompanyId ? historyAgent.data : undefined);
+  const [routeLookupError, setRouteLookupError] = useState<Error | null>(null);
+  const [routeLookupAttempt, setRouteLookupAttempt] = useState(0);
+  const routeLookup = useRef<{ scope: string; promise: Promise<Issue | null>; consumed: boolean } | null>(null);
+  const lookupScope = `${selectedCompanyId}:${userId}:${agentRef}:${slot}`;
+  // Start resolving the chat by route ref immediately in parallel with the
+  // agent roster and session reads so cold opens avoid a serial waterfall.
+  // Seed the canonical detail cache entry instead of keeping a second live
+  // useQuery source that could diverge on invalidation.
+  useEffect(() => {
+    if (!enabled || !selectedCompanyId || !agentRef || !validSlot || !session.isSuccess || agent) return;
+    let cancelled = false;
+    const byRefKey = queryKeys.agentChats.byRef(selectedCompanyId, userId, agentRef, slot);
+    setRouteLookupError(null);
+    const promise = client.fetchQuery({
+        queryKey: byRefKey,
+        queryFn: () => agentChatsApi.get(selectedCompanyId, agentRef, slot),
+        staleTime: 0,
+        gcTime: 0,
+      });
+    routeLookup.current = { scope: lookupScope, promise, consumed: false };
+    void promise
+      .then((prefetched) => {
+        if (cancelled || !prefetched || prefetched.companyId !== selectedCompanyId) return;
+        if (prefetched.id) {
+          startIssueChatBootstrap(client, selectedCompanyId, prefetched.id, [
+            prefetched.id,
+            prefetched.identifier,
+          ]);
+        }
+        if (prefetched.conversationAgentId) {
+          const detailKey = queryKeys.agentChats.detail(
+            selectedCompanyId,
+            prefetched.conversationUserId ?? null,
+            prefetched.conversationAgentId,
+            prefetched.conversationSlot ?? 1,
+          );
+          if (client.getQueryState(detailKey)?.data === undefined) {
+            client.setQueryData<Issue | null>(detailKey, prefetched);
+          }
+        }
+      })
+      .catch(error => {
+        if (!cancelled) setRouteLookupError(error instanceof Error ? error : new Error(String(error)));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, validSlot, selectedCompanyId, userId, agentRef, agent, session.isSuccess, slot, client, lookupScope, routeLookupAttempt]);
   const chatKey = queryKeys.agentChats.detail(selectedCompanyId, userId, agent?.id, slot);
   const chat = useQuery({
     queryKey: chatKey,
-    queryFn: () => agentChatsApi.get(selectedCompanyId!, agent!.id, slot),
+    queryFn: () => {
+      const early = routeLookup.current;
+      if (early?.scope === lookupScope && !early.consumed) {
+        early.consumed = true;
+        return early.promise;
+      }
+      return agentChatsApi.get(selectedCompanyId!, agent!.id, slot);
+    },
     initialData: () => enabled && agent && session.isSuccess
       ? client.getQueryData<Issue[]>(queryKeys.agentChats.list(selectedCompanyId, userId))
         ?.find(issue => issue.companyId === selectedCompanyId && issue.conversationAgentId === agent?.id && (issue.conversationSlot ?? 1) === slot)
       : undefined,
     initialDataUpdatedAt: () => {
-      const state = client.getQueryState(queryKeys.agentChats.list(selectedCompanyId, userId));
-      return state?.isInvalidated ? 0 : state?.dataUpdatedAt;
+      const listState = client.getQueryState(queryKeys.agentChats.list(selectedCompanyId, userId));
+      return listState?.isInvalidated ? 0 : listState?.dataUpdatedAt;
     },
     enabled: enabled && validSlot && !!agent && session.isFetched,
   });
+  // As soon as the conversation issue id is known, start the single
+  // chat-bootstrap request so TaskDetailSurface's first-frame reads share it
+  // instead of fanning out individually.
+  if (
+    enabled &&
+    selectedCompanyId &&
+    chat.data?.id &&
+    chat.data.companyId === selectedCompanyId
+  ) {
+    startIssueChatBootstrap(client, selectedCompanyId, chat.data.id, [
+      chat.data.id,
+      chat.data.identifier,
+    ]);
+  }
   const sessionView = useQueryView(session);
   const historyView = useQueryView(historyAgent);
   const chatView = useQueryView(chat);
@@ -66,6 +137,15 @@ export function AgentChat() {
   const [readyIssueId, setReadyIssueId] = useState<string | null>(null);
   const [greetingError, setGreetingError] = useState<string | null>(null);
   const [greetingAttempt, setGreetingAttempt] = useState(0);
+  const [welcomeRun, setWelcomeRun] = useState<{ issueId: string; runId: string | null } | null>(null);
+  const [revealingChoicesFor, setRevealingChoicesFor] = useState<string | null>(null);
+  const welcomeIssueId = chat.data?.originKind === "onboarding_chat" ? chat.data.id : null;
+  const completeAnimation = useCallback(() => {
+    if (!welcomeIssueId) return;
+    rememberOnboardingWelcome(welcomeIssueId);
+    setRevealingChoicesFor(welcomeIssueId);
+  }, [welcomeIssueId]);
+  const completeChoices = useCallback(() => setRevealingChoicesFor(null), []);
   const onReady = useCallback(() => setReadyIssueId(chat.data?.id ?? null), [chat.data?.id]);
   useEffect(() => {
     setGreetingError(null);
@@ -73,8 +153,13 @@ export function AgentChat() {
       || readyIssueId !== chat.data?.id || chat.data?.originKind !== "onboarding_chat") return;
     let cancelled = false;
     const cancelPaint = afterVisibleConversationPaint(() => {
-      void agentChatsApi.greet(selectedCompanyId, agent.id).then(() => {
-        if (!cancelled) void client.invalidateQueries({ queryKey: queryKeys.issues.detail(chat.data!.id) });
+      void agentChatsApi.greet(selectedCompanyId, agent.id).then(({ runId }) => {
+        if (!cancelled) {
+          void client.invalidateQueries({ queryKey: queryKeys.issues.comments(chat.data!.id) });
+          void client.invalidateQueries({ queryKey: queryKeys.issues.interactions(chat.data!.id) });
+          setWelcomeRun({ issueId: chat.data!.id, runId });
+          void client.invalidateQueries({ queryKey: queryKeys.issues.detail(chat.data!.id) });
+        }
       }).catch(error => {
         if (!cancelled) {
           captureOnboardingStepFailed({ step: "launch", reason: "greeting_failed" });
@@ -113,6 +198,8 @@ export function AgentChat() {
   // data renders through it.
   const reconnecting = agentsView.kind === "reconnecting" || sessionView.kind === "reconnecting"
     || chatView.kind === "reconnecting" || (!rosterAgent && historyView.kind === "reconnecting");
+  if (routeLookupError) return <QueryErrorState size="page" error={routeLookupError} action="load this conversation"
+    onRetry={() => { setRouteLookupError(null); routeLookup.current = null; setRouteLookupAttempt(value => value + 1); void chat.refetch(); }} retrying={chat.isFetching} />;
   if (!validSlot) return <p role="alert" className="text-sm text-destructive">Chat slot must be a positive integer.</p>;
   if (!loaded || agents.isPending || session.isPending || historyAgent.isFetching && !agent || reconnecting)
     return (
@@ -149,10 +236,19 @@ export function AgentChat() {
         <span>{greetingError}</span>
         <Button variant="outline" size="sm" onClick={() => setGreetingAttempt(attempt => attempt + 1)}>Retry welcome</Button>
       </div>}
-      <TaskDetailSurface
-        key={`${agent.id}:${userId}:${slot}`}
-        conversation={{ agent, slot, issue: chat.data ?? null, ensureIssue, onReady }}
-      />
+      <OnboardingWelcomeContext.Provider value={welcomeIssueId ? {
+        runId: welcomeRun?.issueId === welcomeIssueId ? welcomeRun.runId : null,
+        animate: location.state?.onboardingWelcome === true
+          && !seenOnboardingWelcome(welcomeIssueId),
+        completeAnimation,
+        revealingChoices: revealingChoicesFor === welcomeIssueId,
+        completeChoices,
+      } : null}>
+        <TaskDetailSurface
+          key={`${agent.id}:${userId}:${slot}`}
+          conversation={{ agent, slot, issue: chat.data ?? null, ensureIssue, onReady }}
+        />
+      </OnboardingWelcomeContext.Provider>
     </>
   );
 }

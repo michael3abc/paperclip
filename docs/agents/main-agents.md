@@ -41,11 +41,13 @@ cap keeps existing Chats and prevents additional creation.
 slot, including through refresh/bookmarks. GET never creates; + opens the smallest
 free slot as a draft, saved only on the first send/upload. Tabs follow the agent
 switcher in both shell modes, scroll horizontally, and show running/unread state.
-The sidebar aggregates all slots into one agent row and reopens the last viewed
+The sidebar and Recents aggregate all slots into one agent row and reopen the last viewed
 still-open Chat, otherwise Chat 1. Onboarding and proactive messages use Chat 1.
 
 Chat 1 cannot close. Closing another slot confirms that its history remains in
-Tasks, then atomically clears conversation identity/state and sets status done.
+Tasks, then atomically clears conversation identity/state, derives ordinary task
+scope with `deriveDefaultIssueScope` from creation provenance, and sets status done.
+Conversation creation and POST adoption always write `scope=chat`; GET stays read-only.
 Slot, assignee, comments and documents stay intact; `issue.conversation_closed`
 records the action. Pending execution or unfinished tasks handed off by that Chat
 refuse closure with 409. Freed slots can be reused by a new conversation.

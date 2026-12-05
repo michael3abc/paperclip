@@ -2566,35 +2566,27 @@ CLI paths that use stdin avoid that separate limit for the wake prompt.
 
 ## Adding a native Runner harness
 
-Google Antigravity's pending integration uses the official ACP server 1.5.2 with
-a pinned native admission patch. `paperclipai runtime setup antigravity` installs
-its verified assets on macOS ARM64 and Linux x64 as the OS user running Paperclip.
-The Linux x64 closure is the official `agy-acp-server-1.5.2-linux-x86_64.zip`
-from `dl.google.com/agy-extensions`; it is launched with `--uid=` because its
-hermetic launcher otherwise looks up a `nobody` group. It receives the owned
-admission patch in its ELF `.par_data` section. The platform-aware source
-(`patch-antigravity-runtime.admission.py`) locates the Linux executable through
-`/proc/self/exe` and the macOS executable through `libSystem._NSGetExecutablePath`.
-The generated native identity pins each distribution's `localharness_external`
-digest. A sibling helper that is not the immutable, digest-pinned file refuses the
-session. A trusted-startup candidate (`PAPERCLIP_ACPX_CANDIDATE_ADMISSION`) can bind
-`darwin-arm64`, `linux-x64` or `linux-arm64`, each to its own pinned closure and exact host.
-Linux agent sessions therefore admit like macOS ones. Setup does
-not enable global execution: qualification remains pending and admission is
-closed by default. An isolated company can use a finite trusted server-startup
-candidate authorization bound to the exact model, local platform, profile and
-native closure. The candidate's recorded setup and two-turn task reused the same
-owner's managed personal-default Google subscription on macOS ARM64 with
-`gemini-3.8-flash-low`; fresh consent and API-key live acceptance remain separate
-gates. Google's redirect is the ACP server's own `http://127.0.0.1:<port>/`, so a
-browser on another computer cannot reach it. Connect Google therefore also offers
-a paste-back: after approval, copy the full address from the browser's address
-bar (an unreachable `http://127.0.0.1:<port>/?code=…&state=…` page) into
-Connect Google. `POST /companies/:companyId/ai-connections/local/attempts/:sessionId/redirect`
-checks that attempt's exact loopback port and state, forwards only
-`code`/`state`/`scope` to the server's own listener once, and never logs,
-stores or echoes the address. Workspace OAuth is not runtime authentication. See the
-[contract, evidence, and remaining gates](plans/2026-10-28-antigravity-integration.md).
+Google Antigravity uses the upstream `agy acp` 1.5.19 closure on macOS ARM64/x64
+and Linux ARM64/x64. Its single `agy` executable replaces the old 1.5.2 ACP
+server, Python admission patch and `localharness_external`; fork helper fix
+`3f59410b8d` no longer applies to Antigravity. The generic verified helper
+mechanism remains available, with no current provider declaring a helper.
+`paperclipai runtime setup antigravity` installs the pinned closure as the OS
+user running Paperclip. The fork `agy_local` adapter and its shared CLI workers
+continue to use the host `agy` on PATH with subscription binding,
+`subscriptionOnly` and `useG1Credits: false`; syncing the Runner closure does not
+replace that host command.
+
+Connect Google uses the CLI browser flow and accepts its
+`https://antigravity.google/oauth-callback` URL or authorization code through the
+existing code submission endpoint. The fork redirect submission endpoint also
+uses the current CLI attempt's callback handler, which validates origin, state
+and single-use code. Neither endpoint stores or logs the submitted value.
+Workspace OAuth remains separate from runtime authentication. The Thursday
+HOM-904 integration performs no live sign-in or Antigravity binary launch; the
+Sunday release must qualify sign-in and one native Antigravity turn on Linux x64
+with the 1.5.19 closure. Historical evidence is retained in the
+[Antigravity integration record](plans/2026-10-28-antigravity-integration.md).
 
 To add a harness/provider to the new native Paperclip Runner, use
 [create-runner-adapter](../.agents/skills/create-runner-adapter/SKILL.md), the

@@ -243,7 +243,7 @@ export {
   DECISION_HISTORY_OUTCOME_FILTERS,
   DECISION_HISTORY_SCOPES,
 } from "./types/attention.js";
-export { questionSetToAskUserQuestionsPayload } from "./question-set.js";
+export { onboardingWelcomeQuestionPayload, questionSetToAskUserQuestionsPayload } from "./question-set.js";
 export type {
   DecisionQueue,
   DecisionQueueItem,
@@ -447,6 +447,7 @@ export {
   INBOX_MINE_ISSUE_STATUS_FILTER,
   ISSUE_PRIORITIES,
   ISSUE_REVIEW_POLICIES,
+  ISSUE_SCOPES,
   ISSUE_WORK_MODES,
   ISSUE_HARNESS_KINDS,
   MAX_ISSUE_REQUEST_DEPTH,
@@ -478,6 +479,7 @@ export {
   RESPONSIBILITY_STATUS_UPDATE_ORIGIN_KIND,
   RESPONSIBILITY_DASHBOARD_ORIGIN_KIND,
   ONBOARDING_CHAT_ORIGIN_KIND,
+  ONBOARDING_WELCOME_CHOICE_KEY_PREFIX,
   ISSUE_WATCHDOG_DISCOVERY_KINDS,
   ISSUE_SURFACE_VISIBILITIES,
   ISSUE_RECOVERY_ACTION_KINDS,
@@ -674,6 +676,7 @@ export {
   type IssueDisplayStatus,
   type IssuePriority,
   type IssueReviewPolicy,
+  type IssueScope,
   type IssueWorkMode,
   type IssueHarnessKind,
   type SummarySlotScopeKind,
@@ -2180,6 +2183,7 @@ export {
   COMPANY_SEARCH_MAX_TOKENS,
   type CompanySearchExtractQuery,
   type CompanySearchQuery,
+  MAX_ISSUE_KV_LABELS,
   createIssueSchema,
   issueSummariesQuerySchema,
   issueChatBootstrapQuerySchema,
@@ -2494,6 +2498,8 @@ export {
   connectionTokenSubjectSchema,
   startConnectionAuthorizationSchema,
   createConnectionGrantDelegationSchema,
+  replaceDedicatedAccountAgentsSchema,
+  DEDICATED_ACCOUNT_SHARE_LIMIT,
   replaceConnectionGrantMembersSchema,
   toolConnectionTestCallSchema,
   toolPolicyTestRequestSchema,
@@ -2586,6 +2592,7 @@ export {
   type UpdateToolMcpGateway,
   type ConnectionTokenRequestInput,
   type CreateConnectionGrantDelegation,
+  type ReplaceDedicatedAccountAgents,
   type ReplaceConnectionGrantMembersInput,
   type ImportMcpJson,
   type ToolPolicyTestRequestInput,
@@ -2891,6 +2898,10 @@ export {
   adapterSupportsRemoteManagedEnvironments,
   getEnvironmentCapabilities,
   environmentSupportsLoginPty,
+  environmentLoginRequiresAgent,
+  preferredLoginEnvironmentId,
+  pluginLoginChoices,
+  type PluginLoginTarget,
   getAdapterEnvironmentSupport,
   isEnvironmentDriverSupportedForAdapter,
   isSandboxProviderSupportedForAdapter,
@@ -2898,6 +2909,14 @@ export {
   supportedEnvironmentDriversForAdapter,
   supportedSandboxProvidersForAdapter,
 } from "./environment-support.js";
+
+export {
+  ADAPTER_LOGIN_CREDENTIAL_SOURCE,
+  adapterLoginCommandKey,
+  adapterLoginTypes,
+  isAdapterLoginCommandKey,
+} from "./adapter-login.js";
+export type { AdapterLoginCommandKey } from "./adapter-login.js";
 
 export type {
   AdapterEnvironmentSupport,
@@ -3170,7 +3189,13 @@ export * from "./muse-protocol.js";
 export * from "./muse-invitations.js";
 export * from "./fast-response.js";
 
-export { HUMAN_TASK_ORIGIN_KINDS, isAgentCreatedIssue, type IssueCreationSourceFields } from "./issue-creation-source.js";
+export {
+  HUMAN_TASK_ORIGIN_KINDS,
+  isAgentCreatedIssue,
+  deriveDefaultIssueScope,
+  type IssueCreationSourceFields,
+  type DeriveIssueScopeInput,
+} from "./issue-creation-source.js";
 
 export * from "./grok-bot.js";
 export * from "./agent-observability.js";
@@ -3221,3 +3246,6 @@ export * from "./agent-setup-progress.js";
 export { antigravitySwarmAvailable, antigravitySwarmWorkModeAllows, isAntigravityAgent, parseLeadingUserCommand, SWARM_REQUEST_MAX_CHARS, type LeadingUserCommand } from "./leading-user-command.js";
 export * from "./cloud-inference.js";
 export * from "./progress.js";
+export * from "./onboarding-telemetry.js";
+export * from "./upstream-failure-codes.js";
+export * from "./headless/index.js";

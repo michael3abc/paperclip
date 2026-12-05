@@ -14,7 +14,8 @@ Main settings: keep the main's concurrency control on Harness / Runtime even
 when Identity is hidden. Project main Chat POSTs create or adopt only their
 configured project's conversation; Chat GETs stay read-only. Bridge main Chats
 use positive conversation slots, with per-person open-tab limits from the main's
-heartbeat.maxConcurrentRuns. Chat 1 is permanent; closing another slot preserves
+heartbeat.maxConcurrentRuns. Conversation creation/adoption writes scope `chat`; closing a secondary slot
+derives its ordinary task scope from creation provenance. Chat 1 is permanent; closing another slot preserves
 its history as a done task and refuses pending runs or unfinished handoffs. See
 `docs/agents/main-agents.md`. Task notifications follow the latest authorized Chat
 handoff: answering/accepting/rejecting an interaction, main Continue, or a Chat-run
@@ -26,6 +27,9 @@ Execution is liveness-first (Owner 2026-11-13):
 fail-closed rules here. Unknown outcomes abandon, release gates and resend with
 「上一次可能已部分執行，先檢查現況再做」; terminal runs release gates while stop
 proof is collected in the background. Owner Stop/cancel/pause still apply.
+Saved native sessions survive stops/status changes without authorizing a wake; Owner
+Stop/cancel/pause and ordinary input admission remain authoritative. Directory
+overrides do not acquire remote-storage compatibility gates.
 See `docs/agents/execution-semantics.md` for retry and input rules.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.
@@ -132,7 +136,7 @@ If you change schema/API behavior, update all impacted layers:
 - Approval gates for governed actions
 - Budget hard-stop auto-pause behavior
 - Activity logging for mutating actions
-- A terminal run status releases every gate (workspace, holders, slots, retirement); stop evidence is collected best-effort in the background and never blocks admission or dispatch.
+- A terminal run status releases every gate (workspace, holders, slots, retirement), including remote writer admission. Writer-only legacy board escalations settle with one durable continuation; explicit Owner controls and board-owned unsaved-file export protection remain. Stop evidence is collected best-effort in the background and never blocks admission or dispatch.
 - External Runner reads classified by the server settle definite failures as tool errors. An unknown mutation outcome does not block: the run is resent with the liveness-first prefix so the agent checks current state before repeating it.
 - The system never sets an agent pause, `needs_attention`, `uncertain` or an Owner-intervention requirement; only the Owner pauses or cancels.
 
@@ -159,6 +163,12 @@ policy must not require a Core code change. See
 Apply Telemetry, Observability and run-log review by file path, not word matches;
 see `rules/data-paths.mdc` and `docs/agents/platform-notes.md` for paths and review levels.
 
+Antigravity Runner uses upstream `agy acp` 1.5.19 without an
+`ANTIGRAVITY_HARNESS_PATH` helper declaration (HOM-904 main decision).
+Keep the generic verified helper mechanism and its tests; `agy_local` shared
+host workers retain their own PATH command and subscription policy. See
+`doc/DEVELOPING.md` for callback semantics and the Sunday live-acceptance gap.
+
 ## 6. Database Change Workflow
 
 Fork migration compatibility checks compare SQL blobs at ancestor merge bases of
@@ -166,6 +176,9 @@ Fork migration compatibility checks compare SQL blobs at ancestor merge bases of
 are inherited history. This guard never substitutes for pending-migration review,
 production backup/history reconciliation, or the isolated clone upgrade. Keep
 published SQL bytes unchanged. See `doc/DATABASE.md`.
+HOM-953 keeps upstream 0514 and shifts fork migrations to 0515–0528;
+Saturday integration remains on its sync branch. Upgrade qualification must
+apply only upstream 0511–0514 with zero fork replay.
 
 When changing data model:
 
@@ -249,6 +262,7 @@ Progress documents use the shared JSONL v1 contract and the company/issue-author
 bounded reads and per-track errors without raw logs. See `docs/api/issues.md` and
 `docs/agents/ui-features.md` (Classic exposes the panel only).
 
+Sidebar and Recents aggregate numbered Chat slots into one row per agent, preserving slot-aware links.
 Agent Chat warmup uses the existing account-scoped task bootstrap cache, at most
 five recent saved Chat slots. Warmup never creates issues; draft/onboarding cold
 opens keep their existing paths. Recent/comment-input activity projections omit the full current

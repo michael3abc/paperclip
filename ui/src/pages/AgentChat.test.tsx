@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Routes, Route, Link, useParams } from "react-router-dom";
+import { MemoryRouter, Routes, Route, Link, useLocation, useParams } from "react-router-dom";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { Issue } from "@paperclipai/shared";
 import { queryKeys } from "@/lib/queryKeys";
@@ -14,7 +14,7 @@ vi.mock("@/api/agents", () => ({ agentsApi: { list: fixture.list } }));
 vi.mock("@/api/auth", () => ({ authApi: { getSession: fixture.session } }));
 vi.mock("@/context/CompanyContext", () => ({ useCompany: () => ({ selectedCompanyId: "company" }) }));
 vi.mock("@/hooks/useAgentChatEnabled", () => ({ useAgentChatEnabled: () => ({ enabled: true, loaded: true }) }));
-vi.mock("@/lib/router", () => ({ Link: (props: import("react").ComponentProps<typeof Link>) => <Link {...props} />, useParams: () => useParams() }));
+vi.mock("@/lib/router", () => ({ Link: (props: import("react").ComponentProps<typeof Link>) => <Link {...props} />, useLocation: () => useLocation(), useParams: () => useParams() }));
 vi.mock("./IssueDetail", () => ({ TaskDetailSurface: ({ conversation }: { conversation: { slot: number; issue: Issue | null; ensureIssue: () => Promise<Issue> } }) => <>
   <p>{conversation.slot}:{conversation.issue?.id ?? "draft"}</p>
   <button onClick={() => { void conversation.ensureIssue().then(fixture.resolved); }}>First send</button><Link to="/chats/main/3">Switch to Chat 3</Link>
@@ -38,6 +38,17 @@ async function render(path = "/chats/main/2") {
   for (let i = 0; i < 6; i++) await flush();
 }
 describe("AgentChat numbered routes", () => {
+  it("starts a numbered lookup before the roster and adopts its pending read", async () => {
+    let resolveRoster!: (value: unknown[]) => void;
+    fixture.list.mockReturnValue(new Promise(resolve => { resolveRoster = resolve; }));
+    await render();
+    expect(fixture.get).toHaveBeenCalledExactlyOnceWith("company", "main", 2);
+    await act(async () => resolveRoster([{ id: "main", urlKey: "main", name: "Main", companyId: "company" }]));
+    for (let index = 0; index < 3; index++) await flush();
+    expect(container.textContent).toContain("2:draft");
+    expect(fixture.get).toHaveBeenCalledTimes(1);
+    expect(fixture.ensure).not.toHaveBeenCalled();
+  });
   it("reads a bookmarked slot without creating it, creates only on first send, and isolates route changes", async () => {
     await render(); expect(container.textContent).toContain("2:draft");
     expect(fixture.get).toHaveBeenCalledWith("company", "main", 2); expect(fixture.ensure).not.toHaveBeenCalled();

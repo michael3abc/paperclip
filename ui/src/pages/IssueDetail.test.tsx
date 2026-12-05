@@ -2025,7 +2025,7 @@ describe("IssueDetail", () => {
     let uploaded: string | undefined;
     await act(async () => { uploaded = await editor.imageUploadHandler(image); });
     expect(uploaded).toBe(createAttachment({ id: "document-image" }).contentPath);
-    expect(mockIssuesApi.uploadAttachment).toHaveBeenCalledWith(createIssue().companyId, createIssue().id, image);
+    expect(mockIssuesApi.uploadAttachment).toHaveBeenCalledWith(createIssue().companyId, createIssue().id, image, null, { issueLevel: true });
     coordinatorPreference.enabled = false;
     await act(async () => renderIssueView());
     await waitForAssertion(() => expect(container.querySelector('[data-testid="issue-chat-thread"]')).not.toBeNull());
@@ -2196,7 +2196,7 @@ describe("IssueDetail", () => {
     } else {
       const file = new File(["image"], "first.png", { type: "image/png" });
       await act(async () => { await props.onAttachImage(file); });
-      expect(mockIssuesApi.uploadAttachment).toHaveBeenCalledWith(canonical.companyId, canonical.id, file);
+      expect(mockIssuesApi.uploadAttachment).toHaveBeenCalledWith(canonical.companyId, canonical.id, file, null, { issueLevel: false });
       expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.issues.attachments(canonical.id) });
       expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.issues.detail(canonical.id) });
     }
@@ -3275,7 +3275,7 @@ describe("IssueDetail", () => {
     expect(mockSetPanelVisible).toHaveBeenCalledWith(true);
   });
 
-  it.each(["first open", "reopen"])("moves the task to the top on %s and keeps snapshot refreshes from changing the order", async (visit) => {
+  it.each(["first open", "reopen"])("uses activity for an unseen task on %s and preserves existing order through passive refreshes", async (visit) => {
     const authRequest = createDeferred<{
       session: { userId: string };
       user: { id: string };
@@ -3311,10 +3311,10 @@ describe("IssueDetail", () => {
     await waitForAssertion(() => {
       expect(
         readRecentTasks(storageKey, "company-1").map((task) => task.id),
-      ).toEqual([issue.id, other.id]);
+      ).toEqual(visit === "reopen" ? [other.id, issue.id] : [issue.id, other.id]);
     });
-    const openedAt = readRecentTasks(storageKey, "company-1")[0]!.recordedAt;
-    expect(openedAt).toBeGreaterThan(20);
+    const openedAt = readRecentTasks(storageKey, "company-1").find(task => task.id === issue.id)!.recordedAt;
+    expect(openedAt).toBe(visit === "reopen" ? 10 : 100);
     await act(async () => recordRecentTask(other, "user-1", openedAt + 1));
 
     act(() => {
@@ -3346,10 +3346,9 @@ describe("IssueDetail", () => {
     await act(async () => renderIssueView());
     await waitForAssertion(() => expect(mockIssueChatThreadRender).toHaveBeenCalled());
     const entries = () => readRecentTasks(getRecentTasksStorageKey("company-1", "user-1"), "company-1");
-    await waitForAssertion(() => expect(entries()[0]?.id).toBe(issue.id));
-    const openedAt = entries()[0]!.recordedAt;
-    recordRecentTask(createIssue({ id: "newer-work" }), "user-1", openedAt + 1);
-    const comment = createIssueComment({ createdAt: new Date(openedAt + 2) });
+    await waitForAssertion(() => expect(entries().map(entry => entry.id)).toEqual(["newer-work", issue.id]));
+    const commentAt = entries()[0]!.recordedAt + 2;
+    const comment = createIssueComment({ createdAt: new Date(commentAt) });
     const props = mockIssueChatThreadRender.mock.calls.at(-1)![0];
     let pending!: Promise<void>;
     await act(async () => {
@@ -3365,7 +3364,7 @@ describe("IssueDetail", () => {
       await pending;
     });
     expect(entries().map(entry => entry.id)).toEqual([issue.id, "newer-work"]);
-    expect(entries()[0]?.recordedAt).toBe(openedAt + 2);
+    expect(entries()[0]?.recordedAt).toBe(commentAt);
   });
 
   it.each([false, true])("renders a linked Decisions-v1 record in task context (Coordinator %s)", async (enabled) => {
@@ -4253,7 +4252,7 @@ describe("IssueDetail", () => {
     mockIssuesApi.resolveRecoveryAction.mockReset();
   });
 
-  it("removes an inbox-origin archived issue and restores it when the toast Undo action is pressed", async () => {
+  it("removes an inbox-origin archived issue without a success toast or Undo action", async () => {
     const issue = createIssue({
       id: "issue-1",
       identifier: "PAP-1",
@@ -4340,130 +4339,8 @@ describe("IssueDetail", () => {
     await flushReact();
 
     expect(mockNavigate).toHaveBeenCalledWith("/inbox/mine", { replace: true });
-    const archiveToast = mockPushToast.mock.calls
-      .map(([toast]) => toast)
-      .find((toast) => toast.title === "Task archived from inbox");
-    expect(archiveToast).toMatchObject({
-      title: "Task archived from inbox",
-      tone: "success",
-      action: { label: "Undo" },
-    });
-    expect(archiveToast?.action?.onClick).toEqual(expect.any(Function));
-
-    const staleInboxFetch = createDeferred<Issue[]>();
-    const staleInboxRequest = queryClient
-      .fetchQuery({
-        queryKey: mineKey,
-        queryFn: () => staleInboxFetch.promise,
-      })
-      .catch(() => undefined);
-    const staleCompactFetch = createDeferred<Issue[]>();
-    const staleCompactRequest = queryClient
-      .fetchQuery({
-        queryKey: compactKey,
-        queryFn: () => staleCompactFetch.promise,
-      })
-      .catch(() => undefined);
-    await waitForAssertion(() => {
-      expect(queryClient.isFetching({ queryKey: mineKey })).toBe(1);
-      expect(queryClient.isFetching({ queryKey: compactKey })).toBe(1);
-    });
-
-    await act(async () => {
-      archiveToast.action.onClick();
-      await new Promise((resolve) => window.setTimeout(resolve, 0));
-    });
-    staleInboxFetch.resolve([otherIssue]);
-    staleCompactFetch.resolve([otherIssue]);
-    await staleInboxRequest;
-    await staleCompactRequest;
-    await waitForAssertion(() => {
-      expect(mockIssuesApi.unarchiveFromInbox).toHaveBeenCalledWith("issue-1");
-      expect(
-        queryClient.getQueryData<Issue[]>(mineKey)?.map((item) => item.id),
-      ).toEqual(["issue-1", "issue-2"]);
-      expect(
-        queryClient.getQueryData<Issue[]>(compactKey)?.map((item) => item.id),
-      ).toEqual(["issue-1", "issue-2"]);
-      expect(
-        queryClient.getQueryData<Issue[]>(touchedKey)?.map((item) => item.id),
-      ).toEqual(["issue-1", "issue-2"]);
-      expect(
-        queryClient.getQueryData<Issue[]>(unreadKey)?.map((item) => item.id),
-      ).toEqual(["issue-1", "issue-2"]);
-      expect(mockPushToast).toHaveBeenCalledWith({
-        title: "Task restored to inbox",
-        tone: "success",
-      });
-    });
-  });
-
-  it("keeps an archived task hidden and reports an error when toast Undo fails", async () => {
-    const issue = createIssue({
-      id: "issue-1",
-      identifier: "PAP-1",
-      title: "Archive me from detail",
-    });
-    mockLocation.state = createIssueDetailLocationState(
-      "Inbox",
-      "/inbox/mine",
-      "inbox",
-    );
-    mockIssuesApi.get.mockResolvedValue(issue);
-    mockIssuesApi.unarchiveFromInbox.mockRejectedValue(
-      new Error("Inbox policy denied"),
-    );
-
-    const mineKey = [
-      ...queryKeys.issues.listMineByMe("company-1"),
-      "with-routine-executions",
-      "live-descendant-summary",
-    ] as const;
-    queryClient.setQueryData<Issue[]>(mineKey, [issue]);
-
-    await act(async () => {
-      renderIssueView();
-    });
-    await flushReact();
-    await flushReact();
-
-    const moreButton = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="More task actions"]',
-    );
-    await act(async () => moreButton!.click());
-    const archiveButton =
-      Array.from(
-        document.body.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((button) => button.textContent?.trim() === "Archive from inbox") ??
-      null;
-    expect(archiveButton).not.toBeNull();
-    await act(async () => {
-      archiveButton!.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, cancelable: true }),
-      );
-    });
-    await waitForAssertion(() => {
-      expect(queryClient.getQueryData<Issue[]>(mineKey)).toEqual([]);
-    });
-
-    const archiveToast = mockPushToast.mock.calls
-      .map(([toast]) => toast)
-      .find((toast) => toast.title === "Task archived from inbox");
-    expect(archiveToast?.action?.onClick).toEqual(expect.any(Function));
-
-    await act(async () => {
-      archiveToast.action.onClick();
-      await new Promise((resolve) => window.setTimeout(resolve, 0));
-    });
-    await waitForAssertion(() => {
-      expect(mockIssuesApi.unarchiveFromInbox).toHaveBeenCalledWith("issue-1");
-      expect(queryClient.getQueryData<Issue[]>(mineKey)).toEqual([]);
-      expect(mockPushToast).toHaveBeenCalledWith({
-        title: "Undo failed",
-        body: "Inbox policy denied",
-        tone: "error",
-      });
-    });
+    expect(mockPushToast.mock.calls.map(([toast]) => toast).some(toast => toast.tone === "success")).toBe(false);
+    expect(mockIssuesApi.unarchiveFromInbox).not.toHaveBeenCalled();
   });
 
   it("archives a task-page issue with y and returns to the inbox", async () => {

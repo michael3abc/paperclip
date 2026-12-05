@@ -27,6 +27,8 @@ import { buildClaudeLocalConfig } from "@paperclipai/adapter-claude-local/ui";
 import { DEFAULT_CODEX_LOCAL_MODEL } from "@paperclipai/adapter-codex-local";
 import { ConfigurationTab } from "../pages/AgentDetail";
 import { ConfigurationTab as ClassicConfigurationTab } from "../pages/AgentDetail.production";
+import { createAppQueryClient } from "../lib/query-client";
+import type { ConnectivityStore } from "../lib/connectivity";
 
 const mockAgentsApi = vi.hoisted(() => ({
   get: vi.fn(),
@@ -185,7 +187,10 @@ vi.mock("../adapters/use-adapter-capabilities", () => ({
           supportsLocalAgentJwt: true,
           requiresMaterializedRuntimeSkills: false,
           supportsAcp: true,
-          ...(login ? { login } : {}),
+          login: login ?? {
+            panelMode: adapterType === "claude_local" ? "submitted_browser_code" : "displayed_code",
+            timeoutPolicy: "caller_bounded",
+          },
         };
   },
 }));
@@ -241,6 +246,8 @@ function makeAgent(overrides: Partial<Agent> = {}): Agent {
     title: null,
     icon: null,
     status: "idle",
+    lifecycleState: "ready",
+    lifecycleVersion: 1,
     reportsTo: null,
     capabilities: null,
     adapterType: "codex_local",
@@ -1117,8 +1124,10 @@ describe("AgentConfigForm environment selector", () => {
   });
 
   beforeEach(() => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     mockEnvironmentsApi.probe.mockReset();
     mockAgentsApi.qualifyRunner.mockReset();
+    mockAgentsApi.get.mockReset().mockResolvedValue(makeAgent());
     mockAdaptersApi.list.mockReset().mockResolvedValue([{ type: "codex_local", supportedRunners: ["legacy", "paperclip"], defaultRunner: "legacy" }]);
     mockAgentsApi.adapterModels.mockResolvedValue([]);
     mockAgentsApi.detectModel.mockResolvedValue(null);
@@ -1207,6 +1216,7 @@ describe("AgentConfigForm environment selector", () => {
     roots = [];
     document.body.innerHTML = "";
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it.each([false, true])("uses Grok connection verification without native controls (compact: %s)", async compactTestFeedback => {
@@ -2594,6 +2604,39 @@ describe("AgentConfigForm environment selector", () => {
     await vi.waitFor(() => expect(container.textContent).toContain("This sign-in expired."));
     expect(container.textContent).toContain("Retry sign in");
   });
+
+  it.each([
+    ["codex_local", mockAgentsApi.getActiveAdapterAuthLoginSession, mockAgentsApi.startAdapterAuthLogin],
+    ["claude_local", mockAgentsApi.getActiveClaudeSetupTokenLoginSession, mockAgentsApi.startClaudeSetupTokenLogin],
+  ])("shows another computer's active %s sign-in without retrying it or reporting it to Sentry", async (adapterType, getActive, start) => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    roots.push(root);
+    const reportError = vi.fn();
+    const client = createAppQueryClient({
+      connectivity: { reportError: () => {}, getSnapshot: () => ({ status: "online" }) as ReturnType<ConnectivityStore["getSnapshot"]> },
+      reportError,
+    });
+    getActive.mockResolvedValue({
+      sessionId: "session-other", agentId: "agent-2", environmentId: "sandbox-1", aiConnection: null,
+    });
+    // No stored Claude token: the status route answers 404.
+    mockAgentsApi.getClaudeOAuthTokenStatus.mockRejectedValue(new ApiError("Not found", 404, null));
+    await act(() => root.render(
+      <QueryClientProvider client={client}>
+        <AdapterLoginPanel companyId="company-1" environmentId="sandbox-1" adapterType={adapterType}
+          requiresAgent agentId="agent-1" autoStart />
+      </QueryClientProvider>,
+    ));
+    await vi.waitFor(
+      () => expect(container.textContent).toContain("Another sign-in attempt is active."),
+      { timeout: 10_000 },
+    );
+    expect(getActive).toHaveBeenCalledTimes(1);
+    expect(start).not.toHaveBeenCalled();
+    expect(reportError).not.toHaveBeenCalled();
+    client.clear();
+  }, 15_000);
 
   it("blocks the displayed login code from session replay", async () => {
     mockAgentsApi.testEnvironment.mockResolvedValue(AUTH_MISSING_RESULT);
@@ -4944,6 +4987,42 @@ describe("subtractPersistedOverlay", () => {
     });
   });
 
+  it("holds the connection test while the agent is set up for its saved environment", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    roots.push(root);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const agent = makeAgent({ defaultEnvironmentId: "sandbox-1", status: "paused", lifecycleState: "resuming" });
+    mockAgentsApi.get.mockResolvedValue(agent);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <ToastProvider>
+            <TooltipProvider>
+              <AgentConfigForm mode="edit" agent={agent} onSave={vi.fn()} hidePromptTemplate showAdapterTypeField={false}
+                showAdapterTestEnvironmentButton compactTestFeedback />
+            </TooltipProvider>
+          </ToastProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flushReact();
+    const testButton = () => container.querySelector<HTMLButtonElement>('section[aria-label="Runtime test"] button');
+    expect(container.querySelector('section[aria-label="Runtime test"] h3')?.textContent).toBe("Test your agent");
+    expect(testButton()).toMatchObject({ disabled: true, textContent: "Run test" });
+    expect(testButton()?.querySelector("svg.animate-spin")).toBeNull();
+    await act(async () => { testButton()?.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(mockAgentsApi.testEnvironment).not.toHaveBeenCalled();
+
+    await act(async () => {
+      queryClient.setQueryData([...queryKeys.agents.detail(agent.id), "lifecycle", agent.companyId],
+        { ...agent, status: "idle", lifecycleState: "ready" });
+    });
+    await flushReact();
+    expect(testButton()).toMatchObject({ disabled: false, textContent: "Run test" });
+  });
+
   it("offers Google Antigravity in the Harness dropdown, displays its logo, exposes Daytona and Unikraft environments, and saves native ACPX config", async () => {
     mockEnvironmentsApi.list.mockResolvedValue([
       makeEnvironment({ id: "local-1", name: "Local", driver: "local" }),
@@ -5029,6 +5108,62 @@ describe("subtractPersistedOverlay", () => {
         lifecycleMode: "per_turn",
       }),
     }));
+  });
+
+  it.each([
+    { cloud: true, refreshable: false, catalog: "claude", refreshVisible: false },
+    { cloud: true, refreshable: true, catalog: "claude", refreshVisible: true },
+    { cloud: false, refreshable: false, catalog: "claude", refreshVisible: true },
+    { cloud: true, refreshable: false, catalog: "openrouter", refreshVisible: true },
+    { cloud: true, refreshable: false, catalog: "antigravity", refreshVisible: true },
+    { cloud: true, refreshable: false, catalog: "copilot", refreshVisible: true },
+  ])("offers the right model refresh for $catalog (Cloud $cloud, adapter discovery $refreshable)", async ({ cloud, refreshable, catalog, refreshVisible }) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    client.setQueryData(queryKeys.health, { status: "ok", cloud: cloud ? { managed: true } : null });
+    client.setQueryData(queryKeys.adapters.availability("company-1", null), [
+      { type: "claude_local", modelCatalogRefreshable: refreshable },
+    ]);
+    const routed = catalog === "openrouter";
+    const provider = routed ? "openrouter" : catalog === "antigravity" ? "google" : catalog === "copilot" ? "github" : "anthropic";
+    const binding = { mode: "responsible_user", provider, method: provider === "github" || routed ? "api_key" : "subscription" } as const;
+    const agent = makeAgent({
+      adapterType: "paperclip_runner",
+      adapterConfig: { provider: "acpx", acpxAgent: routed ? "claude" : catalog, model: "fixture-model" },
+      runtimeConfig: { aiConnection: binding },
+    });
+    mockAgentsApi.get.mockResolvedValue(agent);
+    const accounts = { currentUserId: "board", connections: [], pools: [] };
+    client.setQueryData(["ai-connections", "company-1"], accounts);
+    client.setQueryData(["ai-connections", "company-1", agent.id], accounts);
+    mockAgentsApi.adapterModels.mockResolvedValue([{ id: "fixture-model", label: "Fixture model" }]);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(() => root.render(
+      <QueryClientProvider client={client}><ToastProvider><TooltipProvider>
+        <AgentConfigForm mode="edit" agent={agent} onSave={vi.fn()} hidePromptTemplate />
+      </TooltipProvider></ToastProvider></QueryClientProvider>,
+    ));
+    await flushReact();
+    await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Model"]')!.click());
+    await flushReact();
+    const menu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="Model"]')!;
+    expect(menu.textContent).toContain("Fixture model");
+    const refresh = Array.from(menu.querySelectorAll("button")).find(button => button.textContent === "Refresh models");
+    expect(Boolean(refresh)).toBe(refreshVisible);
+    if (refresh) {
+      mockAgentsApi.adapterModels.mockClear().mockResolvedValue([{ id: "new-model", label: "Discovered model" }]);
+      await act(() => refresh.click());
+      await flushReact();
+      expect(menu.textContent).toContain("Discovered model");
+      const accountBound = catalog === "copilot" || catalog === "antigravity";
+      expect(mockAgentsApi.adapterModels).toHaveBeenCalledWith("company-1",
+        routed ? "opencode_local" : accountBound ? "paperclip_runner" : "claude_local",
+        expect.objectContaining(routed ? { provider: "openrouter" } : accountBound
+          ? { refresh: true, aiConnection: binding, agentId: agent.id } : { refresh: true }));
+    }
   });
 
   it("displays an existing Antigravity paperclip_runner agent as Google Antigravity without exposing internal runner harness pickers", async () => {

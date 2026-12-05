@@ -1,6 +1,6 @@
 import { DelegatedDecisionStatus } from "../DelegatedDecisionStatus";
 import type { ComponentProps } from "react";
-import type { IssueDocument } from "@paperclipai/shared";
+import { onboardingWelcomeQuestionPayload, type IssueDocument } from "@paperclipai/shared";
 import type { MentionOption } from "@/components/MarkdownEditor";
 import { IssueThreadInteractionCard } from "@/components/IssueThreadInteractionCard";
 import { RoutineSuggestionCard } from "@/components/RoutineSuggestionCard";
@@ -11,12 +11,15 @@ import { AppLogo } from "@/pages/apps/AppLogo";
 import { MarkdownBody } from "@/components/MarkdownBody";
 import { Button } from "@/components/ui/button";
 import { CircleHelp, ChevronRight } from "lucide-react";
+import { isOnboardingWelcomeChoice } from "@/lib/onboarding-chat";
 import { shouldHideInteractionCard } from "@/lib/issue-thread-interactions";
 import { TaskChatCompactInteractionCard } from "./TaskChatCompactInteractionCard";
 import { TaskChatPlanPreviewCard } from "./TaskChatPlanPreviewCard";
 import { markdownToPlainText } from "@/lib/markdown-plain-text";
 import type { TaskChatInteractionItem } from "./task-chat-model";
 import { useCoordinatorWorkspaceEnabled } from "@/hooks/useCoordinatorWorkspaceEnabled";
+
+const welcomeChoicePayload = onboardingWelcomeQuestionPayload();
 
 type InteractionCardProps = Omit<
   ComponentProps<typeof IssueThreadInteractionCard>,
@@ -54,7 +57,10 @@ export function TaskChatInteractionCard({
   ...cardProps
 }: TaskChatInteractionCardProps) {
   const { enabled: coordinatorEnabled } = useCoordinatorWorkspaceEnabled();
-  const interaction = item.interaction;
+  const source = item.interaction;
+  const interaction = source.status === "pending" && source.kind === "ask_user_questions" && isOnboardingWelcomeChoice(source)
+    ? { ...source, payload: welcomeChoicePayload }
+    : source;
   if (interaction.delegation && interaction.delegation.level !== "human") {
     return <DelegatedDecisionStatus delegation={interaction.delegation} status={interaction.status}
       recipientName={interaction.delegation.recipientAgentId ? cardProps.agentMap?.get(interaction.delegation.recipientAgentId)?.name : undefined} />;

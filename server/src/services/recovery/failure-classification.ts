@@ -47,6 +47,13 @@ export const TRANSIENT_RUN_FAILURE_CODES: ReadonlySet<string> = new Set<string>(
   "controller_lease_lost",
   "session_authority_busy",
   "remote_workspace_prepare_timeout",
+  "workspace_storage_pending",
+  "remote_workspace_writer_pending",
+  "codex_hello_probe_timeout",
+  "opencode_hello_probe_timeout",
+  "codex_hello_probe_timed_out",
+  "opencode_hello_probe_timed_out",
+  "harness_probe_timed_out",
   // ccpocket adapter 0.5.0 transient codes.
   "attachment_download_failed",
   "history_mismatch",
@@ -87,6 +94,7 @@ export const TRANSIENT_RUN_FAILURE_CODES: ReadonlySet<string> = new Set<string>(
 
 export const DETERMINISTIC_RUN_FAILURE_CODES: ReadonlySet<string> = new Set<string>([
   "project_access_denied",
+  "claude_prompt_blocked_by_hook",
   "legacy_pm_removed",
   "native_runtime_context_invalid",
   "native_provider_model_rejected",

@@ -4,7 +4,7 @@ import { isAgentChatVisible } from "@/lib/agent-chat-visibility";
 import { useEffect, useMemo, useRef, useState, type ReactNode, useLayoutEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Inbox, Bell, Boxes, ChevronRight, CircleCheck, Folder, FolderOpen, History, LayoutDashboard, MessageCircle, Mic, MoreHorizontal, Network, Pin, PinOff, Plus, Repeat, Search, Settings, SquarePen, Unplug, Compass, type LucideIcon } from "lucide-react";
-import type { Project, Agent, IssueSummary } from "@paperclipai/shared";
+import type { Project, Agent, Issue, IssueSummary } from "@paperclipai/shared";
 import { useCoordinatorAttentionCount } from "@/hooks/useCoordinatorAttentionCount";
 import { heartbeatsApi } from "@/api/heartbeats";
 import { issuesApi } from "@/api/issues";
@@ -22,6 +22,11 @@ import { useSidebar } from "@/context/SidebarContext";
 import { useAgentSidebarStatus } from "@/hooks/useAgentSidebarStatus";
 import { deriveChatRunningSubagentAgentIds, deriveChatWaitingForTaskAgentIds, nextRunningSubagentsExpiry } from "@/lib/agent-sidebar-status";
 import { queryKeys } from "@/lib/queryKeys";
+import {
+  buildCoordinatorRecents,
+  recordProjectRecentVisit,
+  type CoordinatorProjectVisits,
+} from "@/lib/coordinator-recents";
 import type { RecentTaskEntry } from "@/lib/recent-tasks";
 import { Link, useLocation } from "@/lib/router";
 import { agentRouteRef, cn, projectRouteRef } from "@/lib/utils";
@@ -45,6 +50,9 @@ import { SidebarProjectTasks } from "./SidebarProjectTasks";
 
 import { usePrimaryAgentPresentation } from "./primary-agent/PrimaryAgentPresentation";
 
+const NO_AGENTS: readonly Agent[] = [];
+const NO_CHATS: readonly Issue[] = [];
+const NO_PROJECTS: readonly Project[] = [];
 const NO_RECENT_TASKS: never[] = [];
 const TASK_PIN_ID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const taskPinKey = (companyId: string, id: string) => `task:${companyId}:${id}`;
@@ -172,20 +180,23 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
   const { openNewIssue } = useDialogActions();
   const attentionCount = useCoordinatorAttentionCount(companyId);
   const { data: projects } = useQuery({ ...companyProjectsQuery(companyId!), enabled: !!companyId });
-  const orderedPins = useMemo(() => buildPinnedNavigationItems(pinnedNavigation.pins, agents.data ?? [], destinations,
-    pinnedTasks, session.isSuccess ? projects : undefined,
-    new Map((agents.data ?? []).map(agent => [agent.id, preferredAgentChatSlot(companyId!, userId, agent.id, chats.data ?? [])])), warmChat),
-    [pinnedNavigation.pins, agents.data, destinations, pinnedTasks, projects, session.isSuccess, chats.data, companyId, userId, location.pathname, warmChat]);
+  const agentList = agents.data ?? NO_AGENTS;
+  const chatList = chats.data ?? NO_CHATS;
+  const projectList = projects ?? NO_PROJECTS;
+  const orderedPins = useMemo(() => buildPinnedNavigationItems(pinnedNavigation.pins, agentList, destinations,
+    pinnedTasks, session.isSuccess ? projectList : undefined,
+    new Map((agentList).map(agent => [agent.id, preferredAgentChatSlot(companyId!, userId, agent.id, chatList)])), warmChat),
+    [pinnedNavigation.pins, agentList, destinations, pinnedTasks, projectList, session.isSuccess, chatList, companyId, userId, location.pathname, warmChat]);
   // Only project IDs and visit times are kept in memory. Labels and task lists
   // always come from the authorized API, scoped to the current person/company.
   const scope = `${companyId}:${userId}`;
-  const [projectVisits, setProjectVisits] = useState<{ scope: string; entries: Record<string, number> }>({ scope, entries: {} });
+  const [projectVisits, setProjectVisits] = useState<CoordinatorProjectVisits>({ scope, entries: {} });
   useEffect(() => {
     const ref = location.pathname.match(/\/projects\/([^/]+)/)?.[1];
-    const project = projects?.find(item => item.id === ref || projectRouteRef(item) === ref);
+    const project = projectList.find(item => item.id === ref || projectRouteRef(item) === ref);
     if (!project) return;
-    setProjectVisits(previous => ({ scope, entries: { ...(previous.scope === scope ? previous.entries : {}), [project.id]: Date.now() } }));
-  }, [location.pathname, projects, scope]);
+    setProjectVisits(previous => recordProjectRecentVisit(previous, scope, project));
+  }, [location.pathname, projectList, scope]);
   const agentMemberships = useResourceMemberships(companyId);
   // Live-run ownership remains with this navigation entry.
   const liveRunsQueryKey = queryKeys.liveRuns(companyId!);
@@ -230,18 +241,14 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
   const activeChatRef = location.pathname.match(/\/chats\/([^/]+)/)?.[1];
   const agentsFailed = agents.isError;
   const agentsLoading = agents.isPending && agents.fetchStatus === "fetching";
-  const recents = useMemo(() => {
-    const roster = new Map((agents.data ?? []).map(agent => [agent.id, agent]));
-    const taskRows = recentTasks.map(task => ({ kind: "task" as const, id: task.id, time: task.recordedAt, task }));
-    const seenChatAgents = new Set<string>();
-    const chatRows = (chats.data ?? []).flatMap(chat => {
-      const agent = chat.conversationAgentId ? roster.get(chat.conversationAgentId) : null;
-      return agent && !seenChatAgents.has(agent.id) ? (seenChatAgents.add(agent.id), [{ kind: "chat" as const, id: chat.id, time: new Date(chat.updatedAt).getTime(), agent }]) : [];
-    });
-    const projectRows = (projects ?? []).flatMap(project => projectVisits.scope === scope && projectVisits.entries[project.id]
-      ? [{ kind: "project" as const, id: project.id, time: projectVisits.entries[project.id]!, project }] : []);
-    return [...taskRows, ...chatRows, ...projectRows].sort((a, b) => b.time - a.time);
-  }, [agents.data, chats.data, recentTasks, projects, projectVisits, scope]);
+  const recents = useMemo(() => buildCoordinatorRecents({
+    agents: agentList,
+    chats: chatList,
+    recentTasks,
+    projects: projectList,
+    projectVisits,
+    scope,
+  }), [agentList, chatList, recentTasks, projectList, projectVisits, scope]);
   const newTaskButton = <Button type="button" variant="ghost" className="design-sidebar-new-task rounded-lg" aria-label="New task" onClick={() => openNewIssue()}>
     <SquarePen aria-hidden />
     <span className="truncate">New task</span>

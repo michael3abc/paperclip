@@ -181,7 +181,51 @@ export const createTaskAction = {
             "description": "Existing issue workspace preference; the project's required isolated worktree policy remains authoritative."
           },
           "executionWorkspaceSettings": { "type": "object", "additionalProperties": true },
-          "workspaceSelection": { "type": "object", "additionalProperties": true }
+          "workspaceSelection": { "type": "object", "additionalProperties": true },
+          "kvLabels": {
+            "type": "array",
+            "description": "Optional key-value metadata attached to the created task (max 64 entries). Keys must match ^[a-z0-9][a-z0-9_.-]{0,63}$ and cannot start with 'paperclip.'.",
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "value": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "resultSchemaRef": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}@[1-9][0-9]*$",
+            "maxLength": 80,
+            "description": "Optional required completion schema reference (<name>@<version>, for example 'test-report@1')."
+          },
+          "channel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 140,
+            "description": "Optional channel path (for example 'build/auth') or channel UUID."
+          }
         },
         "required": [
           "idempotencyKey",
@@ -246,6 +290,24 @@ export const createTaskAction = {
                 "minLength": 1
               },
               "projectId": {
+                "type": ["string", "null"],
+                "minLength": 1
+              },
+              "channelId": {
+                "type": ["string", "null"],
+                "minLength": 1
+              },
+              "channelPath": {
+                "type": ["string", "null"],
+                "minLength": 1
+              },
+              "kvLabels": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "resultSchemaRef": {
                 "type": ["string", "null"],
                 "minLength": 1
               },
@@ -318,6 +380,47 @@ export const createTaskAction = {
             "items": {
               "type": "string"
             }
+          },
+          "kvLabels": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "value": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "resultSchemaRef": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,63}@[1-9][0-9]*$",
+            "maxLength": 80
+          },
+          "channel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 140
           }
         },
         "required": [
