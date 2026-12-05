@@ -96,7 +96,7 @@ export type AttentionSourceLaneOptions = {
   readDb: Db;
   companyId: string;
   actor?: AuthorizationActor;
-  userId?: string;
+  userId?: string | null;
   readCondition: SQL<boolean>;
   dismissals: ReadonlyMap<string, unknown>;
   timing: AttentionReadTiming;

@@ -1643,13 +1643,14 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
           const linkedIssueId = approval.linkedIssueId ?? null;
           if (linkedIssueId && !getExecutionIssue(linkedIssueId)) continue;
           const dedupKey = `approval:${approval.id}`;
+          if (linkedIssueId) contextIssueIdByDedupKey.set(dedupKey, linkedIssueId);
           const title = approvalTitle(approval.type, approval.payload);
           add(createItem({
             companyId,
             sourceKind: "approval",
             // Same readable-issue project/workspace context every other issue-linked kind carries,
             // so clients can attribute a pending approval to its project (e.g. the PM sidebar frame).
-            ...issueContext(linkedIssueId ? readableApprovalIssues.get(linkedIssueId) : null),
+            ...issueContext(linkedIssueId ? getExecutionIssue(linkedIssueId) : null),
             subject: {
               kind: "approval",
               id: approval.id,

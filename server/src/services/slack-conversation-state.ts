@@ -14,40 +14,42 @@ import { chatConversations, issues, type Db } from "@paperclipai/db";
  * negated disjunction) derive from this single list so the fast path cannot
  * drift from the full projection.
  */
-const SLACK_WAITING_SCALAR_PRECONDITIONS: ReadonlyArray<{
+function slackWaitingScalarPreconditions(): ReadonlyArray<{
   whenWaiting: SQL;
   whenNotWaiting: SQL;
-}> = [
-  {
-    whenWaiting: sql`"issues"."status" = 'in_review'`,
-    whenNotWaiting: sql`"issues"."status" is distinct from 'in_review'`,
-  },
-  {
-    whenWaiting: sql`"issues"."assignee_agent_id" is not null`,
-    whenNotWaiting: sql`"issues"."assignee_agent_id" is null`,
-  },
-  {
-    whenWaiting: sql`"issues"."execution_run_id" is null`,
-    whenNotWaiting: sql`"issues"."execution_run_id" is not null`,
-  },
-  {
-    whenWaiting: sql`"issues"."monitor_next_check_at" is null`,
-    whenNotWaiting: sql`"issues"."monitor_next_check_at" is not null`,
-  },
-  {
-    whenWaiting: sql`coalesce("issues"."execution_state"->>'status', '') not in ('pending', 'changes_requested')`,
-    whenNotWaiting: sql`coalesce("issues"."execution_state"->>'status', '') in ('pending', 'changes_requested')`,
-  },
-  {
-    whenWaiting: sql`coalesce("issues"."execution_state"->'monitor'->>'status', '') not in ('scheduled', 'triggered')`,
-    whenNotWaiting: sql`coalesce("issues"."execution_state"->'monitor'->>'status', '') in ('scheduled', 'triggered')`,
-  },
-];
+}> {
+  return [
+    {
+      whenWaiting: sql`"issues"."status" = 'in_review'`,
+      whenNotWaiting: sql`"issues"."status" is distinct from 'in_review'`,
+    },
+    {
+      whenWaiting: sql`"issues"."assignee_agent_id" is not null`,
+      whenNotWaiting: sql`"issues"."assignee_agent_id" is null`,
+    },
+    {
+      whenWaiting: sql`"issues"."execution_run_id" is null`,
+      whenNotWaiting: sql`"issues"."execution_run_id" is not null`,
+    },
+    {
+      whenWaiting: sql`"issues"."monitor_next_check_at" is null`,
+      whenNotWaiting: sql`"issues"."monitor_next_check_at" is not null`,
+    },
+    {
+      whenWaiting: sql`coalesce("issues"."execution_state"->>'status', '') not in ('pending', 'changes_requested')`,
+      whenNotWaiting: sql`coalesce("issues"."execution_state"->>'status', '') in ('pending', 'changes_requested')`,
+    },
+    {
+      whenWaiting: sql`coalesce("issues"."execution_state"->'monitor'->>'status', '') not in ('scheduled', 'triggered')`,
+      whenNotWaiting: sql`coalesce("issues"."execution_state"->'monitor'->>'status', '') in ('scheduled', 'triggered')`,
+    },
+  ];
+}
 
 /** Read-only projection; External chat threads do not acquire Agent Chat identities. */
 export function externalConversationStateSql() {
   const scalarWaitingPreconditions = sql.join(
-    SLACK_WAITING_SCALAR_PRECONDITIONS.map((entry) => entry.whenWaiting),
+    slackWaitingScalarPreconditions().map((entry) => entry.whenWaiting),
     sql` and `,
   );
   return sql<"active" | "waiting" | null>`(
@@ -97,7 +99,7 @@ export function externalConversationStateSql() {
 
 export function nonIdleSlackIssueCondition() {
   const scalarNotWaitingDisjunction = sql.join(
-    SLACK_WAITING_SCALAR_PRECONDITIONS.map((entry) => entry.whenNotWaiting),
+    slackWaitingScalarPreconditions().map((entry) => entry.whenNotWaiting),
     sql` or `,
   );
   return sql<boolean>`(${scalarNotWaitingDisjunction} or ${externalConversationStateSql()} is distinct from 'waiting')`;
