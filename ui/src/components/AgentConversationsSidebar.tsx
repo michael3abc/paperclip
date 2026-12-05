@@ -103,7 +103,6 @@ export function AgentConversationsSidebar({ compact = false, mobileSwitcher = fa
     historyError={historyAgents.find(result => queryViewKind(result) === "error")?.error}
     onRetryHistory={() => { historyAgents.filter(result => result.isError).forEach(result => { void result.refetch(); }); }}
     onAddChat={compact || mobileSwitcher ? undefined : openChat}
-    onOpenOverview={isMobile ? () => setSidebarOpen(false) : undefined}
     onSelect={agent => {
       navigate(agentChatPath(agent.status === "terminated" ? agent.id : agentRouteRef(agent), preferredAgentChatSlot(companyId!, userId, agent.id, chats.data ?? [])));
       if (isMobile) setSidebarOpen(false);

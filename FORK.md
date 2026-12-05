@@ -37,8 +37,19 @@ for example, a remote company uses remote-host-a through a finite SSH collector.
 Credentials remain remote;
 cache keys include company and source, without local fallback. See doc/DEVELOPING.md.
 
-Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `638530f273be28f21a4ee33e8a7247cc24233d46` (2026-12-05 integration branch only). Previous sync base: `0208bbfbf7`.
+Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `c0114da89ddf41d2853efbd339b07bbd6648ea50` (2026-12-06 integration branch only). Previous sync base: `638530f273`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
+
+## 2026-12-06 upstream merge (HOM-998; not deployed)
+
+Integrate fixed upstream `c0114da89d` (+206 commits since `638530f273`) after
+HOM-997 main `0293088487`. Preserve Bridge/native sessions, liveness-first,
+company/actor visibility, numbered Chats, warmup and host policies. Accept upstream
+query batching/projections, list editing and searchable project defaults while
+retaining fork workspace choices. Upstream 0515–0518 stay byte-identical; fourteen
+fork migrations move to 0519–0532. No main merge, deployment or services changes.
+Decisions, migration hashes and verification:
+[sync-decisions](/HOM/issues/HOM-998#document-sync-decisions).
 
 ## 2026-12-01 release qualification repairs (HOM-851)
 
@@ -72,7 +83,7 @@ Bridge main agents support personal numbered Chat tabs capped by their own
 `heartbeat.maxConcurrentRuns`. Default/onboarding/proactive delivery remains on
 Chat 1. Secondary Chats close into ordinary done tasks after execution/handoff
 checks; records and assignees remain intact. Agent sidebar rows aggregate slots.
-Migration `0528_fresh_morg.sql` adds a positive default-1 `conversation_slot` and
+Migration `0532_fresh_morg.sql` adds a positive default-1 `conversation_slot` and
 replaces upstream's three-column `issues_conversation_identity_idx` with
 `issues_conversation_slot_identity_idx` over company/agent/person/slot. The new
 index builds before the old one drops; prior-release inserts keep slot-1

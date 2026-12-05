@@ -11,7 +11,7 @@ import { PanelProvider } from "../context/PanelContext";
 import { ThemeProvider } from "../context/ThemeContext";
 import { ToastProvider, useToastState } from "../context/ToastContext";
 import { DialogProvider } from "../context/DialogContext";
-import { getRecentTasksStorageKey, readRecentTasks, recordRecentTask } from "../lib/recent-tasks";
+import { getRecentTasksStorageKey, readRecentTasks, recordRecentTask, resetRecentTasksForTests } from "../lib/recent-tasks";
 import { IssueDetail, TaskDetailSurface } from "./IssueDetail";
 import { LocalVoiceCallProvider } from "../components/voice/LocalVoiceCallProvider";
 
@@ -320,6 +320,7 @@ describe("IssueDetail & AgentChat mobile parity", () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    resetRecentTasksForTests();
     testState.issue = BASE_ISSUE;
     testState.issuesByRef = {};
     testState.onPostComment = null;

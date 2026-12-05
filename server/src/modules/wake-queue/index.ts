@@ -44,6 +44,7 @@ export { WakeQueueApplicationError } from "./application/types.js";
 export { wakeMustNotJoinActiveRun } from "./domain/context.js";
 export { hasRetainedExternalChatRetry } from "./domain/context.js";
 export { QUEUED_MESSAGES_DELIVERED_REASON } from "./domain/policy.js";
+export { QUEUED_MESSAGE_DISCARD_REASON } from "./domain/values.js";
 export type {
   IssueSnapshot,
   RunSnapshot,

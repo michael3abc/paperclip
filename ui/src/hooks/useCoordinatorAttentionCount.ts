@@ -2,6 +2,8 @@ import { useEffect } from "react";
 import { queryKeys } from "@/lib/queryKeys";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { attentionApi } from "@/api/attention";
+import { isAttentionFeedLocation, isAttentionTasksLocation } from "@/lib/live-invalidation-policy";
+import { OFF_SURFACE_ATTENTION_SPACING_MS } from "@/lib/query-invalidation-batcher";
 import { useCoordinatorWorkspaceEnabled } from "./useCoordinatorWorkspaceEnabled";
 import { ATTENTION_STALE_TIME_MS, coordinatorAttentionQueryKey, coordinatorAttentionSummaryQueryKey, coordinatorAttentionTasksQueryKey } from "@/lib/coordinator-attention";
 import { useLocation } from "@/lib/router";
@@ -13,13 +15,13 @@ export function useCoordinatorAttentionCount(companyId: string | null | undefine
   const { userId } = useCoordinatorWorkspaceEnabled();
   const location = useLocation();
   const canRead = enabled && !!companyId && !!userId;
-  const feedPage = location.pathname.endsWith("/decisions");
-  const taskPage = location.pathname.endsWith("/issues") && new URLSearchParams(location.search).get("view") === "needs_attention";
+  const feedPage = isAttentionFeedLocation(location.pathname);
+  const taskPage = isAttentionTasksLocation(location.pathname, location.search ?? "");
   const attention = useQuery({ queryKey: coordinatorAttentionQueryKey(companyId!, userId, "mine"),
     queryFn: () => attentionApi.list(companyId!, { all: true, view: "mine" }), enabled: false });
   const summary = useQuery({ queryKey: coordinatorAttentionSummaryQueryKey(companyId!, userId),
-    staleTime: ATTENTION_STALE_TIME_MS,
-    queryFn: () => attentionApi.summary(companyId!), enabled: canRead && !feedPage && !taskPage });
+    queryFn: () => attentionApi.summary(companyId!), enabled: canRead && !feedPage && !taskPage,
+    staleTime: OFF_SURFACE_ATTENTION_SPACING_MS });
   const tasks = useQuery({ queryKey: coordinatorAttentionTasksQueryKey(companyId!, userId),
     queryFn: () => attentionApi.taskIndex(companyId!), enabled: false });
   // These are three projections of the same company/person count. Keep the

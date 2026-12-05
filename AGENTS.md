@@ -176,9 +176,14 @@ Fork migration compatibility checks compare SQL blobs at ancestor merge bases of
 are inherited history. This guard never substitutes for pending-migration review,
 production backup/history reconciliation, or the isolated clone upgrade. Keep
 published SQL bytes unchanged. See `doc/DATABASE.md`.
-HOM-953 keeps upstream 0514 and shifts fork migrations to 0515–0528;
-Saturday integration remains on its sync branch. Upgrade qualification must
-apply only upstream 0511–0514 with zero fork replay.
+HOM-998 keeps upstream 0515–0518 and shifts the fourteen fork migrations from
+0515–0528 to 0519–0532, preserving SQL bytes and journal `when`. This sync branch
+stays off main and is not deployed. Owned qualification starts from HOM-997's
+527-entry release: apply only upstream 0515–0518, with zero fork replay, valid
+concurrent indexes, `user_recent_tasks` and `tool_invocations.execution_run_id`.
+Keep the five newest snapshots; regenerate with Drizzle and require no extra SQL.
+The filename/hash map is in HOM-998 `sync-decisions`; services profile work is
+reserved for the next release and is outside this sync task.
 
 Sunday HOM-997 upgrade qualification uses the services reviewed profile
 `upstream-sync-0511-0514` (523→527 entries, prefix 509). Preserve its pinned

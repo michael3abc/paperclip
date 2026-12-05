@@ -2,17 +2,18 @@
 
 How to run Paperclip against PostgreSQL, change the schema, and write migrations.
 
-HOM-953 retains upstream `0514_lame_ricochet.sql` unchanged and moves the
-14 fork migrations from 0514–0527 to 0515–0528, preserving SQL bytes and journal
-`when`. The top-level registry follows fork 0527/0528 and upstream 0513.
-The merged newest snapshot is serialized by Drizzle; generation must report no
-schema changes and retain five snapshots. Saturday integration stays off main.
-Owned upgrade qualification uses online `b5c54ef714` (fork 0511–0524): only
-upstream 0511–0514 may run, with zero fork replay, a valid
-`issues_company_issue_number_idx`, and `issue_attachments.issue_level boolean
-NOT NULL DEFAULT false` (existing rows false). Recheck the Chat scope fixture.
-The four-stage filename/hash table lives in HOM-953 `sync-decisions`; extending
-the services reviewed upgrade profile is a separate Sunday release step.
+HOM-998 retains upstream `0515_fixed_grandmaster`, `0516_exotic_spectrum`,
+`0517_happy_luminals` and `0518_yielding_dracula` unchanged. The fourteen fork
+migrations move from 0515–0528 to 0519–0532 with SQL bytes and journal `when`
+preserved. The top-level registry includes upstream concurrent-index migrations
+0516/0517 and renamed fork 0531/0532. Retain the five newest snapshots, serialize
+the merged schema with Drizzle, then require `generate` to report no schema changes.
+Owned upgrade qualification starts from HOM-997 `0293088487` (527 entries): only
+the four upstream migrations may run, with zero fork replay. Check every new
+concurrent index is valid, `user_recent_tasks` and its constraints/indexes exist,
+and `tool_invocations.execution_run_id` is UUID. The migration filename/SHA-256
+map is in HOM-998 `sync-decisions`. Extending the host's reviewed upgrade profile
+is a separate release task; this integration does not change services or deploy.
 
 `native_harness_backups` journals encrypted provider-session archives in object
 storage. One current row per company and session scope selects the published
@@ -80,7 +81,7 @@ Paperclip uses PostgreSQL via [Drizzle ORM](https://orm.drizzle.team/). There ar
 
 ### Main Chat slots
 
-Migration `0528_fresh_morg.sql` adds `issues.conversation_slot integer NOT NULL
+Migration `0532_fresh_morg.sql` adds `issues.conversation_slot integer NOT NULL
 DEFAULT 1` and a positive-slot check (`NOT VALID` avoids scanning old rows).
 The replacement unique index covers company/agent/person/slot. It builds
 concurrently before the old three-column index is dropped concurrently; the
@@ -480,7 +481,23 @@ This mode is ideal for local development and one-command installs.
 
 Docker note: the Docker quickstart image also uses embedded PostgreSQL by default. Persist `/paperclip` to keep DB state across container restarts (see `doc/DOCKER.md`).
 
-## 2. Local PostgreSQL (Docker)
+## 2. Local PostgreSQL
+
+### Unix sockets
+
+For a local PostgreSQL service with Unix sockets, set the socket directory in
+the connection URI's `host` query parameter:
+
+```sh
+export DATABASE_URL='postgresql://paperclip@localhost:5432/paperclip?host=/run/postgresql'
+```
+
+The query parameter selects the socket directory instead of the URI hostname.
+Percent-encoded paths, such as `host=%2Frun%2Fpostgresql`, also work. PostgreSQL's
+local authentication rules still apply. Application connections, migrations,
+database backups, and restores use the same socket setting.
+
+### Docker
 
 For a full PostgreSQL server locally, use the included Docker Compose setup:
 
@@ -577,6 +594,7 @@ DATABASE_PREPARED_STATEMENTS=false   # use false when the pooler does not suppor
 DATABASE_POOL_MAX=25                 # connection pool size; default: 10
 DATABASE_IDLE_TIMEOUT_SECONDS=60     # close idle pooled connections; default: 60 (0 = keep open)
 DATABASE_CONNECT_TIMEOUT_SECONDS=10  # default: 30
+DATABASE_CONNECT_ATTEMPT_TIMEOUT_MS=2000  # time for each address of the host before the next; default: 2000
 DATABASE_MAX_LIFETIME_SECONDS=1800   # recycle a pooled connection after this long; default: 30-60 min (random)
 DATABASE_APPLICATION_NAME=paperclip  # application_name in pg_stat_activity; default for the server's main pool: paperclip:<boot id>
 ```
@@ -781,7 +799,7 @@ HOM-728 retains upstream migration numbers 0500–0510 and moves fork SQL to
 0511–0523 without changing SQL bytes or original journal timestamps. Keep the
 top-level migration execution registry aligned with renamed files. Preserve upstream
 0505_nice_rawhide_kid.sql, 0507_special_kang.sql, 0508_normal_riptide.sql and fork
-0527_ordinary_stardust.sql in that registry. Owned upgrade qualification must cover
+0531_ordinary_stardust.sql in that registry. Owned upgrade qualification must cover
 empty, live 0f854195d8 (eleven upstream additions) and HOM-638 eff2c24c62
 (one upstream addition), with fork replay 0.
 
@@ -2079,7 +2097,7 @@ preserved; snapshot pruning follows the five-newest-snapshots rule.
 
 ### LRH external waits
 
-Migration `0527_ordinary_stardust.sql` adds `issue_external_waits` and an
+Migration `0531_ordinary_stardust.sql` adds `issue_external_waits` and an
 `external-wait-completed:` partial unique wake index. The prefix is new, so prior
 releases cannot violate it. The large wake table index builds concurrently;
 this migration is registered for top-level execution and every statement is

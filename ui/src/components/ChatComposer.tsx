@@ -11,7 +11,7 @@ import {
 } from "react";
 import { AlertTriangle, Check, Loader2, Paperclip, Send } from "lucide-react";
 import { cn } from "../lib/utils";
-import { continueListOnNewline, type ListContinuationEdit } from "../lib/list-continuation";
+import { applyTextareaListKeyDown } from "../lib/textarea-list-editing";
 
 /**
  * Shared chat composer (PAP-95a / PAP-96).
@@ -140,7 +140,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
   // Caret to restore after a list-continuation edit that went through `onChange` (see applyListEdit).
-  const pendingCaretRef = useRef<{ caret: number; value: string } | null>(null);
+  const pendingCaretRef = useRef<{ caret: number; end: number; value: string } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
 
   const canAttach = typeof onAttachFiles === "function";
@@ -167,7 +167,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
     const el = textareaRef.current;
     if (!pending || !el || el.value !== pending.value) return;
     pendingCaretRef.current = null;
-    el.setSelectionRange(pending.caret, pending.caret);
+    el.setSelectionRange(pending.caret, pending.end);
   }, [value]);
 
   function handleChange(evt: ChangeEvent<HTMLTextAreaElement>) {
@@ -175,44 +175,43 @@ export const ChatComposer = forwardRef<ChatComposerHandle, ChatComposerProps>(fu
     onChange(next);
   }
 
-  function applyListEdit(el: HTMLTextAreaElement, edit: ListContinuationEdit) {
-    // Goes through the controlled value: the browser's text-command API is off limits in UI sources (see clipboard-usage.test.ts).
-    // The effect above restores the caret once React has written the new value.
-    const next = el.value.slice(0, edit.from) + edit.insert + el.value.slice(edit.to);
-    pendingCaretRef.current = { caret: edit.caret, value: next };
-    onChange(next);
-  }
-
   function handleKeyDown(evt: ReactKeyboardEvent<HTMLTextAreaElement>) {
-    if (evt.key !== "Enter") return;
-
-    // A keypress that would insert a plain newline continues a Markdown list instead.
-    // Skipped during IME composition: that Enter confirms the candidate, not a line break.
-    const insertsNewline =
-      !evt.metaKey &&
-      !evt.ctrlKey &&
-      !evt.altKey &&
-      (submitKey === "mod-enter" || evt.shiftKey);
-    const composing = evt.nativeEvent.isComposing || evt.keyCode === 229;
-    if (insertsNewline && !composing && !singleLine) {
-      const el = evt.currentTarget;
-      if (el.selectionStart === el.selectionEnd) {
-        const edit = continueListOnNewline(el.value, el.selectionStart);
-        if (edit) {
-          evt.preventDefault();
-          applyListEdit(el, edit);
-          return;
-        }
+    if (evt.nativeEvent.isComposing || evt.keyCode === 229) return;
+    if (evt.key === "Enter") {
+      const wantsSubmit =
+        !evt.altKey &&
+        (submitKey === "mod-enter"
+          ? evt.metaKey || evt.ctrlKey
+          : !evt.shiftKey && !evt.metaKey && !evt.ctrlKey);
+      if (wantsSubmit) {
+        evt.preventDefault();
+        if (canSend) onSubmit();
+        return;
       }
     }
-
-    const wantsSubmit =
-      submitKey === "mod-enter"
-        ? evt.metaKey || evt.ctrlKey
-        : !evt.shiftKey && !evt.metaKey && !evt.ctrlKey;
-    if (!wantsSubmit) return;
+    if (disabled || singleLine) return;
+    const textarea = evt.currentTarget;
+    const next = applyTextareaListKeyDown(
+      {
+        value,
+        selectionStart: textarea.selectionStart ?? value.length,
+        selectionEnd: textarea.selectionEnd ?? value.length,
+      },
+      {
+        key: evt.key,
+        shiftKey: evt.shiftKey,
+        metaKey: evt.metaKey,
+        ctrlKey: evt.ctrlKey,
+        altKey: evt.altKey,
+        isComposing: evt.nativeEvent.isComposing,
+        keyCode: evt.keyCode,
+      },
+      { submitKey, singleLine },
+    );
+    if (!next) return;
     evt.preventDefault();
-    if (canSend) onSubmit();
+    pendingCaretRef.current = { caret: next.selectionStart, end: next.selectionEnd, value: next.value };
+    onChange(next.value);
   }
 
   function triggerFilePicker() {
