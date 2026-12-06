@@ -95,6 +95,20 @@ describePostgres("agent-created follow-ups: parent links and creation source", (
     } finally { census.uninstall(); }
   });
 
+  it.each(["missing", "foreign"])("hides a run whose native task binding is %s even with a visible explicit origin", async kind => {
+    const [run] = await db.insert(heartbeatRuns).values({ companyId, agentId: qaAgentId, status: "succeeded", scopeKind: "issue",
+      nativeIssueId: kind === "missing" ? randomUUID() : foreignSourceId }).returning();
+    expect(run.issueId).toBeNull();
+    const [child] = await db.insert(issues).values({ companyId, title: "Visible origin with hidden run", status: "todo",
+      originIssueId: sourceId, originRunId: run.id }).returning();
+    for (const actor of [boardActor, agentActor(engineerAgentId)]) {
+      const detail = await request(app(actor)).get(`/api/issues/${child.id}`).expect(200);
+      expect(detail.body.createdFrom).toEqual({
+        issue: { id: sourceId, identifier: "PAP-168", title: "Verify Tailscale fix", status: "in_progress" }, run: null, agent: null,
+      });
+    }
+  });
+
   it("parents an ordinary delegated follow-up under the run's task when parentId is omitted", async () => {
     const created = await request(app(agentActor(qaAgentId, runOnSource)))
       .post(`/api/companies/${companyId}/issues`)

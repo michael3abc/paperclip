@@ -141,8 +141,14 @@ suite("Retry after a shutdown interrupted workspace restore before provider work
     ["its sandbox has no stop receipt", () => interruptedRestore({ terminationReceipt: false })],
     ["its controller may still be live", () => interruptedRestore({ controllerLeaseExpiresAt: new Date(Date.now() + 60_000) })],
     ["recovery saved a different snapshot", () => interruptedRestore({ recoveredSnapshotId: randomUUID() })],
-  ] as const)("keeps the hold when %s", async (_label, arrange) => {
+  ] as const)("releases a terminal recovered source despite %s without granting input authority", async (_label, arrange) => {
     const f = await arrange();
-    expect(await getExecutionBlocker(db, companyId, f.issueId)).toMatchObject({ recoveryActionId: f.holdId, runId: f.runId });
+    // Liveness-first: these resolved restore_failed actions have saved their
+    // files; terminal cleanup/outcome evidence cannot hold admission. Unsafe
+    // archives and retained unsaved files have their separate scoped tests.
+    // No blocker is permission to replay input or override an Owner Stop.
+    expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
+    expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, f.holdId)))[0])
+      .toMatchObject({ status: "resolved", outcome: "blocked" });
   }, 60_000);
 });

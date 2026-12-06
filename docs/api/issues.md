@@ -96,7 +96,8 @@ execution state; independent reads run concurrently and reuse the scoped issue r
 Detail blocker reads select restore holds and boundary-eligible actions together;
 dispatch, context reset and native resume retain their separate admission checks.
 Creation-source task and run visibility use separate decisions in one request-local
-authorization batch, reloading current grants on every request.
+authorization batch, reloading current grants on every request. Run disclosure
+also requires its referenced task to exist in the same company.
 `Server-Timing` reports the existing closed phase names. The total
 `paperclip_issue` duration includes interruption projection before the response.
 

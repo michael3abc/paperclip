@@ -116,6 +116,14 @@ describeEmbeddedPostgres("GET /api/issues/:id statements per request", () => {
         kind: "active_run_watchdog", cause: "legacy_execution_requires_reconciliation", status: "active", ownerType: "board",
         fingerprint: failed!.id, evidence: { runId: failed!.id, actionOutcome: "unknown", workspaceRestoreFailure: "restore_unsafe_archive" },
         nextAction: "Inspect saved work." });
+      const hiddenRunCases: string[][] = [];
+      for (const [name, binding] of [["created-foreign-run", foreign.issue.id], ["created-missing-run", randomUUID()]]) {
+        const [hiddenRun] = await ctx.db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.agent.id,
+          status: "succeeded", scopeKind: "issue", nativeIssueId: binding }).returning();
+        const [child] = await ctx.db.insert(issues).values({ companyId: f.companyId, title: name!, status: "todo",
+          originIssueId: f.issue.id, originRunId: hiddenRun!.id }).returning();
+        hiddenRunCases.push([name!, child!.id]);
+      }
       const token = createLocalAgentJwt(f.agent.id, f.companyId, "process", run!.id, f.userId)!;
       const makeApp = (before: boolean) => {
         const app = express();
@@ -130,7 +138,7 @@ describeEmbeddedPostgres("GET /api/issues/:id statements per request", () => {
       };
       const apps = [makeApp(true), makeApp(false)];
       const cases = [["ordinary", f.issue.id], ["chat", chat!.id], ["recovery", recovery!.id],
-        ["created", created!.id], ["historical", historical!.id], ["private", privateTask!.id], ["foreign", foreign.issue.id]];
+        ["created", created!.id], ["historical", historical!.id], ["private", privateTask!.id], ["foreign", foreign.issue.id], ...hiddenRunCases];
       const ordinaryResponses = new Map<string, unknown>();
       for (const actor of ["board", "agent"]) {
         for (const [name, id] of cases) {
@@ -156,6 +164,10 @@ describeEmbeddedPostgres("GET /api/issues/:id statements per request", () => {
               if (["ordinary", "chat", "recovery", "created", "historical"].includes(name!)) expect(response!.status).toBe(200);
               if (name === "recovery") expect(response!.body.executionBlocker).not.toBeNull();
               if (name === "created" || name === "historical") expect(response!.body.createdFrom?.issue.id).toBe(f.issue.id);
+              if (name?.startsWith("created-")) {
+                expect(response!.status).toBe(200);
+                expect(response!.body.createdFrom).toMatchObject({ issue: { id: f.issue.id }, run: null, agent: null });
+              }
               if (name === "private" || name === "foreign") expect(response!.status).toBe(404);
               if (iteration >= 2) samples.push({ version: version ? "after" : "before", ms,
                 timing: response!.headers["server-timing"], measured });
