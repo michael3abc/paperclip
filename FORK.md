@@ -37,8 +37,19 @@ for example, a remote company uses remote-host-a through a finite SSH collector.
 Credentials remain remote;
 cache keys include company and source, without local fallback. See doc/DEVELOPING.md.
 
-Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `c0114da89ddf41d2853efbd339b07bbd6648ea50` (2026-12-06 integration branch only). Previous sync base: `638530f273`.
+Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `52a1dfb5982abb6451527c31d6e476e8e2ef93e6` (2026-12-07 integration branch only). Previous sync base: `c0114da89d`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
+
+## 2026-12-07 upstream merge (HOM-1036; not deployed)
+
+Accumulate fixed upstream `52a1dfb598` (+44 commits since `c0114da89d`) on
+main `7b9c579562`. Preserve fork liveness, scoped retained-file repair, Bridge
+model catalogs, numbered Chats and LRH review paths alongside upstream batched
+reads and fixes. Keep upstream 0519/0520 unchanged; move fifteen fork migrations
+0519–0533 to 0521–0535 with identical SQL bytes and original journal timestamps.
+Monday sync branch only, no main merge, deployment, production clone or services
+changes. Decisions, migration hashes and verification:
+[sync-decisions](/HOM/issues/HOM-1036#document-sync-decisions).
 
 ## 2026-12-06 upstream merge (HOM-998; not deployed)
 

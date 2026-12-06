@@ -1,6 +1,6 @@
 {
-  "inputSha256": "caa284cd75642ff6b568d741dd25a173b8c070c532304d0a909d3dafd101df99",
-  "outputSha256": "b17e1441defbb01d86d5eb54dd6b2460dddfa93bf6186afa103fe7891fbbf325",
-  "patchSha256": "179d2b50f61ddf1d647a65bb0997c64d277f7579c9431f74b86f76f5364e59a9",
+  "inputSha256": "b17e1441defbb01d86d5eb54dd6b2460dddfa93bf6186afa103fe7891fbbf325",
+  "outputSha256": "c494462e58443ec06bd88469a452d6ab78084940d25680116a66745cafb47eb4",
+  "patchSha256": "f54dc896c3331bc0564cabe0cc9e31f8192ff16c019d779d9ed0b12da34b2702",
   "basis": "Generated with the trusted master lockfile refresh. Review this offline correction and its hashes with the dependency changes."
 }

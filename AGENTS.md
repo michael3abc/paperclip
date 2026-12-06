@@ -196,6 +196,12 @@ host workers retain their own PATH command and subscription policy. See
 
 ## 6. Database Change Workflow
 
+HOM-1036 retains upstream 0519/0520 and moves fifteen fork migrations from
+0519–0533 to 0521–0535 with SQL bytes and journal `when` unchanged. Qualify owned
+empty and 532→534 databases, exactly two upstream additions, zero fork replay,
+eleven valid concurrent indexes and monotonic recorded timestamps. This Monday
+sync stays on its branch, off main and undeployed; services is unchanged.
+
 Fork migration compatibility checks compare SQL blobs at ancestor merge bases of
 `origin/michael/main` and `upstream/master`; published byte-preserving renumbers
 are inherited history. This guard never substitutes for pending-migration review,
