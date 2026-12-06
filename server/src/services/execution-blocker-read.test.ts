@@ -71,6 +71,18 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
     return result;
   }
 
+  it("does not block on an active agent-owned export action with a resume wake policy", async () => {
+    const f = await fixture({ runtimeMode: "native", errorCode: "native_workspace_sync_out_unrecoverable" });
+    await db.update(heartbeatRuns).set({ nativeIssueId: f.issueId,
+      runnerProfileJson: { nativeWorkspaceSync: { state: "prepared" } },
+    }).where(eq(heartbeatRuns.id, f.run.id));
+    await db.update(issueRecoveryActions).set({ cause: "native_workspace_sync_out_unrecoverable", ownerType: "agent",
+      wakePolicy: { kind: "resume_native_run", runId: f.run.id },
+    }).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
+  });
+
   it("starts independent hold and issue reads together", async () => {
     const f = await fixture();
     let release!: () => void, issueStarted!: () => void;

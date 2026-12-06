@@ -159,7 +159,10 @@ export async function hasPendingRunCleanup(db: Db, companyId: string, runId: str
 
 /** Resolved recovery bookkeeping can still carry an effective no-replay hold. */
 export function executionBlockerPredicate() {
-  return and(sql`${executionObligationScopeSql()} not in ('cleanup', 'none')`, executionReconciliationPredicate());
+  // Terminal cleanup releases admission, except board-owned unsaved native exports.
+  // Retain the existing company/run/workspace proof and reconciliation exclusions.
+  return and(or(and(eq(issueRecoveryActions.ownerType, "board"), unreconciledNativeExportPredicate()),
+    sql`${executionObligationScopeSql()} not in ('cleanup', 'none')`), executionReconciliationPredicate());
 }
 
 /** Receipt provenance survives removal of workspace admission holds. */
