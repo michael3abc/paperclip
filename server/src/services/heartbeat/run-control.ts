@@ -786,13 +786,17 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
         if (!comment?.body.trim()) continue;
       } else {
         let wait = { reason: "execution_recovery", message: "Waiting for execution recovery. Your message is saved." };
+        let continuationBlocked = false;
         const admitted = await admitExplicitNativeContinuation({ db, companyId: run.companyId, issueId,
           agentId: run.agentId, actorType: wake.requestedByActorType, actorId: requestedByActorId,
           reason, commentId, successorRunId: randomUUID(), dryRun: true,
           queuedCommentRequestId: wake.id,
-          onBlocked: (reason, message) => { wait = { reason, message }; },
+          onBlocked: (reason, message) => { continuationBlocked = true; wait = { reason, message }; },
         });
-        if (!admitted) {
+        // A completed repair may leave no special continuation source. Null
+        // without an explicit refusal means ordinary admission owns this new
+        // input; it is not another wait for recovery that already completed.
+        if (!admitted && continuationBlocked) {
           await writeDeferredExecutionWait(db, { companyId: run.companyId, requestId: wake.id }, wait);
           continue;
         }

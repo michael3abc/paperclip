@@ -98,6 +98,16 @@ Cancelling an invalid unstarted carrier atomically saves independently receipted
 human inputs with their source provenance for normal, exactly-once admission.
 Unknown receipts add no hold and do not relax pause, budget, review, assignment,
 Stop or retained-file protection.
+If a scoped file-repair hold meets an already queued, unstarted carrier, leave
+that run and its wake/comment context in the queue and notify file recovery.
+Do not cancel it through the older strict human-receipt defer path: unknown
+receipts, system carriers and mixed-author input still need preservation.
+Once the file hold releases, claim the same carrier through ordinary admission;
+the definite-invalid input check still precedes this file wait (HOM-1031).
+After repair, a continuation probe returning no source without an explicit
+blocked reason is a no-op. Relay the saved input through ordinary admission;
+do not leave it waiting for already completed recovery. The normal queue still
+enforces Owner Stop, assignment, pause, budget and review controls.
 Ordinary queued comments must include a message after the user's recorded Stop
 request, even after cleanup holds have disappeared. Compare the request time,
 not delayed workspace-finalization time; an explicit continuation retains its

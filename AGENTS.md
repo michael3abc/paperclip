@@ -36,6 +36,11 @@ Unsafe archives and retained unsaved files keep their scoped file hold until
 verified repair, completed recovery or a fresh-workspace readiness receipt.
 Missing input receipts are unknown: warn and dispatch under ordinary admission;
 only persisted scope/deletion or Owner Stop evidence cancels input (HOM-1003).
+An unstarted queued carrier behind a scoped file-repair hold keeps its original
+row, wake and comments; recheck ordinary admission after repair, without requiring
+strict human-receipt pairing merely to preserve the input (HOM-1031).
+Completed recovery with no special continuation source returns saved input to
+ordinary admission; only an explicit continuation refusal creates a recovery wait.
 See `docs/agents/execution-semantics.md` for retry and input rules.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.

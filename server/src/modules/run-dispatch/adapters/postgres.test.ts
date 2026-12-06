@@ -1868,8 +1868,9 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     it("keeps a workspace-restore hold: unrestored files are never abandoned", async () => {
       const f = await seedPriorHold({ status: "failed", restore: true });
       expect(await createPostgresRunDispatchAdapter(db).cancelStaleQueuedRun({ companyId: f.companyId, runId: f.runId,
-        expectedStatus: "queued", now: new Date() })).toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
+        expectedStatus: "queued", now: new Date() })).toMatchObject({ outcome: "deferred" });
       expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, f.holdId)))[0]).toMatchObject({ status: "active" });
+      expect(await readRun(f.runId)).toMatchObject({ status: "queued", errorCode: null });
     });
   });
 
