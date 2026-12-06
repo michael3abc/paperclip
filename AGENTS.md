@@ -301,7 +301,9 @@ transcripts remain immediate. Known UUID/identifier aliases share the canonical
 in-flight detail query. Company Chat bootstrap batches resolve aliases before per-issue
 authorization and share request-local execution/output-silence facts across
 recent/live/active runs; preserve individual endpoint payloads and recheck grants
-on every request. Recovery revalidation still precedes blocker projection.
+on every request. Queue-line and predecessor-cleanup projection limits remain
+per original recent/live/active read group even when their facts are shared.
+Recovery revalidation still precedes blocker projection.
 
 ## 10. Fixing a Bug
 

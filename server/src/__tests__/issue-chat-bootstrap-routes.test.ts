@@ -382,6 +382,25 @@ describeEmbeddedPostgres("task chat bootstrap", () => {
     expect(JSON.stringify(scoped.body)).not.toContain(foreignTask.runId);
   }, 60_000);
 
+  it("preserves queue lines for ten full agents across projection read groups", async () => {
+    const f = await seedCompanyWithBoardAccess(ctx.db, "Full queues");
+    const tasks: Array<Awaited<ReturnType<typeof seedTask>>> = [];
+    for (let i = 0; i < 10; i++) {
+      const task = await seedTask(f.companyId, { userId: f.userId });
+      tasks.push(task);
+      await ctx.db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } }).where(eq(agents.id, task.agentId));
+      await ctx.db.update(heartbeatRuns).set({ status: "queued", startedAt: null }).where(eq(heartbeatRuns.id, task.runId));
+      await ctx.db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: task.agentId, scopeKind: "company", status: "running", startedAt: new Date("2026-11-09T11:58:00.000Z") });
+    }
+    const server = app(f.actor);
+    const refs = tasks.map(task => task.issueId).join(",");
+    const expected = [];
+    for (const task of tasks) expected.push({ ref: task.issueId, ...await singleEndpoints(server, task.issueId) });
+    for (const item of expected) expect(item.activeRun.execution.agentQueue).toMatchObject({ position: 1, runningCount: 1 });
+    const after = await request(server).get(url(f.companyId)).query({ ids: refs }).expect(200);
+    expect(after.body).toEqual({ items: JSON.parse(JSON.stringify(expected)) });
+  }, 60_000);
+
   it("does not start the run liveness backfill for finished runs", async () => {
     const f = await seedCompanyWithBoardAccess(ctx.db, "Backfill");
     const task = await seedTask(f.companyId, { userId: f.userId });

@@ -30,7 +30,7 @@ import { prepareRestrictedWorkspaceRetry } from "../services/restricted-workspac
 import { ISSUE_SUMMARIES_MAX_IDS, issueChatBootstrapQuerySchema, issueSummariesQuerySchema, type IssueSummary } from "@paperclipai/shared";
 import { readIssueChatBootstrapItems, mapWithConcurrency, ISSUE_CHAT_BOOTSTRAP_TASK_CONCURRENCY } from "../services/issue-chat-bootstrap.js";
 import { registerIssueDocumentBatchRoute } from "./issue-document-batch.js";
-import { executionProjectionsForRuns } from "../services/execution-projection.js";
+import { executionProjectionsForRuns, loadExecutionProjectionFactsForRuns } from "../services/execution-projection.js";
 import { issueRunPresenceService } from "../services/issue-run-presence.js";
 import { activityService } from "../services/activity.js";
 import { listIssueNavigationState, listIssueReadAuthzRows, listIssueSummaries } from "../services/issue-summaries.js";
@@ -9002,17 +9002,27 @@ export function issueRoutes(
     });
     const runIds = [...new Set(prepared.flatMap(({ recent, live, active }) => [...recent.runIds, ...live.runIds, ...(active?.runIds ?? [])]))];
     const silenceInputs = [...new Map(prepared.flatMap(({ live, active }) => [...live.silenceInputs, ...(active?.silenceInputs ?? [])]).map(run => [run.id, run])).values()];
-    const [executions, silences] = await Promise.all([
-      executionProjectionsForRuns(db, companyId, runIds),
+    const now = new Date();
+    const [facts, silences] = await Promise.all([
+      loadExecutionProjectionFactsForRuns(db, companyId, runIds, now),
       heartbeat.buildRunOutputSilences(silenceInputs),
     ]);
     const silenceById = new Map(silenceInputs.map((run, i) => [run.id, silences[i]!]));
-    return new Map(prepared.map(({ issue, payload, recent, live, active }) => [issue.id, {
-      ...payload,
-      recentRuns: recent.build(executions),
-      liveRuns: live.build(executions, silenceById),
-      activeRun: active?.build(executions, silenceById) ?? null,
-    }]));
+    return new Map(await mapWithConcurrency(prepared, ISSUE_CHAT_BOOTSTRAP_TASK_CONCURRENCY, async ({ issue, payload, recent, live, active }) => {
+      // Queue-line and predecessor-cleanup display limits belong to each original
+      // read group. Sharing facts must not turn three per-task groups into one.
+      const [recentExecution, liveExecution, activeExecution] = await Promise.all([
+        executionProjectionsForRuns(db, companyId, recent.runIds, now, { facts }),
+        executionProjectionsForRuns(db, companyId, live.runIds, now, { facts }),
+        executionProjectionsForRuns(db, companyId, active?.runIds ?? [], now, { facts }),
+      ]);
+      return [issue.id, {
+        ...payload,
+        recentRuns: recent.build(recentExecution),
+        liveRuns: live.build(liveExecution, silenceById),
+        activeRun: active?.build(activeExecution, silenceById) ?? null,
+      }] as const;
+    }));
   }
 
   async function readChatBootstrapPayload(req: Request, issue: NonNullable<Awaited<ReturnType<typeof svc.getById>>>) {

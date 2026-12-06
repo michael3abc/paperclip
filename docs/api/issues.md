@@ -792,3 +792,7 @@ output-silence facts once for that company. Per-task payload builders preserve
 the individual endpoint shapes and request order. These facts live only for the
 request; grant revocations are checked again on the next request. No run authority,
 file holds, liveness backfill or cross-request cache is introduced.
+
+Queue-line and predecessor-cleanup projection limits still apply to each original
+recent/live/active read group. Only their common facts are shared; a large batch
+must not suppress queue positions that an individual endpoint would show.
