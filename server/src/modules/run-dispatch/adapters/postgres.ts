@@ -1637,6 +1637,15 @@ export function createPostgresRunDispatchAdapter(
         return { outcome: "not_stale" as const };
       }
       if (input.expectedStatus === "queued" && decision.errorCode === "execution_reconciliation_required") {
+        // A file hold protects the retained source, not the validity of this
+        // independently admitted input. Keep the carrier and all its comments
+        // intact: the older cancel/defer path requires strict human receipts
+        // and can drop unknown or mixed-author input. Ordinary admission checks
+        // it again after the scoped file hold releases.
+        if (executionBlocker?.workspaceRepairRequired && !run.startedAt) {
+          await notifyUnsafeWorkspaceExportRecovery(tx, { companyId: run.companyId, issueId });
+          return { outcome: "deferred" as const, postCommitEffects: [] };
+        }
         const deferred = await deferRetryForCleanupInTx(tx, run, issueId, input.now, executionBlocker);
         if (deferred) return deferred;
       }

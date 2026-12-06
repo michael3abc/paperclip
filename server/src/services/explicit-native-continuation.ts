@@ -308,7 +308,8 @@ export async function admitExplicitNativeContinuation(input: {
     eq(issues.companyId, companyId), eq(issues.id, issueId),
   ));
   if (!task || task.assigneeAgentId !== agentId || task.status === "cancelled"
-    || task.status === "done" && !input.queuedCommentInterruptId) return null;
+    || task.status === "done" && !input.queuedCommentInterruptId)
+    return blocked("task_not_eligible", "The saved input no longer belongs to the task's current assignment or status.");
   const [retryWake] = input.taskRetryRequestId ? await db.select().from(agentWakeupRequests).where(and(
     eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.id, input.taskRetryRequestId),
     eq(agentWakeupRequests.agentId, agentId), eq(agentWakeupRequests.status, "deferred_issue_execution"),

@@ -3,7 +3,6 @@ import { deliveredQueuedCommentIds } from "./queued-comment-delivery.js";
 import { createWakeAdmissionReader, createWakeAdmissionWriter } from "../modules/wake-queue/adapters/postgres.js";
 import { heartbeatService } from "./heartbeat.js";
 import { mergeCoalescedContextSnapshot } from "./heartbeat/run-preparation.js";
-import { recoveryService } from "./recovery/index.js";
 import { inspectWorkspaceSource } from "./workspace-source-inspection.js";
 import { appendHeartbeatRunEvent } from "./heartbeat-run-events.js";
 import { isPreDispatchExecutionWaitVerified } from "./pre-dispatch-execution-wait.js";
@@ -1436,7 +1435,7 @@ describe("automatic retained workspace recovery", () => {
     const context = { source: "issue.comment", issueId: f.issueId, wakeReason: "issue_commented", wakeCommentId: reset.id, wakeCommentIds: [reset.id] };
     const payload = withQueuedCommentIdsInWakePayload({ issueId: f.issueId, commentId: reset.id, mutation: "comment", _paperclipWakeContext: context }, [reset.id]);
     const [wake] = await db.insert(agentWakeupRequests).values({ companyId: f.companyId, agentId: original.agentId,
-      source: "on_demand", triggerDetail: "manual", reason: "issue_commented", status: "claimed", claimedAt: new Date(),
+      source: "on_demand", triggerDetail: "manual", reason: "issue_commented", status: "queued",
       requestedByActorType: "user", requestedByActorId: "operator", payload }).returning();
     const [queued] = await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: original.agentId,
       invocationSource: "on_demand", triggerDetail: "manual", status: "queued", runtimeMode: "legacy", responsibleUserId: "operator",
@@ -1626,28 +1625,13 @@ describe("automatic retained workspace recovery", () => {
       expect(await queue.startNextQueuedRunForAgent(original.agentId)).toEqual([]);
       expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
       const [heldWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      expect(await isPreDispatchExecutionWaitVerified(db, await run(queued.id))).toBe(nativeDescriptor);
-      const admissionEvents = await db.select().from(heartbeatRunEvents).where(eq(heartbeatRunEvents.runId, queued.id));
-      expect(admissionEvents.map(event => event.eventType)).toEqual(nativeDescriptor ? ["lifecycle"] : []);
-      expect((await run(queued.id)).nextEventSeq).toBe(nativeDescriptor ? 2 : 1);
-      expect((await run(queued.id)).sessionIdBefore).toBe(queued.sessionIdBefore);
-      expect((await run(queued.id)).responsibleUserId).toBe(responsible);
-      const scheduleRecoveryRetry = vi.fn(async (_runId: string) => null);
-      const recoveryDependencies = { enqueueWakeup: vi.fn(async () => null), scheduleRecoveryRetry, liveRunExecutions: { has: () => false } };
-      const [task] = await db.select().from(issues).where(eq(issues.id, f.issueId));
-      const recover = (database: typeof db) => recoveryService(database, recoveryDependencies).reconcileStrandedAssignedIssues({ issueCreatedAtGte: task.createdAt });
-      if (nativeDescriptor) {
-        const rollback = new Error("restore_counterfactual_skipped_wake");
-        await expect(db.transaction(async tx => {
-          await tx.update(agentWakeupRequests).set({ status: "skipped" }).where(eq(agentWakeupRequests.id, wake.id));
-          await recover(tx as unknown as typeof db);
-          expect(scheduleRecoveryRetry).toHaveBeenCalledWith(queued.id, expect.any(Object));
-          throw rollback;
-        })).rejects.toBe(rollback);
-        scheduleRecoveryRetry.mockClear();
-        await recover(db);
-        expect(scheduleRecoveryRetry).not.toHaveBeenCalledWith(queued.id);
-      }
+      // File preservation leaves the carrier in the ordinary queue. It no
+      // longer manufactures a cancelled pre-dispatch wait and a successor.
+      expect(await run(queued.id)).toMatchObject({ status: "queued", errorCode: null, startedAt: null,
+        sessionIdBefore: queued.sessionIdBefore, responsibleUserId: responsible,
+        contextSnapshot: { wakeCommentIds: expectedIds } });
+      expect(heldWake.runId).toBe(queued.id);
+      expect(["queued", "claimed"]).toContain(heldWake.status);
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
       if (nativeDescriptor) await repair();
       expect(onRecovered).toHaveBeenCalledWith(expect.objectContaining({ id: f.runId, companyId: f.companyId }));
@@ -1663,34 +1647,24 @@ describe("automatic retained workspace recovery", () => {
       await Promise.all([control.resumeRemoteStopComments(await run(f.runId)),
         control.resumeRemoteStopComments(await run(f.runId))]);
       const [afterWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      // A post-Stop message is saved behind either source shape and delivered
-      // once through ordinary admission; it is never dropped by the gate.
-      expect(heldWake.status).toBe(nativeDescriptor ? "deferred_issue_execution" : "claimed");
-      expect(afterWake).toMatchObject(nativeDescriptor
-        ? { status: "coalesced", runId: expect.any(String) }
-        : { status: "claimed", runId: queued.id });
-      if (nativeDescriptor) expect(afterWake.runId).not.toBe(queued.id);
-      else expect(afterWake.runId).toBe(queued.id);
-      expect((await action(f.actionId)).evidence).toMatchObject({ automaticRecovery: { replay: "blocked" } });
-      expect(await run(queued.id)).toMatchObject(nativeDescriptor
-        ? { status: "cancelled", errorCode: "execution_reconciliation_required", startedAt: null }
-        : { status: "queued", errorCode: null, startedAt: null });
+      expect(afterWake.runId).toBe(queued.id);
+      expect(["queued", "claimed"]).toContain(afterWake.status);
       const successors = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
         sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${f.issueId}`, eq(heartbeatRuns.status, "queued")));
-      expect(successors).toHaveLength(1);
-      expect(successors[0].contextSnapshot?.wakeCommentIds).toEqual(expectedIds);
-      if (!nativeDescriptor) expect(successors[0].id).toBe(queued.id);
-      if (mixed) expect(deps.enqueueWakeup).toHaveBeenCalledWith(original.agentId, expect.objectContaining({ requestedByActorType: "user", requestedByActorId: mixed.latestAuthor }), wake.id);
-      await recover(db);
-      expect(scheduleRecoveryRetry).not.toHaveBeenCalledWith(queued.id);
+      expect(successors).toEqual([expect.objectContaining({ id: queued.id,
+        contextSnapshot: expect.objectContaining({ wakeCommentIds: expectedIds }) })]);
       expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, queued.id))).toHaveLength(0);
-      expect((await run(queued.id)).nextEventSeq).toBe(nativeDescriptor ? 2 : 1);
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() })
+        .where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running")));
+      expect(await queue.claimQueuedRun(await run(queued.id))).toMatchObject({ id: queued.id, status: "running",
+        responsibleUserId: mixed?.latestAuthor ?? responsible,
+        contextSnapshot: { wakeCommentIds: expectedIds } });
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
   }
 
   it.each([
-    { nativeDescriptor: true, title: "preserves an already queued reset until real native copyback replays its saved wake" },
+    { nativeDescriptor: true, title: "preserves the same queued reset through real native file repair" },
     { nativeDescriptor: false, title: "saves a queued reset behind a snapshot-only source and delivers it once after recovery" },
   ])("$title", async ({ nativeDescriptor }) => exerciseQueuedReset(nativeDescriptor), 30_000);
 
@@ -1751,7 +1725,7 @@ describe("automatic retained workspace recovery", () => {
         expect(queueDeps.executeRun).not.toHaveBeenCalled();
         return;
       }
-      expect(saved).toMatchObject({ status: "claimed", runId: queued.id });
+      expect(saved).toMatchObject({ status: "queued", runId: queued.id });
       expect(saved.status).not.toBe("skipped");
       expect(saved.payload?._paperclipWakeContext).toMatchObject({ wakeCommentIds: [redirect.id] });
 
@@ -1880,7 +1854,7 @@ describe("automatic retained workspace recovery", () => {
       expect(await queue.claimQueuedRun(await run(pending.id))).toBeNull();
       expect(await run(pending.id)).toMatchObject({ status: "queued", errorCode: null, startedAt: null });
       const [saved] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      expect(saved).toMatchObject({ status: retried ? "coalesced" : "claimed", runId: pending.id });
+      expect(saved).toMatchObject({ status: retried ? "coalesced" : "queued", runId: pending.id });
       if (retried) expect(saved.payload?.executionWait).toMatchObject({ reason: "workspace_busy" });
       expect(saved.payload?._paperclipWakeContext).toMatchObject({ wakeReason: "issue_commented",
         wakeCommentIds: retried ? [message.id] : expectedIds });
@@ -1966,7 +1940,7 @@ describe("automatic retained workspace recovery", () => {
     await exerciseQueuedReset(true, false, "deferred-different");
   }, 30_000);
 
-  it.each(["missing_primary", "agent_namespace", "system_namespace", "foreign_link", "foreign_carrier_run", "foreign_receipt_user", "array_only"] as const)("rejects mixed-author queue authority forgery: %s", async fault => {
+  it.each(["missing_primary", "agent_namespace", "system_namespace", "foreign_link", "foreign_carrier_run", "foreign_receipt_user", "array_only"] as const)("preserves unknown mixed-author input behind its independent file hold: %s", async fault => {
     const t = await ordinaryMixedQueuedFixture("system-deferred"), { f, wake, queued, deps, execution, queueDeps, queue, followup } = t;
     try {
       await recordRequiredWorkspaceRestoreFailure(db, await run(f.runId), { workspaceRestoreFailure: "restore_failed" }, f.lease);
@@ -1987,13 +1961,13 @@ describe("automatic retained workspace recovery", () => {
           { issueId: f.issueId, wakeReason: "issue_commented", wakeCommentId: injected.id, wakeCommentIds: [injected.id] }, { preserveExistingInteractionContinuation: true }) }).where(eq(heartbeatRuns.id, queued.id));
         await db.update(agentWakeupRequests).set({ payload: withQueuedCommentIdsInWakePayload(receipt.payload!, [followup.id, injected.id]) }).where(eq(agentWakeupRequests.id, receipt.id));
       }
-      // HOM-1003 main correction: receipt absence/actor mismatch is unknown;
-      // the independent saved-file hold below still protects real copyback.
+      // Missing/actor-mismatched receipts are unknown. The independent file
+      // hold preserves both the retained source and the original queued input.
       expect(await readQueuedRunInputAuthority(db, await run(queued.id), f.issueId))
         .toMatchObject({ state: "unknown" });
       expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
       const [after] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      expect(after.status).toBe("skipped");
+      expect(after.status).toBe("queued");
       expect(queueDeps.executeRun).not.toHaveBeenCalled(); expect(deps.enqueueWakeup).not.toHaveBeenCalled();
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
   }, 30_000);
@@ -2053,16 +2027,18 @@ describe("automatic retained workspace recovery", () => {
           { preserveExistingInteractionContinuation: true }) }).where(eq(heartbeatRuns.id, queued.id));
       }
       if (fault === "unrecorded_original") await db.update(agentWakeupRequests).set({ payload: { ...wake.payload, commentId: randomUUID() } }).where(eq(agentWakeupRequests.id, wake.id));
-      // HOM-1003 main correction: receipt absence/actor mismatch is unknown;
-      // the independent saved-file hold below still protects real copyback.
+      // Missing/actor-mismatched receipts are unknown. The independent file
+      // hold preserves both the retained source and the original queued input.
       expect(await readQueuedRunInputAuthority(db, await run(queued.id), f.issueId))
         .toMatchObject({ state: ["wrong_receipt_agent", "wrong_receipt_company", "wrong_receipt_issue", "deleted_followup"].includes(fault) ? "invalid" : "unknown" });
       expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
       const [afterWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      expect(afterWake.status).toBe("skipped");
+      expect(afterWake.status).toBe(
+        ["wrong_receipt_agent", "wrong_receipt_company", "wrong_receipt_issue", "deleted_followup"].includes(fault) ? "skipped" : "queued");
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
       expect(deps.enqueueWakeup).not.toHaveBeenCalled();
-      expect((await run(queued.id)).status).toBe("cancelled");
+      expect((await run(queued.id)).status).toBe(
+        ["wrong_receipt_agent", "wrong_receipt_company", "wrong_receipt_issue", "deleted_followup"].includes(fault) ? "cancelled" : "queued");
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
   });
 
@@ -2085,8 +2061,8 @@ describe("automatic retained workspace recovery", () => {
       if (fault === "provider_lease") await db.insert(environmentLeases).values({ companyId: f.companyId, heartbeatRunId: queued.id, environmentId: f.lease.environmentId, provider: "daytona", providerLeaseId: randomUUID() });
       if (fault === "resolved_runtime") await db.update(heartbeatRuns).set({ runtimeModeResolvedAt: new Date() }).where(eq(heartbeatRuns.id, queued.id));
       const [beforeWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      // HOM-1003 main correction: receipt absence/actor mismatch is unknown;
-      // the independent saved-file hold below still protects real copyback.
+      // Missing/actor-mismatched receipts are unknown. The independent file
+      // hold preserves both the retained source and the original queued input.
       expect(await readQueuedRunInputAuthority(db, await run(queued.id), f.issueId))
         .toMatchObject({ state: ["deleted_comment", "foreign_comment", "foreign_agent", "foreign_company", "foreign_run"].includes(fault) ? "invalid"
           : ["started", "provider_event", "provider_lease", "resolved_runtime"].includes(fault) ? "verified" : "unknown" });
@@ -2094,7 +2070,8 @@ describe("automatic retained workspace recovery", () => {
       const [afterWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
       expect(afterWake.status).not.toBe("deferred_issue_execution");
       if (["foreign_agent", "foreign_company", "foreign_run", "terminal_wake"].includes(fault)) expect(afterWake).toEqual(beforeWake);
-      else expect(afterWake.status).toBe("skipped");
+      else if (["deleted_comment", "foreign_comment", "started"].includes(fault)) expect(afterWake.status).toBe("skipped");
+      else expect(afterWake).toEqual(beforeWake);
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
       expect(deps.enqueueWakeup).not.toHaveBeenCalled();
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
@@ -2280,7 +2257,7 @@ describe("automatic retained workspace recovery", () => {
   });
 
 
-  it.each(["missing_primary", "agent_namespace", "system_namespace", "foreign_link", "foreign_carrier_run", "foreign_receipt_user", "array_only"] as const)("checks available-capacity receipt authority: rejects mixed-author queue authority forgery: %s", async fault => {
+  it.each(["missing_primary", "agent_namespace", "system_namespace", "foreign_link", "foreign_carrier_run", "foreign_receipt_user", "array_only"] as const)("checks available-capacity receipt authority: preserves unknown mixed-author input behind its independent file hold: %s", async fault => {
     const t = await ordinaryMixedQueuedFixture("system-deferred"), { f, wake, queued, deps, execution, queueDeps, queue, followup } = t;
     try {
       await recordRequiredWorkspaceRestoreFailure(db, await run(f.runId), { workspaceRestoreFailure: "restore_failed" }, f.lease);
@@ -2303,14 +2280,14 @@ describe("automatic retained workspace recovery", () => {
       }
       await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() })
         .where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running")));
-      // HOM-1003 main correction: receipt absence/actor mismatch is unknown;
-      // the independent saved-file hold below still protects real copyback.
+      // Missing/actor-mismatched receipts are unknown. The independent file
+      // hold preserves both the retained source and the original queued input.
       expect(await readQueuedRunInputAuthority(db, await run(queued.id), f.issueId))
         .toMatchObject({ state: "unknown" });
       expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
       expect(deps.enqueueWakeup).not.toHaveBeenCalled();
-      expect((await run(queued.id)).status).toBe("cancelled");
+      expect((await run(queued.id)).status).toBe("queued");
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
   }, 30_000);
 
@@ -2338,14 +2315,15 @@ describe("automatic retained workspace recovery", () => {
       if (fault === "unrecorded_original") await db.update(agentWakeupRequests).set({ payload: { ...wake.payload, commentId: randomUUID() } }).where(eq(agentWakeupRequests.id, wake.id));
       await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() })
         .where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running")));
-      // HOM-1003 main correction: receipt absence/actor mismatch is unknown;
-      // the independent saved-file hold below still protects real copyback.
+      // Missing/actor-mismatched receipts are unknown. The independent file
+      // hold preserves both the retained source and the original queued input.
       expect(await readQueuedRunInputAuthority(db, await run(queued.id), f.issueId))
         .toMatchObject({ state: ["wrong_receipt_agent", "wrong_receipt_company", "wrong_receipt_issue", "deleted_followup"].includes(fault) ? "invalid" : "unknown" });
       expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
       expect(deps.enqueueWakeup).not.toHaveBeenCalled();
-      expect((await run(queued.id)).status).toBe("cancelled");
+      expect((await run(queued.id)).status).toBe(
+        ["wrong_receipt_agent", "wrong_receipt_company", "wrong_receipt_issue", "deleted_followup"].includes(fault) ? "cancelled" : "queued");
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
   });
 
@@ -2364,15 +2342,16 @@ describe("automatic retained workspace recovery", () => {
       if (fault === "terminal_wake") await db.update(agentWakeupRequests).set({ status: "cancelled", finishedAt: new Date(), error: "Operator cancelled" }).where(eq(agentWakeupRequests.id, wake.id));
       await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() })
         .where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running")));
-      // HOM-1003 main correction: receipt absence/actor mismatch is unknown;
-      // the independent saved-file hold below still protects real copyback.
+      // Missing/actor-mismatched receipts are unknown. The independent file
+      // hold preserves both the retained source and the original queued input.
       expect(await readQueuedRunInputAuthority(db, await run(queued.id), f.issueId))
         .toMatchObject({ state: ["deleted_comment", "foreign_comment", "foreign_agent", "foreign_company", "foreign_run"].includes(fault) ? "invalid"
           : ["started", "provider_event", "provider_lease", "resolved_runtime"].includes(fault) ? "verified" : "unknown" });
       expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
       expect(deps.enqueueWakeup).not.toHaveBeenCalled();
-      expect((await run(queued.id)).status).toBe("cancelled");
+      expect((await run(queued.id)).status).toBe(
+        ["foreign_agent", "foreign_company", "foreign_run", "deleted_comment", "foreign_comment"].includes(fault) ? "cancelled" : "queued");
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
   });
 
