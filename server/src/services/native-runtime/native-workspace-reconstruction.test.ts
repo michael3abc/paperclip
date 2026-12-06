@@ -294,6 +294,7 @@ describe("reconstruction after confirmed native workspace loss", () => {
     const [source] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, f.actionId));
     const successorId = String(source.evidence.continuationRunId);
     expect(successorId).not.toBe("undefined");
+    if (kind === "extra_reconciled") await interveningCancelledRun(f);
     await db.update(heartbeatRuns).set({ status: "running" }).where(eq(heartbeatRuns.id, successorId));
     await db.update(issues).set({ status: "in_progress", executionRunId: successorId }).where(eq(issues.id, f.issueId));
     const reservation = await reserveRunBudget(db, f.companyId, successorId, null);
@@ -303,7 +304,6 @@ describe("reconstruction after confirmed native workspace loss", () => {
         ...(action.evidence.executionReconciliation as object), workspaceRepairEvidence: "A different later statement cannot replace the frozen original file proof.",
       } } }).where(eq(issueRecoveryActions.id, action.id));
     }
-    if (kind === "extra_reconciled") await interveningCancelledRun(f);
     const dispatch = vi.fn(async () => "provider entered");
     const result = await createRunDispatch(db).dispatchResolvedInteractionIfCurrent({ companyId: f.companyId,
       runId: successorId, reservationId: reservation.id, expectedStatus: "running", dispatch });
