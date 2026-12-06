@@ -216,7 +216,7 @@ describe("heartbeat retry module callbacks", () => {
     );
     expect(retry).toMatchObject({
       outcome: "not_scheduled",
-      errorCode: "issue_reassigned",
+      errorCode: "retry_source_cancelled",
       issueId: "issue",
     });
     expect(deps.appendRunEvent).not.toHaveBeenCalled();

@@ -26,6 +26,7 @@ worktree creation or retirement.
   source proof. Remote materialization retains its own source-copy coordination.
 - Configuration changes (model, provider, cwd, worker settings) start a new session for
   the next run instead of failing; they never reinterpret an in-flight run.
+
 - Bridge main-agent configuration records the same session cwd in adapter settings
   and `runtimeConfig.workspaceBinding`.
 - Setting a fixed working directory is operator-only, except for an agent whose
@@ -39,6 +40,13 @@ worktree creation or retirement.
   must match, and the Bridge adapter's `testEnvironment` (allowed directories) must
   pass. Its own binding, config-revision rollback and
   `requireTaskWorktree`/`requireProjectWorkspace` stay operator-only.
+
+Workspace row updates retain the lifecycle advisory lock, row-derived project and
+source-issue lock keys, and any successfully scanned source identities and locks.
+Only that row-update call tolerates `workspace_git_source_unproven` from an old
+root, logs the missing proof, and omits its unproven filesystem identities. Other
+scan errors propagate. Cleanup, retirement, migration and other file operations
+keep strict source scans; main-managed worktree protections remain in place.
 
 project_pm bindings are retired and rejected; only fixed bindings are accepted.
 
