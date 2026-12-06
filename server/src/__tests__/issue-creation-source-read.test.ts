@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { activityLog, agents, companies, createDb, heartbeatRuns, issues } from "@paperclipai/db";
 import { createFullDatabaseResponseCapture, installDatabaseResponseCapture } from "./helpers/full-database-response-capture.js";
 import { eq } from "drizzle-orm";
+import { createStatementCensus } from "./helpers/statement-census.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { resolveIssueCreationSource, runBoundIssueReference } from "../services/issue-creation-source.js";
@@ -42,6 +43,21 @@ describe.skipIf(!support.supported)("creation source run projections", () => {
       issueNumber: number, originRunId: run.id }).returning();
     return { run, child };
   }
+
+  it("resolves historical creation activity and its run in one statement before the bound task", async () => {
+    const { run, child } = await fixture({ contextSnapshot: { taskKey: "CSR-1" } });
+    await db.update(issues).set({ originRunId: null }).where(eq(issues.id, child.id));
+    await db.insert(activityLog).values({ companyId, actorType: "system", actorId: "fixture", action: "issue.created",
+      entityType: "issue", entityId: child.id, runId: run.id });
+    const census = createStatementCensus(db);
+    try {
+      const measured = await census.measure(async () => {
+        expect(await resolveIssueCreationSource(db, { ...child, originRunId: null }))
+          .toMatchObject({ run: { id: run.id }, sourceIssue: { id: sourceId } });
+      });
+      expect(measured.statements).toBe(2);
+    } finally { census.uninstall(); }
+  });
 
   it.each(["scoped", "legacy task key", "legacy nested identifier"])("omits saved run payloads for %s bindings while preserving provenance and storage", async (binding) => {
     const bulk = "retained-source-context🙂".repeat(32_768);

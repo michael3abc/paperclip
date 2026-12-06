@@ -7,6 +7,7 @@ import { activityLog, agents, companies, createDb, heartbeatRuns, issues } from 
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { issueRoutes } from "../routes/issues.js";
 import { errorHandler } from "../middleware/index.js";
+import { createStatementCensus } from "./helpers/statement-census.js";
 
 const support = await getEmbeddedPostgresTestSupport();
 const describePostgres = support.supported ? describe : describe.skip;
@@ -78,6 +79,35 @@ describePostgres("agent-created follow-ups: parent links and creation source", (
       .where(and(eq(activityLog.entityId, issueId), eq(activityLog.action, "issue.created")));
     return row ?? null;
   }
+
+  it("batches source-task and run visibility without repeating the agent authorization facts", async () => {
+    const [child] = await db.insert(issues).values({ companyId, title: "Batched provenance", status: "todo",
+      originRunId: runOnSource, originIssueId: sourceId, assigneeAgentId: qaAgentId }).returning();
+    const census = createStatementCensus(db);
+    try {
+      let response: request.Response | undefined;
+      const measured = await census.measure(async () => {
+        response = await request(app(agentActor(qaAgentId, runOnSource))).get(`/api/issues/${child.id}`).expect(200);
+      });
+      expect(response!.body.createdFrom).toMatchObject({ issue: { id: sourceId }, run: { id: runOnSource } });
+      expect(measured.log.filter(entry => entry.sql.startsWith('select "id", "company_id", "role", "status", "reports_to", "permissions" from "agents"')))
+        .toHaveLength(2);
+    } finally { census.uninstall(); }
+  });
+
+  it.each(["missing", "foreign"])("hides a run whose native task binding is %s even with a visible explicit origin", async kind => {
+    const [run] = await db.insert(heartbeatRuns).values({ companyId, agentId: qaAgentId, status: "succeeded", scopeKind: "issue",
+      nativeIssueId: kind === "missing" ? randomUUID() : foreignSourceId }).returning();
+    expect(run.issueId).toBeNull();
+    const [child] = await db.insert(issues).values({ companyId, title: "Visible origin with hidden run", status: "todo",
+      originIssueId: sourceId, originRunId: run.id }).returning();
+    for (const actor of [boardActor, agentActor(engineerAgentId)]) {
+      const detail = await request(app(actor)).get(`/api/issues/${child.id}`).expect(200);
+      expect(detail.body.createdFrom).toEqual({
+        issue: { id: sourceId, identifier: "PAP-168", title: "Verify Tailscale fix", status: "in_progress" }, run: null, agent: null,
+      });
+    }
+  });
 
   it("parents an ordinary delegated follow-up under the run's task when parentId is omitted", async () => {
     const created = await request(app(agentActor(qaAgentId, runOnSource)))

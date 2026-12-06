@@ -112,6 +112,13 @@ vi.mock("../services/task-interruption-presentation.js", () => ({
   taskRetryRefusal: vi.fn(async () => null),
 }));
 
+// This route fixture owns goal/embed output. Real recovery SQL, including the
+// detail CTE, is exercised by execution-blocker-read and the DB detail census.
+vi.mock("../services/execution-blocker.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../services/execution-blocker.js")>(),
+  getExecutionBlocker: vi.fn(async () => null),
+}));
+
 vi.mock("../services/index.js", () => ({
   companyService: () => ({
     getById: vi.fn(async () => ({ id: "company-1" })),
@@ -274,7 +281,8 @@ describe("issue goal context routes", () => {
       createdAt: new Date("2026-03-20T00:00:00Z"),
       updatedAt: new Date("2026-03-20T00:00:00Z"),
     });
-    mockProjectService.listByIds.mockResolvedValue([]);
+    mockProjectService.listByIds.mockImplementation(async (_companyId: string, ids: string[]) =>
+      (await Promise.all(ids.map(id => mockProjectService.getById(id)))).filter(Boolean));
     mockGoalService.getById.mockImplementation(async (id: string) =>
       id === projectGoal.id ? projectGoal : null,
     );

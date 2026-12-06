@@ -13,6 +13,8 @@ import {
 } from "./helpers/embedded-postgres.js";
 import { HttpError } from "../errors.js";
 import { projectService } from "../services/projects.js";
+import { getDefaultCompanyGoal } from "../services/goals.js";
+import { createStatementCensus } from "./helpers/statement-census.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -65,6 +67,30 @@ describeEmbeddedPostgres("project goal validation", () => {
       .returning();
     return goal.id;
   }
+
+  it("selects the same default company goal in one statement at each fallback", async () => {
+    const companyId = await seedCompany("Default priority");
+    const other = await seedCompany("Foreign default");
+    await db.insert(goals).values({ companyId: other, title: "Foreign", level: "company", status: "active" });
+    const census = createStatementCensus(db);
+    try {
+      const empty = await census.measure(async () => { expect(await getDefaultCompanyGoal(db, companyId)).toBeNull(); });
+      expect(empty.statements).toBe(1);
+      const [parent] = await db.insert(goals).values({ companyId, title: "Parent", level: "task", status: "active" }).returning();
+      const [child] = await db.insert(goals).values({ companyId, title: "Child", level: "company", status: "active",
+        parentId: parent.id, createdAt: new Date("2020-01-01") }).returning();
+      expect(await getDefaultCompanyGoal(db, companyId)).toEqual(child);
+      const [root] = await db.insert(goals).values({ companyId, title: "Older root", level: "company", status: "planned",
+        createdAt: new Date("2021-01-01") }).returning();
+      expect(await getDefaultCompanyGoal(db, companyId)).toEqual(root);
+      const [active] = await db.insert(goals).values({ companyId, title: "Active root", level: "company", status: "active",
+        createdAt: new Date("2022-01-01") }).returning();
+      expect(await getDefaultCompanyGoal(db, companyId)).toEqual(active);
+      const [olderActive] = await db.insert(goals).values({ companyId, title: "Older active root", level: "company", status: "active",
+        createdAt: new Date("2021-06-01") }).returning();
+      expect(await getDefaultCompanyGoal(db, companyId)).toEqual(olderActive);
+    } finally { census.uninstall(); }
+  });
 
   function expectUnprocessable(error: unknown, unknownGoalId: string) {
     expect(error).toBeInstanceOf(HttpError);
