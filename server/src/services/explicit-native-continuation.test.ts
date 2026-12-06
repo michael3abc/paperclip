@@ -3474,29 +3474,18 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId)),
     ]);
     const before = await exportState();
-    // Terminal cleanup cannot hold a new message. Admission still leaves the
-    // accepted result, retained files and export-repair evidence intact.
+    // Board-owned unsaved exports retain their independent control after terminal release.
+    // Refused admission leaves the accepted result, retained files and repair unchanged.
     await db.update(issueComments).set({ createdAt: new Date(Date.now() + 1000) }).where(eq(issueComments.id, f.commentId));
-    expect(await admit(f)).toMatchObject({ previousRunId: f.sourceRunId });
-    const after = await exportState();
-    expect(after.slice(0, 3)).toEqual(before.slice(0, 3));
-    // Only the new turn's authorization and bookkeeping timestamp may change;
-    // cleanup status, saved work and accepted provider results stay intact.
-    for (const action of after[3]) {
-      const original = before[3].find(row => row.id === action.id)!;
-      const { explicitUserContinuation, ...evidence } = action.evidence;
-      expect({ ...action, evidence, updatedAt: original.updatedAt }).toEqual(original);
-      if (explicitUserContinuation) expect(explicitUserContinuation).toMatchObject({
-        previousRunId: f.sourceRunId, runId: f.successorRunId, commentId: f.commentId, actorId: f.actorId,
-      });
-    }
+    expect(await admit(f)).toBeNull();
+    expect(await exportState()).toEqual(before);
     const [coordinator] = await db.select().from(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
     expect(coordinator).toMatchObject({ phase: "terminal_failure", resultId, attempt: 1,
       failureCode: "native_workspace_sync_out_retry_exhausted", failureDetail: { workspaceFinalizeAttempt: 3 } });
     const [action] = await db.select().from(issueRecoveryActions).where(and(
       eq(issueRecoveryActions.sourceIssueId, f.issueId), eq(issueRecoveryActions.cause, "native_workspace_sync_out_retry_exhausted"),
     ));
-    expect(action).toMatchObject({ status: "active", cause: "native_workspace_sync_out_retry_exhausted" });
+    expect(action).toMatchObject({ status: "active", ownerType: "board", cause: "native_workspace_sync_out_retry_exhausted" });
   });
   it.each(["linked", "revoked", "unlinked", "wrong_author"])(
     "admits a fresh Slack message after failure only with current linked-user authority (%s)", async scenario => {

@@ -651,7 +651,9 @@ export async function admitExplicitNativeContinuation(input: {
     }
     // A repaired export no longer blocks execution. Its machine receipt still
     // binds the saved user turn; finalized file state alone is insufficient.
-    if (!cleanupOnly && ["native_workspace_sync_out_unrecoverable", "native_workspace_sync_out_retry_exhausted"].includes(action.cause)
+    // A canonical board-owned export hold keeps its independent file protection.
+    if ((!cleanupOnly || (blocker?.recoveryActionId != null && blocker.recoveryActionId === action.id))
+      && ["native_workspace_sync_out_unrecoverable", "native_workspace_sync_out_retry_exhausted"].includes(action.cause)
       && !freshIntent && !await hasVerifiedWorkspaceRepair(db, run)) return blocked("workspace_repair_required",
       "Paperclip is recovering saved work before continuing. Your message is saved.");
     if (!cleanupOnly && (run.resultJson?.workspaceRestoreFailure === "restore_unsafe_archive" || hasRequiredWorkspaceRecovery(run.resultJson))
