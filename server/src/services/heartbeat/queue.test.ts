@@ -129,6 +129,7 @@ if (!support.supported) console.warn(`Skipping queue module database tests: ${su
 describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
   let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | undefined;
   let db: Db;
+  let fixtureResets = 0;
   beforeAll(async () => {
     if (!external) database = await startEmbeddedPostgresTestDatabase("paperclip-heartbeat-queue-module");
     db = createDb(external ?? database!.connectionString, { maxConnections: 4 });
@@ -138,6 +139,11 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     await database?.cleanup();
   });
   beforeEach(async () => {
+    // Reclaim old relation files only on this fixture's private cluster;
+    // configured external/admin servers retain their own checkpoint policy.
+    if (database && !process.env.PAPERCLIP_TEST_POSTGRES_ADMIN_URL?.trim() && ++fixtureResets % 32 === 0) {
+      await db.execute(sql`checkpoint`);
+    }
     await db.execute(sql`truncate table companies restart identity cascade`);
   });
 
@@ -710,6 +716,18 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     return { company, agent, issue, wake, run };
   }
 
+  it.each(["succeeded", "failed", "cancelled", "timed_out", "interrupted", "running"])(
+    "preserves an already %s row without creating a new queue claim", async status => {
+      const f = await fixture(status), deps = callbacks(db);
+      const result = await createHeartbeatQueue(db, deps).claimQueuedRun(f.run);
+      if (status === "running") expect(result).toEqual(f.run);
+      else expect(result).toBeNull();
+      expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.run.id)))[0]).toEqual(f.run);
+      expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.wake.id)))[0]).toEqual(f.wake);
+      expect(deps.executeRun).not.toHaveBeenCalled();
+    },
+  );
+
   async function mainWorkerFixture(maxConcurrentWorkers: number | null = 1) {
     const userId = randomUUID();
     await db.insert(authUsers).values({ id: userId, name: "Owner", email: userId + "@example.test", createdAt: new Date(), updatedAt: new Date() });
@@ -927,12 +945,15 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     await db.update(issues).set({ status: "done", executionRunId: null }).where(eq(issues.id, f.issue.id));
     // A person's message wake carries the comment it answers.
     const wakeCommentId = wakeReason === "issue_commented"
-      ? (await db.insert(issueComments).values({ companyId: f.company.id, issueId: f.issue.id, authorAgentId: f.agent.id,
-        body: "One more thing" }).returning())[0].id
+      ? (await db.insert(issueComments).values({ companyId: f.company.id, issueId: f.issue.id,
+        authorType: "user", authorUserId: "queue-test-user", body: "One more thing" }).returning())[0].id
       : undefined;
     const [queued] = await db.update(heartbeatRuns).set({ responsibleUserId: "queue-test-user",
-      contextSnapshot: { issueId: f.issue.id, wakeReason, ...(wakeCommentId ? { wakeCommentId } : {}) } })
+      contextSnapshot: { issueId: f.issue.id, wakeReason, ...(wakeCommentId ? { wakeCommentId, wakeCommentIds: [wakeCommentId] } : {}) } })
       .where(eq(heartbeatRuns.id, f.run.id)).returning();
+    if (wakeCommentId) await db.update(agentWakeupRequests).set({ status: "queued", runId: queued.id,
+      requestedByActorType: "user", requestedByActorId: "queue-test-user",
+      payload: { issueId: f.issue.id, commentId: wakeCommentId } }).where(eq(agentWakeupRequests.id, f.wake.id));
     const deps = callbacks(db);
     deps.getAgent.mockResolvedValue(f.agent);
     const queue = createHeartbeatQueue(db, deps);
@@ -967,10 +988,12 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     }
     await db.update(issues).set({ status: "done", executionRunId: null }).where(eq(issues.id, f.issue.id));
     const [queued] = await db.update(heartbeatRuns).set({ responsibleUserId: "queue-test-user",
-      contextSnapshot: { issueId: f.issue.id, wakeReason: "issue_continuation_needed", wakeCommentIds: [comment.id] } })
+      contextSnapshot: { issueId: f.issue.id, wakeReason: "issue_continuation_needed", wakeCommentId: comment.id, wakeCommentIds: [comment.id] } })
       .where(eq(heartbeatRuns.id, f.run.id)).returning();
     // The continuation's wake is still queued and bound to the run, as admission leaves it.
-    await db.update(agentWakeupRequests).set({ status: "queued", claimedAt: null, runId: queued.id })
+    await db.update(agentWakeupRequests).set({ status: "queued", claimedAt: null, runId: queued.id,
+      requestedByActorType: "user", requestedByActorId: "queue-test-user",
+      payload: { issueId: f.issue.id, commentId: comment.id } })
       .where(eq(agentWakeupRequests.id, f.wake.id));
     const deps = callbacks(db);
     deps.getAgent.mockResolvedValue(f.agent);

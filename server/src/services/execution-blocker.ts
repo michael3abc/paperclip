@@ -15,7 +15,7 @@ import { hasRequiredWorkspaceRecovery, LEGACY_WORKSPACE_RECOVERY_SCHEMA, nativeR
 import { NATIVE_WORKSPACE_EXPORT_RECOVERY_CAUSES, unreconciledNativeExportPredicate } from "./native-runtime/native-workspace-reconstruction.js";
 import { hasRecoveredCleanupStopReceipt, hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { readNativeWorkspaceSyncReference } from "./native-runtime/native-workspace-sync.js";
-import { completedWorkspaceRecoveryCondition, retainedWorkspaceRepairPredicate, hasVerifiedWorkspaceRepair, recoveredWorkMessage, savedWorkOffersRetry, workspaceRecoveryDisplay } from "./workspace-recovery-receipt.js";
+import { completedWorkspaceRecoveryCondition, workspaceFileRecoveryReleasedCondition, retainedWorkspaceRepairPredicate, hasVerifiedWorkspaceRepair, recoveredWorkMessage, savedWorkOffersRetry, workspaceRecoveryDisplay } from "./workspace-recovery-receipt.js";
 import { nativeManualAdmissionHeldRunIds } from "./native-runtime/native-runner-ownership.js";
 import { executionObligationScope, executionObligationScopeSql } from "./execution-obligations.js";
 import { PROCESS_IDENTITY_RECORDED, PROCESS_START_REQUESTED } from "./native-local-process-stop.js";
@@ -169,7 +169,7 @@ function unsafeWorkspaceRestorePredicate() {
           ${canonicalExecutionUuid(sql`unsafe_source.context_snapshot->>'issueId'`)}) = ${issueRecoveryActions.sourceIssueId}
         and (${issueRecoveryActions.evidence}->>'workspaceRestoreFailure' = 'restore_unsafe_archive'
           or unsafe_source.result_json->>'workspaceRestoreFailure' = 'restore_unsafe_archive'))`,
-    sql`not coalesce(${completedWorkspaceRecoveryCondition(runId)}, false)`,
+    sql`not coalesce(${workspaceFileRecoveryReleasedCondition(runId)}, false)`,
   );
 }
 
@@ -399,13 +399,18 @@ export function isRestoreHoldCandidateRecoveryAction(row: {
   cause: string;
   workspaceRestoreFailure: string | null;
   workspaceRestoreRecoverySchema: string | null;
+  hasScopedFileHold?: boolean;
 }): boolean {
   return (
-    (EXECUTION_RECONCILIATION_CAUSES as readonly string[]).includes(row.cause) ||
+    row.hasScopedFileHold === true ||
     NATIVE_WORKSPACE_EXPORT_RECOVERY_CAUSE_SET.has(row.cause) ||
     row.workspaceRestoreFailure === "restore_unsafe_archive" ||
     row.workspaceRestoreRecoverySchema === LEGACY_WORKSPACE_RECOVERY_SCHEMA
   );
+}
+
+export function scopedWorkspaceFileHoldPredicate() {
+  return or(unsafeWorkspaceRestorePredicate(), retainedWorkspaceRepairPredicate());
 }
 
 export function restoreHoldPredicate() {

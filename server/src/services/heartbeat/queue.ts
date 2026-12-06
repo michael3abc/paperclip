@@ -1047,7 +1047,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     deferredCancellations?: Array<() => Promise<void>>,
     slots?: { full: boolean; mainWorkerFull?: boolean },
   ) {
-    if (run.status !== "queued") return run;
+    if (run.status !== "queued") return isHeartbeatRunTerminalStatus(run.status) ? null : run;
     // Every start path ends here (dispatch passes, executeRun of a queued run,
     // a delivered continuation). A server whose run admission is closed (it
     // received SIGTERM and is draining) or that yields new starts to a

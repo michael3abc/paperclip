@@ -37,11 +37,14 @@ workspace binding; explicit workspace edits retain their existing holder gate.
 Ordinary saved input must include a message after the Owner's Stop request;
 terminal cleanup never grants permission to replay pre-Stop input.
 `restore_unsafe_archive` retains its file-integrity protection for the matching
-company/task/source run until verified workspace recovery; cleanup release is not
-proof that a rejected archive is safe to resume.
+company/task/source run until verified repair, completed recovery, or a scoped
+fresh-workspace readiness receipt; cleanup release alone does not prove that a
+rejected archive is safe to resume.
 Board-owned failed restores with a bound retained source keep their file hold
 through automatic system recovery until copyback is verified or the Owner's
-durable fresh-workspace choice applies. Agent-owned retrying exports stay
+durable fresh-workspace choice or the existing automatic saved-input fresh exit
+with its scoped readiness receipt applies. A cause alone never proves unsaved
+files. Agent-owned retrying exports stay
 unblocked. Cancelled agent exports remain rescue-only; recovery may copy back
 only while its exact retained-file hold and maintenance ownership are current.
 See `docs/agents/execution-semantics.md` for retry and input rules.

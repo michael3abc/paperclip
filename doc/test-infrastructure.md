@@ -66,7 +66,10 @@ retains its disposable files for inspection; the synchronous exit guard cannot
 await directory removal.
 Stopped cluster directories are removed asynchronously, and cleanup awaits their
 removal. Large suites can leave many relation files; deleting them must not block
-the worker's event loop. The idle-sleep suite uses the existing 90-second fixture
+the worker's event loop. The heartbeat queue fixture checkpoints its private
+embedded cluster every 32 table resets to reclaim old relation files on
+inode-limited temporary filesystems. Direct external databases and configured
+administrative test servers retain their own checkpoint policy. The idle-sleep suite uses the existing 90-second fixture
 budget for its final directory cleanup after hundreds of table truncations.
 
 Suites that call `startEmbeddedPostgresTestDatabase` (from `@paperclipai/db`)
