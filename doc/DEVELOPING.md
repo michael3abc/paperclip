@@ -4484,6 +4484,24 @@ secret handling, initialization order and migration interfaces.
 
 ## Web Push
 
+Personal settings → Push notifications supports per-person company and agent mutes.
+A company mute suppresses every category for that company on all the person's devices.
+An agent mute matches the event's author (comment author, interaction creator,
+decision origin, approval requester, run agent, or issue-event actor), plus the
+associated task's `conversationAgentId`, `assigneeAgentId` and `createdByAgentId`.
+Approvals include all linked tasks. The receipt preserves this union at enqueue;
+delivery also checks current source/task attribution. A main-created worker task
+therefore remains attributable to that main. Company and agent mutes compose;
+removing a company mute preserves individual agent mutes.
+
+Mutes affect Web Push only: Inbox, task pages and Chat remain visible. Enqueue
+checks the person's mutes; enabling a mute permanently marks matching queued or
+claimed-but-unsent receipts `skipped` (`muted`). Delivery checks again before
+sending. Unmuting never revives skipped receipts or backfills dropped events;
+only new events resume. A push already submitted to the provider cannot be recalled.
+Dedicated test notifications bypass company/agent mutes, retaining the existing
+account-enabled, device, access and rate-limit checks.
+
 Request validators live in `packages/shared/src/push.ts`; the mounted routes and
 human-only OpenAPI registrations reuse them. Notification producers preserve the
 existing audit transaction boundary for unrelated resource writes.
@@ -4504,6 +4522,11 @@ is required. Provider allowlist: `*.push.apple.com`, `fcm.googleapis.com`,
 redirects. Outbound HTTPS must be permitted. Cloudflare Access does not need a
 public API exception: complete notification content is encrypted in the payload.
 Notification links use the normal same-origin login/return flow.
+
+`GET /api/push/mutes?companyId=<uuid>` reads your company/agent mutes;
+`PUT /api/push/mutes` sets one scope with `{ companyId, expectedUserId,
+agentId: null | <uuid>, muted: boolean }`. Both require company access; an agent
+must belong to that company. These settings are personal and grant no authority.
 
 `GET /api/push` returns safe settings/device/status projections and the public
 VAPID key. `PUT /api/push/preferences` takes company audit context and the complete

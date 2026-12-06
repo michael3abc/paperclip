@@ -12967,7 +12967,7 @@ export function issueService(db: Db) {
           await enqueuePushSource(tx as unknown as Db, { companyId: updated.companyId, issueId: updated.id,
             sourceKind: "issue", sourceId: updated.id, eventKey: `status:${updated.id}:${updated.statusVersion}:${updated.status}`,
             category: updated.status === "done" ? "completed" : updated.status === "blocked" ? "problem" : "progress",
-            actorUserId });
+            actorUserId, agentIds: actorAgentId ? [actorAgentId] : [] });
         }
         if (updated.status === "done") {
           await completeTerminalCaseHandoffsForIssue(tx, { companyId: updated.companyId, issueId: updated.id,

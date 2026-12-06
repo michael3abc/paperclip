@@ -1,12 +1,13 @@
 import { and, eq } from "drizzle-orm";
-import { issues, pushDeliveries, pushPreferences, pushSubscriptions, type Db } from "@paperclipai/db";
+import { issues, pushMutes, pushDeliveries, pushPreferences, pushSubscriptions, type Db } from "@paperclipai/db";
+import { pushMuteMatches, resolvePushAgentIds } from "./web-push-mutes.js";
 import type { PushCategory } from "@paperclipai/shared";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 
 export interface PushSource {
   companyId: string; issueId?: string | null; eventKey: string;
   sourceKind: "issue" | "comment" | "interaction" | "decision" | "approval" | "run";
-  sourceId: string; category: PushCategory; actorUserId?: string | null;
+  sourceId: string; category: PushCategory; actorUserId?: string | null; agentIds?: string[];
 }
 
 /** Called with the producer transaction. Snapshot opted-in devices now, never
@@ -18,15 +19,22 @@ export async function enqueuePushSource(db: Db, source: PushSource) {
   const candidates = await db.select({ subscription: pushSubscriptions, preference: pushPreferences })
     .from(pushSubscriptions).innerJoin(pushPreferences, eq(pushPreferences.userId, pushSubscriptions.userId))
     .where(and(eq(pushSubscriptions.active, true), eq(pushPreferences.enabled, true))).for("share");
+  if (!candidates.length) return;
+  // Read after the preference share locks: mute writes take the matching
+  // exclusive lock before changing mutes and settling pending receipts.
+  const mutes = await db.select({ userId: pushMutes.userId, agentId: pushMutes.agentId }).from(pushMutes)
+    .where(eq(pushMutes.companyId, source.companyId));
+  const agentIds = await resolvePushAgentIds(db, source);
   const now = new Date();
   const audience = new Map<string, Awaited<ReturnType<typeof resolvePushAudience>>>();
   const values: (typeof pushDeliveries.$inferInsert)[] = [];
   for (const { subscription, preference } of candidates) {
-    if (subscription.userId === source.actorUserId) continue;
+    if (subscription.userId === source.actorUserId
+      || pushMuteMatches(mutes.filter(m => m.userId === subscription.userId), agentIds)) continue;
     if (!audience.has(subscription.userId)) audience.set(subscription.userId, await resolvePushAudience(db, source, subscription.userId));
     const resolved = audience.get(subscription.userId);
     if (!resolved || !preference.categories[resolved.category]) continue;
-    values.push({ ...source, category: resolved.category, userId: subscription.userId, subscriptionId: subscription.id,
+    values.push({ ...source, agentIds, category: resolved.category, userId: subscription.userId, subscriptionId: subscription.id,
       createdAt: now, nextAttemptAt: new Date(now.getTime() + (["progress", "subtask"].includes(resolved.category) ? 30_000 : 0)),
       expiresAt: new Date(now.getTime() + 3_600_000) });
   }
@@ -40,7 +48,7 @@ export async function enqueuePushActivity(db: Db, activityId: string, input: {
   entityType: string; entityId: string; details?: Record<string, unknown> | null;
 }) {
   if (!process.env.PAPERCLIP_WEB_PUSH_CONFIG_FILE) return;
-  const base = { companyId: input.companyId, actorUserId: input.actorType === "user" ? input.actorId : null };
+  const base = { companyId: input.companyId, agentIds: input.actorType === "agent" ? [input.actorId] : [], actorUserId: input.actorType === "user" ? input.actorId : null };
   if (input.action === "decision.created") {
     await enqueuePushSource(db, { ...base, eventKey: `decision:${input.entityId}`, sourceKind: "decision",
       sourceId: input.entityId, category: "approval" });

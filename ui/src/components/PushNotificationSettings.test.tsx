@@ -5,8 +5,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PUSH_CATEGORIES } from "@paperclipai/shared";
 import { PushNotificationSettings } from "./PushNotificationSettings";
-const api = vi.hoisted(() => ({ get: vi.fn(), preferences: vi.fn(), test: vi.fn(), remove: vi.fn() }));
+const api = vi.hoisted(() => ({ get: vi.fn(), preferences: vi.fn(), test: vi.fn(), remove: vi.fn(), mutes: vi.fn(), mute: vi.fn() }));
 vi.mock("@/api/push", () => ({ pushApi: api }));
+vi.mock("@/api/agents", () => ({ agentsApi: { list: vi.fn(async () => [{ id: "main", name: "michael" }, { id: "worker", name: "worker" }]) } }));
 vi.mock("@/lib/web-push", () => ({ currentPushBinding: () => ({ userId: "alice", subscriptionId: "phone", companyId: "company" }),
   pushSupportMessage: () => null, enableWebPush: vi.fn(), disableWebPush: vi.fn(), clearLocalPush: vi.fn() }));
 describe("Push notification settings", () => {
@@ -16,19 +17,21 @@ describe("Push notification settings", () => {
     vi.clearAllMocks();
     api.get.mockResolvedValue({ userId: "alice", configured: true, publicKey: "fixture", preferences: { enabled: true, categories: DEFAULT_PUSH_CATEGORIES },
       devices: [{ id: "phone", name: "iPhone", active: true, createdAt: new Date().toISOString() }], recent: [] });
+    api.mutes.mockImplementation(async (companyId: string) => ({ userId: "alice", companyId, companyMuted: false, agentIds: [] }));
+    api.mute.mockResolvedValue({});
     api.preferences.mockImplementation(async (_companyId, _userId, preferences) => preferences);
     container = document.createElement("div"); document.body.append(container); root = createRoot(container);
     client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   });
   afterEach(async () => { await act(async () => root.unmount()); client.clear(); container.remove(); vi.unstubAllGlobals(); });
   async function render() {
-    await act(async () => root.render(<QueryClientProvider client={client}><PushNotificationSettings userId="alice" companyId="company" /></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><PushNotificationSettings userId="alice" companyId="company" companies={[{ id: "company", name: "Home" }, { id: "shopee", name: "Shopee" }]} /></QueryClientProvider>));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
   }
   it("renders the agreed defaults and saves category changes at account scope", async () => {
     await render();
     const inputs = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
-    expect(inputs.map(i => i.checked)).toEqual([true, true, true, true, true, true, false, false]);
+    expect(inputs.slice(0, 8).map(i => i.checked)).toEqual([true, true, true, true, true, true, false, false]);
     await act(async () => inputs[6].click());
     expect(api.preferences).toHaveBeenCalledWith("company", "alice", { enabled: true, categories: { ...DEFAULT_PUSH_CATEGORIES, progress: true } });
   });
@@ -37,6 +40,42 @@ describe("Push notification settings", () => {
     await act(async () => button.click());
     expect(api.test).toHaveBeenCalledWith("company", "alice", "phone");
     expect(container.textContent).toContain("已排入佇列");
+  });
+  it("lets the caller mute each company and filter agents in a selected company", async () => {
+    await render();
+    const toggle = container.querySelector<HTMLInputElement>('input[aria-label="靜音公司 Shopee"]')!;
+    expect(toggle).not.toBeNull();
+    await act(async () => toggle.click());
+    expect(api.mute).toHaveBeenCalledWith("shopee", "alice", null, true);
+    expect(container.textContent).toContain("Inbox、任務頁與 Chat 照常");
+    const filter = container.querySelector<HTMLInputElement>('input[aria-label="篩選 agent"]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => { setter.call(filter, "michael"); filter.dispatchEvent(new Event("input", { bubbles: true })); });
+    expect(container.querySelector('input[aria-label="靜音 agent michael"]')).not.toBeNull();
+    expect(container.querySelector('input[aria-label="靜音 agent worker"]')).toBeNull();
+    await act(async () => (container.querySelector('input[aria-label="靜音 agent michael"]') as HTMLInputElement).click());
+    expect(api.mute).toHaveBeenCalledWith("company", "alice", "main", true);
+  });
+  it("shows mute load and write failures instead of an unmuted state", async () => {
+    api.mutes.mockRejectedValue(new Error("靜音讀取失敗"));
+    await render();
+    expect(container.textContent).toContain("靜音讀取失敗");
+    expect(container.querySelector('input[aria-label="靜音公司 Home"]')).toBeNull();
+  });
+  it("keeps the last saved mute state and exposes a rejected write", async () => {
+    api.mute.mockRejectedValue(new Error("靜音儲存失敗")); await render();
+    const toggle = container.querySelector<HTMLInputElement>('input[aria-label="靜音公司 Home"]')!;
+    await act(async () => toggle.click());
+    expect(container.textContent).toContain("靜音儲存失敗");
+    expect(toggle.checked).toBe(false);
+  });
+  it("changes agent scope without changing the board's company selection", async () => {
+    await render();
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="Agent 靜音公司"]')!;
+    await act(async () => { select.value = "shopee"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    await act(async () => (container.querySelector('input[aria-label="靜音 agent worker"]') as HTMLInputElement).click());
+    expect(api.mute).toHaveBeenCalledWith("shopee", "alice", "worker", true);
   });
   it("surfaces configuration failures and does not request notification permission", async () => {
     api.get.mockRejectedValue(new Error("伺服器設定錯誤")); await render();
