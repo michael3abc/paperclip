@@ -28,7 +28,9 @@ fail-closed rules here. Unknown outcomes abandon, release gates and resend with
 「上一次可能已部分執行，先檢查現況再做」; terminal runs release gates while stop
 proof is collected in the background. Owner Stop/cancel/pause still apply.
 Saved native sessions survive stops/status changes without authorizing a wake; Owner
-Stop/cancel/pause and ordinary input admission remain authoritative. Directory
+Stop/cancel/pause and ordinary input admission remain authoritative. System carriers
+require each human comment's own saved human receipt; invalid carriers cancel,
+while valid remaining human input returns through normal admission exactly once. Directory
 overrides do not acquire remote-storage compatibility gates.
 Queued input with an invalid company/agent/issue/author receipt is cancelled as
 `queued_input_authority_invalid`; it grants no dispatch or automatic retry and

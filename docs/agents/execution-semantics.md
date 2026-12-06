@@ -81,7 +81,12 @@ Gate release does not authorize saved input. Queue claim and provider dispatch
 verify each comment's company, agent, issue, actor namespace and durable receipt,
 including coalesced inputs. Invalid input is cancelled with
 `queued_input_authority_invalid`, without a reconciliation hold or an automatic
-retry. A fresh authorized message retains normal admission; uncertainty about
+retry. A system-owned carrier can carry human input only when each comment has
+its own saved human receipt; the carrier and comment-ID arrays grant no input
+authority. Cancelling an invalid unstarted carrier atomically saves its valid
+human inputs with their source-receipt provenance. The deferred worker admits
+those inputs normally, independently of the invalid/deleted input, exactly once.
+A fresh authorized message retains normal admission; uncertainty about
 the outcome of an authorized prior turn retains the liveness-first resend policy.
 Ordinary queued comments must include a message after the user's recorded Stop
 request, even after cleanup holds have disappeared. Compare the request time,

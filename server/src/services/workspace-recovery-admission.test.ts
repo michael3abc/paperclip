@@ -1,3 +1,4 @@
+import { deliveredQueuedCommentIds } from "./queued-comment-delivery.js";
 import { createWakeAdmissionReader, createWakeAdmissionWriter } from "../modules/wake-queue/adapters/postgres.js";
 import { heartbeatService } from "./heartbeat.js";
 import { mergeCoalescedContextSnapshot } from "./heartbeat/run-preparation.js";
@@ -1797,43 +1798,61 @@ describe("automatic retained workspace recovery", () => {
     let pending = queued;
     let systemWakeId: string | null = null;
     let expectedIds = [message.id];
-    if (retried) {
-      // The first follow-up was claimed, met the stopped run's unsettled
-      // workspace save, and was parked as a system-owned workspace-busy retry
-      // carrying the message. While that retry waited, the user added a second
-      // message, which coalesced into it; a further retry carried both.
-      const busy = () => ({ status: "cancelled" as const, startedAt: new Date(), finishedAt: new Date(), errorCode: "workspace_busy",
-        resultJson: { executionRecovery: { kind: "workspace_wait", providerWorkStarted: false },
-          cancellation: { source: "control_plane", expected: true, initiator: { type: "system" }, reason: "Waiting for the shared execution workspace", recordedAt: new Date().toISOString() } } });
-      await db.update(heartbeatRuns).set(busy()).where(eq(heartbeatRuns.id, queued.id));
-      await db.update(agentWakeupRequests).set({ status: "cancelled", finishedAt: new Date() }).where(eq(agentWakeupRequests.id, wake.id));
-      const retry = async (parentId: string, context: Record<string, unknown>, status: "queued" | "cancelled") => {
-        const [systemWake] = await db.insert(agentWakeupRequests).values({ companyId: f.companyId, agentId: original.agentId,
-          source: "automation", triggerDetail: "system", reason: "workspace_busy_retry", status: status === "queued" ? "claimed" : "cancelled",
-          claimedAt: new Date(), requestedByActorType: "system", payload: { issueId: f.issueId, retryOfRunId: parentId } }).returning();
-        const [retryRun] = await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: original.agentId,
-          invocationSource: "automation", triggerDetail: "system", status: "queued", runtimeMode: "legacy", responsibleUserId: "operator",
-          wakeupRequestId: systemWake.id, retryOfRunId: parentId, scheduledRetryReason: "workspace_busy", scheduledRetryAttempt: 1,
-          contextSnapshot: { ...context, wakeReason: "workspace_busy_retry", retryOfRunId: parentId, retryReason: "workspace_busy" } }).returning();
-        await db.update(agentWakeupRequests).set({ runId: retryRun.id }).where(eq(agentWakeupRequests.id, systemWake.id));
-        return { retryRun, systemWake };
-      };
-      const first = await retry(queued.id, queued.contextSnapshot ?? {}, "cancelled");
-      const [second] = await db.insert(issueComments).values({ companyId: f.companyId, issueId: f.issueId,
-        authorType: "user", authorUserId: "operator", body: "Also keep it under 100 words." }).returning();
-      await db.insert(agentWakeupRequests).values({ companyId: f.companyId, agentId: original.agentId,
-        source: "on_demand", triggerDetail: "manual", reason: "issue_commented", status: "coalesced", runId: first.retryRun.id,
-        requestedByActorType: "user", requestedByActorId: "operator",
-        payload: { issueId: f.issueId, commentId: second.id, mutation: "comment", coalescedIntoWakeupRequestId: first.systemWake.id } });
-      await db.update(heartbeatRuns).set(busy()).where(eq(heartbeatRuns.id, first.retryRun.id));
-      expectedIds = [message.id, second.id];
-      const carried = { ...queued.contextSnapshot, wakeCommentId: second.id, wakeCommentIds: expectedIds };
-      const last = await retry(first.retryRun.id, carried, "queued");
-      pending = last.retryRun;
-      await db.update(issues).set({ executionRunId: pending.id }).where(eq(issues.id, f.issueId));
-      systemWakeId = last.systemWake.id;
-    }
+    let freshSecondInput: { comment: typeof message; receiptId: string } | null = null;
     try {
+    if (retried) {
+      // A pre-provider workspace wait leaves the original human receipt
+      // saved. New input supersedes the retry and uses ordinary fresh admission;
+      // it must never be appended to the retry envelope (c778f14566).
+      await db.update(heartbeatRuns).set({ issueId: f.issueId, scopeKind: "issue", status: "cancelled", startedAt: new Date(), finishedAt: new Date(),
+        errorCode: "workspace_busy", resultJson: { executionRecovery: { kind: "workspace_wait", providerWorkStarted: false },
+          cancellation: { source: "control_plane", expected: true, initiator: { type: "system" },
+            reason: "Waiting for the shared execution workspace", recordedAt: new Date().toISOString() } },
+      }).where(eq(heartbeatRuns.id, queued.id));
+      await db.update(agentWakeupRequests).set({ status: "deferred_issue_execution", runId: null, claimedAt: null,
+        payload: { ...wake.payload, executionWait: { reason: "workspace_busy", message: "Input is saved during preparation." } },
+      }).where(eq(agentWakeupRequests.id, wake.id));
+      const [systemWake] = await db.insert(agentWakeupRequests).values({ companyId: f.companyId, agentId: original.agentId,
+        source: "automation", triggerDetail: "system", reason: "workspace_busy_retry", status: "claimed",
+        claimedAt: new Date(), requestedByActorType: "system", payload: { issueId: f.issueId, retryOfRunId: queued.id } }).returning();
+      const [retryRun] = await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: original.agentId, issueId: f.issueId, scopeKind: "issue",
+        invocationSource: "automation", triggerDetail: "system", status: "queued", runtimeMode: "legacy", responsibleUserId: "operator",
+        wakeupRequestId: systemWake.id, retryOfRunId: queued.id, scheduledRetryReason: "workspace_busy", scheduledRetryAttempt: 1,
+        contextSnapshot: { ...queued.contextSnapshot, wakeReason: "workspace_busy_retry", retryOfRunId: queued.id, retryReason: "workspace_busy" },
+      }).returning();
+      await db.update(agentWakeupRequests).set({ runId: retryRun.id }).where(eq(agentWakeupRequests.id, systemWake.id));
+      await db.update(issues).set({ executionRunId: retryRun.id }).where(eq(issues.id, f.issueId));
+      const [second] = await db.insert(issueComments).values({ companyId: f.companyId, issueId: f.issueId,
+        authorType: "user", authorUserId: "operator", body: "Also keep it under 100 words.",
+        createdAt: new Date(Math.max(Date.now(), message.createdAt.getTime() + 1, retryRun.createdAt.getTime() + 1)),
+      }).returning();
+      expectedIds = [message.id, second.id];
+      expect(await queue.claimQueuedRun(retryRun)).toBeNull();
+      expect(await run(retryRun.id)).toMatchObject({ status: "cancelled", errorCode: "retry_input_superseded",
+        startedAt: null, contextSnapshot: { wakeCommentIds: [message.id] } });
+      // Resume the original saved, never-delivered receipt through the same
+      // fresh-admission producer used by the deferred worker.
+      const resumed = await queue.enqueueWakeup(original.agentId, { source: "on_demand", triggerDetail: "manual",
+        reason: "issue_commented", requestedByActorType: "user", requestedByActorId: "operator",
+        payload: { issueId: f.issueId, commentId: message.id, mutation: "comment" },
+        contextSnapshot: { ...queued.contextSnapshot, wakeCommentId: message.id, wakeCommentIds: [message.id] },
+      }, wake.id);
+      expect(resumed).toMatchObject({ status: "queued", retryOfRunId: null, contextSnapshot: { wakeCommentIds: [message.id] } });
+      expect(await queue.enqueueWakeup(original.agentId, { source: "on_demand", triggerDetail: "manual",
+        reason: "issue_commented", requestedByActorType: "user", requestedByActorId: "operator",
+        payload: { issueId: f.issueId, commentId: second.id, mutation: "comment" },
+        contextSnapshot: { issueId: f.issueId, source: "issue.comment", wakeCommentId: second.id, wakeCommentIds: [second.id] },
+      })).toBeNull();
+      // Conversations preserve one fresh admission per message. Unlike the
+      // upstream fixture, no message is merged into a retry or an earlier turn.
+      const [secondReceipt] = await db.select().from(agentWakeupRequests).where(and(
+        eq(agentWakeupRequests.companyId, f.companyId), eq(agentWakeupRequests.status, "deferred_issue_execution"),
+        sql`${agentWakeupRequests.payload}->>'commentId' = ${second.id}`));
+      expect(secondReceipt).toMatchObject({ requestedByActorType: "user", requestedByActorId: "operator", runId: null });
+      freshSecondInput = { comment: second, receiptId: secondReceipt.id };
+      pending = resumed!;
+      systemWakeId = systemWake.id;
+    }
       expect(await queue.claimQueuedRun(pending)).toBeNull();
       await recordRequiredWorkspaceRestoreFailure(db, await run(f.runId), { workspaceRestoreFailure: "restore_failed" }, f.lease);
       const [hold] = await db.select().from(issueRecoveryActions).where(and(eq(issueRecoveryActions.companyId, f.companyId),
@@ -1858,14 +1877,12 @@ describe("automatic retained workspace recovery", () => {
           .where(eq(heartbeatRuns.id, f.runId));
       }
       expect(await queue.claimQueuedRun(await run(pending.id))).toBeNull();
-      expect(await run(pending.id)).toMatchObject(retried
-        ? { status: "cancelled", errorCode: "execution_reconciliation_required", startedAt: null }
-        : { status: "queued", errorCode: null, startedAt: null });
+      expect(await run(pending.id)).toMatchObject({ status: "queued", errorCode: null, startedAt: null });
       const [saved] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      if (retried) expect(saved).toMatchObject({ status: "deferred_issue_execution", runId: null,
-        payload: { executionWait: { reason: "execution_recovery", recoveryActionId: hold.id } } });
-      else expect(saved).toMatchObject({ status: "claimed", runId: pending.id });
-      expect(saved.payload?._paperclipWakeContext).toMatchObject({ wakeReason: "issue_commented", wakeCommentIds: expectedIds });
+      expect(saved).toMatchObject({ status: retried ? "coalesced" : "claimed", runId: pending.id });
+      if (retried) expect(saved.payload?.executionWait).toMatchObject({ reason: "workspace_busy" });
+      expect(saved.payload?._paperclipWakeContext).toMatchObject({ wakeReason: "issue_commented",
+        wakeCommentIds: retried ? [message.id] : expectedIds });
       if (systemWakeId) {
         const [systemWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, systemWakeId));
         expect(systemWake.status).toBe("skipped");
@@ -1878,12 +1895,44 @@ describe("automatic retained workspace recovery", () => {
       const successors = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
         sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${f.issueId}`, eq(heartbeatRuns.status, "queued")));
       expect(successors).toHaveLength(1);
-      expect(successors[0].contextSnapshot?.wakeCommentIds).toEqual(expectedIds);
-      if (retried) expect(deps.enqueueWakeup).toHaveBeenCalledWith(original.agentId,
-        expect.objectContaining({ requestedByActorType: "user", requestedByActorId: "operator" }), wake.id);
-      else {
-        expect(successors[0].id).toBe(pending.id);
-        expect(deps.enqueueWakeup).not.toHaveBeenCalled();
+      expect(successors[0].contextSnapshot?.wakeCommentIds).toEqual(retried ? [message.id] : expectedIds);
+      expect(successors[0].id).toBe(pending.id);
+      if (freshSecondInput) {
+        expect(deps.enqueueWakeup).toHaveBeenCalledWith(original.agentId,
+          expect.objectContaining({ requestedByActorType: "user", requestedByActorId: "operator",
+            queuedCommentRequestId: freshSecondInput.receiptId }), freshSecondInput.receiptId);
+        for (const call of vi.mocked(deps.enqueueWakeup).mock.calls) expect(call[2]).toBe(freshSecondInput.receiptId);
+      } else expect(deps.enqueueWakeup).not.toHaveBeenCalled();
+      if (freshSecondInput) {
+        // Make capacity available, then cross each real claim boundary exactly
+        // once. Only the external provider completion itself is simulated.
+        await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(and(
+          eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running")));
+        expect(await queue.claimQueuedRun(await run(pending.id))).toMatchObject({ status: "running", id: pending.id });
+        await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, pending.id));
+        await db.update(issues).set({ executionRunId: null, executionAgentNameKey: null, executionLockedAt: null }).where(eq(issues.id, f.issueId));
+        const second = freshSecondInput.comment;
+        queueDeps.getSchedulingSuppression.mockResolvedValue({ suppressed: true, reason: "task_drain" });
+        const next = await queue.enqueueWakeup(original.agentId, { source: "on_demand", triggerDetail: "manual",
+          reason: "issue_commented", requestedByActorType: "user", requestedByActorId: "operator",
+          payload: { issueId: f.issueId, commentId: second.id, mutation: "comment" },
+          contextSnapshot: { issueId: f.issueId, source: "issue.comment", wakeCommentId: second.id, wakeCommentIds: [second.id] },
+        }, freshSecondInput.receiptId);
+        expect(next).toMatchObject({ status: "queued", retryOfRunId: null, contextSnapshot: { wakeCommentIds: [second.id] } });
+        queueDeps.getSchedulingSuppression.mockResolvedValue({ suppressed: false, reason: null });
+        expect(await queue.claimQueuedRun(next!)).toMatchObject({ status: "running", id: next!.id });
+        await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, next!.id));
+        const deliveredIds = [...successors[0].contextSnapshot!.wakeCommentIds as string[],
+          ...next!.contextSnapshot!.wakeCommentIds as string[]];
+        expect(deliveredIds).toEqual(expectedIds);
+        expect(new Set(deliveredIds).size).toBe(expectedIds.length);
+        expect(await deliveredQueuedCommentIds(db, { companyId: f.companyId, issueId: f.issueId,
+          agentId: original.agentId, commentIds: expectedIds })).toEqual(new Set(expectedIds));
+        await queue.resumeDeferredExecutionReceipts({ companyId: f.companyId, requestId: freshSecondInput.receiptId });
+        await queue.resumeDeferredExecutionReceipts({ companyId: f.companyId, requestId: freshSecondInput.receiptId });
+        const repeated = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
+          sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${f.issueId}`, eq(heartbeatRuns.status, "queued")));
+        expect(repeated).toHaveLength(0);
       }
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
     } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }

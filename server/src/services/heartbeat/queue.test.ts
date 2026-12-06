@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { deliveredQueuedCommentIds } from "../queued-comment-delivery.js";
 import { contextCompactionService } from "../context-compaction.js";
 import { claimNativeSessionResumptions } from "../native-runtime/native-finalization-reconciler.js";
 import type { Db } from "@paperclipai/db";
@@ -1194,7 +1195,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.source.id)))[0]).toEqual(f.source);
   });
 
-  it.each((["process", "paperclip_runner"] as const).flatMap(adapterType => (["coalesced", "missing-execution-key", "stale-execution-key", "claimed-primary", "legacy-envelope", "delete-old", "delete-new", "stopped", "running", "system-primary", "foreign-primary", "same-named-agent", "mixed-author", "retry-envelope", "disposition-envelope", "cancelled-envelope"] as const).map(scenario => ({ adapterType, scenario }))))("protects a queued comment batch across $adapterType/$scenario", async ({ adapterType, scenario }) => {
+  it.each((["process", "paperclip_runner"] as const).flatMap(adapterType => (["coalesced", "missing-execution-key", "stale-execution-key", "claimed-primary", "legacy-envelope", "delete-old", "delete-new", "stopped", "running", "system-primary", "system-primary-container", "system-primary-unreceipted", "foreign-primary", "same-named-agent", "mixed-author", "retry-envelope", "disposition-envelope", "cancelled-envelope"] as const).map(scenario => ({ adapterType, scenario }))))("protects a queued comment batch across $adapterType/$scenario", async ({ adapterType, scenario }) => {
 
     const f = await fixture("queued");
     let admissionAgent: typeof agents.$inferSelect = { ...f.agent, adapterType, adapterConfig: adapterType === "paperclip_runner" ? { provider: "codex" } : {} };
@@ -1216,8 +1217,9 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     const [newComment] = await db.insert(issueComments).values({ companyId: f.company.id, issueId: f.issue.id,
       authorType: "user", authorUserId: incomingActorId, body: "Review source B" }).returning();
     await db.update(agentWakeupRequests).set({ status: scenario === "claimed-primary" ? "claimed" : "queued", runId: f.run.id, claimedAt: null,
-      requestedByActorType: scenario === "system-primary" ? "system" : "user", requestedByActorId: scenario === "system-primary" ? null : userId,
-      payload: scenario === "legacy-envelope" ? { issueId: f.issue.id, commentId: oldComment.id }
+      requestedByActorType: scenario.startsWith("system-primary") ? "system" : "user", requestedByActorId: scenario.startsWith("system-primary") ? null : userId,
+      payload: scenario === "system-primary-container" ? { issueId: f.issue.id, retainedSource: "original-source" }
+        : scenario === "legacy-envelope" ? { issueId: f.issue.id, commentId: oldComment.id }
         : withQueuedCommentIdsInWakePayload({ issueId: f.issue.id, retainedSource: "original-source" }, [oldComment.id]),
     }).where(eq(agentWakeupRequests.id, f.wake.id));
     const [scanned] = await db.update(heartbeatRuns).set({ responsibleUserId: userId,
@@ -1271,6 +1273,15 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
         } };
       } }), effects));
     const queue = createHeartbeatQueue(db, deps);
+    if (scenario === "system-primary" || scenario === "system-primary-container") {
+      // The system container is not the person's receipt. Save the original
+      // input through the real admission producer before adding the next one.
+      expect(await queue.enqueueWakeup(admissionAgent.id, { source: "on_demand", triggerDetail: "manual",
+        reason: "issue_commented", payload: { issueId: f.issue.id, commentId: oldComment.id },
+        contextSnapshot: { issueId: f.issue.id, wakeCommentId: oldComment.id },
+        requestedByActorType: "user", requestedByActorId: userId })).toMatchObject({ id: scanned.id });
+    }
+
     if (scenario === "running") {
       deps.canStartNewExternalBotWork.mockResolvedValue(true);
       expect(await queue.claimQueuedRun(scanned)).toMatchObject({ status: "running" });
@@ -1316,13 +1327,13 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
       expect(busyAdmission).toHaveBeenCalledExactlyOnceWith(f.run.id, f.agent.name.toLowerCase());
     }
     const accepted = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.company.id));
-    expect(accepted.find(row => row.id !== f.wake.id)).toMatchObject({ status: "coalesced", runId: f.run.id, finishedAt: expect.any(Date),
+    expect(accepted.find(row => row.payload?.commentId === newComment.id)).toMatchObject({ status: "coalesced", runId: f.run.id, finishedAt: expect.any(Date),
       requestedByActorType: "user", requestedByActorId: incomingActorId });
     const [updatedPrimary] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.wake.id));
     expect(updatedPrimary).toMatchObject({ id: originalPrimary.id, companyId: originalPrimary.companyId,
       agentId: originalPrimary.agentId, source: originalPrimary.source, requestedByActorType: originalPrimary.requestedByActorType,
       requestedByActorId: originalPrimary.requestedByActorId, idempotencyKey: originalPrimary.idempotencyKey, requestedAt: originalPrimary.requestedAt });
-    if (scenario === "legacy-envelope" || scenario === "claimed-primary") expect(updatedPrimary.payload).toEqual(originalPrimary.payload);
+    if (scenario === "legacy-envelope" || scenario === "claimed-primary" || scenario === "system-primary-container") expect(updatedPrimary.payload).toEqual(originalPrimary.payload);
     else expect(updatedPrimary.payload).toMatchObject({ retainedSource: "original-source", commentId: oldComment.id,
       _paperclipWakeContext: { commentId: oldComment.id, wakeCommentId: oldComment.id, wakeCommentIds: [oldComment.id, newComment.id] } });
     if (scenario === "claimed-primary") {
@@ -1347,9 +1358,42 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     if (scenario === "delete-new") await db.update(issueComments).set({ deletedAt: new Date() }).where(eq(issueComments.id, newComment.id));
     deps.canStartNewExternalBotWork.mockResolvedValue(true);
     const claimed = await queue.claimQueuedRun(scanned);
+    if (scenario === "delete-old" || scenario === "delete-new" || scenario === "system-primary-unreceipted") {
+      expect(claimed).toBeNull();
+      expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, scanned.id)))[0])
+        .toMatchObject({ status: "cancelled", errorCode: "queued_input_authority_invalid", startedAt: null });
+      const incomingReceipt = accepted.find(row => row.payload?.commentId === newComment.id)!;
+      expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, incomingReceipt.id)))[0])
+        .toMatchObject({ status: "coalesced", runId: f.run.id });
+      expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.wake.id)))[0])
+        .toMatchObject({ status: "skipped", runId: f.run.id });
+      const validIds = [scenario === "delete-new" ? oldComment.id : newComment.id];
+      deps.canStartNewExternalBotWork.mockResolvedValue(false);
+      await queue.resumeDeferredExecutionReceipts({ companyId: f.company.id });
+      await queue.resumeDeferredExecutionReceipts({ companyId: f.company.id });
+      const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.company.id));
+      const successors = runs.filter(run => run.id !== scanned.id);
+      expect(successors).toHaveLength(1);
+      expect(successors[0]).toMatchObject({ status: "queued", contextSnapshot: { wakeCommentIds: validIds } });
+      deps.canStartNewExternalBotWork.mockResolvedValue(true);
+      expect(await queue.claimQueuedRun(successors[0])).toMatchObject({ id: successors[0].id,
+        status: "running", contextSnapshot: { wakeCommentIds: validIds } });
+      // Provider boundary: the sole admitted turn completed with exactly
+      // its own saved input; consumption uses the production receipt query.
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() })
+        .where(eq(heartbeatRuns.id, successors[0].id));
+      await db.update(issues).set({ executionRunId: null, executionAgentNameKey: null, executionLockedAt: null })
+        .where(eq(issues.id, f.issue.id));
+      expect(await deliveredQueuedCommentIds(db, { companyId: f.company.id, issueId: f.issue.id,
+        agentId: f.agent.id, commentIds: [oldComment.id, newComment.id] })).toEqual(new Set(validIds));
+      await queue.resumeDeferredExecutionReceipts({ companyId: f.company.id });
+      expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.company.id))).toHaveLength(2);
+      expect(deps.executeRun).not.toHaveBeenCalled();
+      return;
+    }
+
     expect(claimed).toMatchObject({ id: f.run.id, status: "running",
-      contextSnapshot: { wakeCommentId: scenario === "delete-new" ? oldComment.id : newComment.id,
-        wakeCommentIds: scenario === "delete-old" ? [newComment.id] : scenario === "delete-new" ? [oldComment.id] : [oldComment.id, newComment.id] } });
+      contextSnapshot: { wakeCommentId: newComment.id, wakeCommentIds: [oldComment.id, newComment.id] } });
     const receipts = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.company.id));
     expect(receipts.find(row => row.id !== f.wake.id)).toMatchObject({ status: "coalesced", runId: f.run.id });
     expect(deps.executeRun).not.toHaveBeenCalled();

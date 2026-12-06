@@ -185,7 +185,7 @@ export async function hasQueuedRunInputAuthority(db: Db, run: typeof heartbeatRu
  * Recovery needs human input. Ordinary agent comments retain their own actor
  * namespace; neither an agent nor a system receipt can authorize a user comment.
  * Caller holds the issue/run locks; every merged input needs its own receipt. */
-export async function readQueuedCommentRunAuthority(tx: Db, run: Pick<typeof heartbeatRuns.$inferSelect,
+export async function readQueuedCommentInputReceipts(tx: Db, run: Pick<typeof heartbeatRuns.$inferSelect,
   "id" | "companyId" | "agentId" | "wakeupRequestId" | "contextSnapshot">, issueId: string,
   { requireUnstarted = true, mode = "saved_user_input" }: {
     requireUnstarted?: boolean; mode?: "saved_user_input" | "ordinary_input";
@@ -204,13 +204,12 @@ export async function readQueuedCommentRunAuthority(tx: Db, run: Pick<typeof hea
     eq(agentWakeupRequests.companyId, run.companyId), eq(agentWakeupRequests.agentId, run.agentId),
     eq(agentWakeupRequests.id, run.wakeupRequestId), eq(agentWakeupRequests.runId, run.id),
     inArray(agentWakeupRequests.status, ["queued", "claimed"]),
-    inArray(agentWakeupRequests.requestedByActorType, mode === "ordinary_input" ? ["user", "agent"] : ["user"]),
   )).for("update");
   const payload = parseObject(wake?.payload);
   // Interaction answers (question cards) record the answer comment as wakeCommentId.
   const originalCommentId = readNonEmptyString(payload.commentId) ?? readNonEmptyString(payload.wakeCommentId);
-  if (!wake?.requestedByActorId || payload.issueId !== issueId ||
-      !originalCommentId || !commentIds.includes(originalCommentId)) return null;
+  if (!wake || payload.issueId !== issueId ||
+      (originalCommentId !== null && !commentIds.includes(originalCommentId))) return null;
   const comments = await tx.select().from(issueComments).where(and(
     eq(issueComments.companyId, run.companyId), eq(issueComments.issueId, issueId),
     inArray(issueComments.id, commentIds), sql`${issueComments.deletedAt} is null`,
@@ -222,10 +221,7 @@ export async function readQueuedCommentRunAuthority(tx: Db, run: Pick<typeof hea
   ));
   const author = (comment: typeof issueComments.$inferSelect) => comment.authorType === "user"
     ? { type: "user", id: comment.authorUserId } : { type: "agent", id: comment.authorAgentId };
-  const original = comments.find(comment => comment.id === originalCommentId);
-  if (comments.length !== commentIds.length || comments.some(comment =>
-    !comment.body.trim() || !author(comment).id) || !original ||
-    author(original).type !== wake.requestedByActorType || author(original).id !== wake.requestedByActorId) return null;
+  const usableComments = comments.filter(comment => comment.body.trim() && author(comment).id);
   const sourceIds = context.queuedCommentSourceWakeIds;
   if (sourceIds !== undefined && (!Array.isArray(sourceIds) || sourceIds.some(id => typeof id !== "string" || !isUuidLike(id)))) return null;
   const sourceWakeIds = Array.isArray(sourceIds) ? [...new Set(sourceIds as string[])] : [];
@@ -246,14 +242,35 @@ export async function readQueuedCommentRunAuthority(tx: Db, run: Pick<typeof hea
       and(or(isNull(agentWakeupRequests.runId), eq(agentWakeupRequests.runId, run.id)),
         inArray(sql<string>`${agentWakeupRequests.payload}->>'coalescedIntoWakeupRequestId'`, mergeTargets))),
   )).for("update");
-  const authors = new Map(comments.map(comment => [comment.id, author(comment)]));
-  const recordedCommentIds = new Set([wake, ...adopted, ...coalesced].flatMap(receipt => {
+  const authors = new Map(usableComments.map(comment => [comment.id, author(comment)]));
+  const receipts = new Map([wake, ...adopted, ...coalesced].flatMap(receipt => {
     const recordedPayload = parseObject(receipt.payload), actorId = readNonEmptyString(receipt.requestedByActorId);
     const recordedCommentId = readNonEmptyString(recordedPayload.commentId) ?? readNonEmptyString(recordedPayload.wakeCommentId);
     const commentAuthor = recordedCommentId ? authors.get(recordedCommentId) : undefined;
     return recordedPayload.issueId === issueId && actorId && recordedCommentId &&
-      commentAuthor?.type === receipt.requestedByActorType && commentAuthor.id === actorId ? [recordedCommentId] : [];
+      commentAuthor?.type === receipt.requestedByActorType && commentAuthor.id === actorId
+        ? [[recordedCommentId, receipt] as const] : [];
   }));
-  if (commentIds.some(id => !recordedCommentIds.has(id))) return null;
-  return { wake, payload, context, commentIds };
+  return { wake, payload, context, commentIds, receipts };
+}
+
+/** A carrier can be system-owned; every input still needs its own scoped receipt. */
+export async function readQueuedCommentRunAuthority(...args: Parameters<typeof readQueuedCommentInputReceipts>) {
+  const proof = await readQueuedCommentInputReceipts(...args);
+  return proof && proof.commentIds.every(id => proof.receipts.has(id)) ? proof : null;
+}
+
+/** Preserve only independently authorized human input when cancelling an invalid
+ * unstarted carrier. Normal admission rechecks Stop, membership and other gates. */
+export async function readValidCarrierInputsForRecovery(db: Db, run: typeof heartbeatRuns.$inferSelect,
+  issueId: string) {
+  const proof = await readQueuedCommentInputReceipts(db, run, issueId);
+  if (!proof) return [];
+  const saved = [];
+  for (const [commentId, receipt] of proof.receipts) {
+    if (receipt.requestedByActorType !== "user" ||
+        !await inputPostdatesUserStop(db, run, issueId, { wakeCommentIds: [commentId] })) continue;
+    saved.push({ commentId, receipt });
+  }
+  return saved;
 }
