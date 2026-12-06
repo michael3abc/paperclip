@@ -93,6 +93,10 @@ execution fields mean not loaded, rather than a confirmed absence of a blocker.
 The UI uses core (or the existing chat bootstrap) for first paint and requests full
 detail after paint/idle. Full reads still revalidate recovery before projecting
 execution state; independent reads run concurrently and reuse the scoped issue row.
+Detail blocker reads select restore holds and boundary-eligible actions together;
+dispatch, context reset and native resume retain their separate admission checks.
+Creation-source task and run visibility use separate decisions in one request-local
+authorization batch, reloading current grants on every request.
 `Server-Timing` reports the existing closed phase names. The total
 `paperclip_issue` duration includes interruption projection before the response.
 

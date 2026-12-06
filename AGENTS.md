@@ -309,6 +309,9 @@ recent/live/active runs; preserve individual endpoint payloads and recheck grant
 on every request. Queue-line and predecessor-cleanup projection limits remain
 per original recent/live/active read group even when their facts are shared.
 Recovery revalidation still precedes blocker projection.
+Detail-only blocker candidate reads may combine restore and boundary selection;
+locked dispatch, context reset, native resume and recovery-only admission retain
+their ordered checks. The owned-DB detail comparison is in `doc/test-infrastructure.md`.
 
 ## 10. Fixing a Bug
 

@@ -4413,14 +4413,21 @@ export function issueRoutes(
     const source = await resolveIssueCreationSource(db, issue);
     if (!source) return null;
     const { run, sourceIssue } = source;
-    const readable = await decideIssueAccess(req, sourceIssue, "issue:read");
+    const runIssueId = run?.issueId ?? run?.nativeIssueId ?? sourceIssue.id;
+    // Keep source-task and run visibility as separate decisions, even when
+    // they name the same task. The existing read batch shares their current
+    // issue/privacy/project and agent/run facts only inside this call.
+    const [readable, runReadable] = await access.decideReads(req.actor, [{
+      type: "issue", companyId: sourceIssue.companyId, issueId: sourceIssue.id,
+      projectId: sourceIssue.projectId, parentIssueId: sourceIssue.parentId,
+      assigneeAgentId: sourceIssue.assigneeAgentId, assigneeUserId: sourceIssue.assigneeUserId, status: sourceIssue.status,
+    }, ...(run && run.scopeKind !== "company" ? [{
+      type: "issue" as const, companyId: run.companyId, issueId: runIssueId,
+      projectId: null, parentIssueId: null, assigneeAgentId: null, assigneeUserId: null,
+    }] : [])]);
     if (!readable.allowed) return null;
     // A recorded origin task stands on its own; the run is shown only when visible.
-    const runVisible = run ? await canActorReadHeartbeatRun(db, access, req.actor, {
-      companyId: run.companyId,
-      scopeKind: run.scopeKind,
-      issueId: run.issueId ?? run.nativeIssueId ?? sourceIssue.id,
-    }) : false;
+    const runVisible = Boolean(run && (run.scopeKind === "company" || runReadable?.allowed));
     if (!runVisible && !issue.originIssueId) return null;
     const visibleRun = run && runVisible ? run : null;
     const agent = visibleRun ? await loadCreationSourceAgent(db, issue.companyId, visibleRun.agentId) : null;

@@ -2,7 +2,7 @@ import { isPreDispatchReviewWait, neverStartedDispatchCancellationPredicate } fr
 import { canonicalExecutionUuid } from "./execution-identity.js";
 import { preDispatchExecutionWaitRecoveryActionPredicate } from "./pre-dispatch-execution-wait.js";
 import { legacyShutdownBeforeDispatchCondition } from "./legacy-shutdown-before-dispatch.js";
-import { and, desc, eq, gt, inArray, not, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, gt, inArray, not, or, sql, type SQL } from "drizzle-orm";
 import { conversationRecoveryActionPredicate, getConversationOwnershipBlocker } from "./conversation-continuation.js";
 import { z } from "zod";
 import { agentWakeupRequests, chatConversations, chatEndpoints, environmentLeases, heartbeatRunEvents, heartbeatRuns, issueComments, issues, issueRecoveryActions, nativeRunFinalizations, nativeRunResults, toolConnections, workspaceOperations, type Db } from "@paperclipai/db";
@@ -444,7 +444,7 @@ export async function getExecutionOwnershipBlocker(db: Db, companyId: string, is
   return ownership ? { ...ownership, recoveryActionId: null } : null;
 }
 
-export async function getExecutionBlocker(db: Db, companyId: string, issueId: string, options?: {
+type ExecutionBlockerOptions = {
   conversationResetCommentId?: string | null;
   /** The current issue row held under this transaction's issue lock. */
   lockedIssue?: Pick<typeof issues.$inferSelect, keyof typeof blockerIssueFields>;
@@ -453,7 +453,47 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
   /** The native run being dispatched; its own scheduled resume does not block it. */
   resumingNativeRunId?: string | null;
   recoveryHoldOnly?: boolean;
-}): Promise<ExecutionBlocker | null> {
+};
+
+async function loadDetailBlockerAction(db: Db, companyId: string, issueId: string, issue: NonNullable<ExecutionBlockerOptions["issue"]>) {
+  const boundary = db.$with("blocker_boundary").as(db.select({ createdAt: issueComments.createdAt }).from(issueComments).where(and(
+    eq(issueComments.companyId, companyId), eq(issueComments.issueId, issueId),
+    eq(issueComments.id, issue.conversationBoundaryCommentId!),
+  )).limit(1));
+  const afterBoundary = issue.conversationAgentId && issue.conversationBoundaryCommentId
+    ? or(sql`not exists (select 1 from ${boundary})`,
+      sql`${issueRecoveryActions.createdAt} > (select ${boundary.createdAt} from ${boundary})`,
+      nativeExecutionRecoveryActionPredicate())!
+    : sql`true`;
+  const candidates = db.$with("blocker_candidates").as(db.select({
+    ...getTableColumns(issueRecoveryActions),
+    isRestoreHold: sql<boolean>`coalesce(${restoreHoldPredicate()}, false)`.as("is_restore_hold"),
+    afterBoundary: sql<boolean>`${afterBoundary}`.as("after_boundary"),
+  }).from(issueRecoveryActions).where(and(
+    eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.sourceIssueId, issueId), effectiveBlockerPredicate(),
+  )));
+  const [selected] = await db.with(boundary, candidates).select().from(candidates)
+    .where(or(candidates.isRestoreHold, candidates.afterBoundary))
+    .orderBy(desc(candidates.isRestoreHold), desc(candidates.updatedAt),
+      // The restore query historically orders only by updatedAt; the ordinary
+      // query also orders by id. Keep both orders and restore-before-boundary.
+      desc(sql`case when not ${candidates.isRestoreHold} then ${candidates.id} end`)).limit(1);
+  if (!selected) return { action: undefined, restoreHold: undefined };
+  const { isRestoreHold, afterBoundary: _afterBoundary, ...action } = selected;
+  return { action, restoreHold: isRestoreHold ? action : undefined };
+}
+
+async function loadExecutionBlockerState(db: Db, companyId: string, issueId: string, options?: ExecutionBlockerOptions) {
+  // This is only a read projection. Dispatch, locked-issue reads, /new, native
+  // resume and recovery-only admission keep their original ordered checks.
+  if (options?.issue?.id === issueId && options.issue.companyId === companyId && !options.lockedIssue
+    && !options.conversationResetCommentId && !options.resumingNativeRunId && !options.recoveryHoldOnly) {
+    const [selection, ownership] = await Promise.all([
+      loadDetailBlockerAction(db, companyId, issueId, options.issue),
+      getExecutionOwnershipBlocker(db, companyId, issueId),
+    ]);
+    return { conversation: options.issue, ...selection, ownership };
+  }
   const knownIssue = options?.lockedIssue ?? options?.issue;
   const [conversation, [restoreHold]] = await Promise.all([
     knownIssue?.id === issueId && knownIssue.companyId === companyId
@@ -497,6 +537,13 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
       )).orderBy(desc(issueRecoveryActions.updatedAt), desc(issueRecoveryActions.id)).limit(1);
     })(),
   ]);
+  return { conversation, restoreHold, ownership, action };
+}
+
+export async function getExecutionBlocker(db: Db, companyId: string, issueId: string, options?: ExecutionBlockerOptions): Promise<ExecutionBlocker | null> {
+  const state = await loadExecutionBlockerState(db, companyId, issueId, options);
+  if (!state) return null;
+  const { conversation, restoreHold, ownership, action } = state;
   if (ownership) return ownership;
   if (!action) return null;
   const obligationScope = executionObligationScope(action.cause, action.evidence);

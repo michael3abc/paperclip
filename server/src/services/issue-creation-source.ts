@@ -96,10 +96,14 @@ async function loadIssueCreationRun(
   db: Db,
   issue: Pick<IssueRow, "id" | "companyId" | "originRunId">,
 ): Promise<CreationSourceRun | null> {
-  let runId = issue.originRunId;
-  if (!runId) {
-    const [creation] = await db
-      .select({ runId: activityLog.runId })
+  if (issue.originRunId && !isUuidLike(issue.originRunId)) return null;
+  const runId = issue.originRunId || db
+      // Keep the earliest non-null activity even if its run ID is invalid.
+      // The UUID column is canonical; retain isUuidLike's v1-v5 restriction
+      // before reading the run, including for the earliest historical entry.
+      .select({ runId: sql<string | null>`case when ${activityLog.runId}::text ~*
+        '^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+        then ${activityLog.runId} end` })
       .from(activityLog)
       .where(and(
         eq(activityLog.companyId, issue.companyId),
@@ -110,9 +114,6 @@ async function loadIssueCreationRun(
       ))
       .orderBy(asc(activityLog.createdAt))
       .limit(1);
-    runId = creation?.runId ?? null;
-  }
-  if (!runId || !isUuidLike(runId)) return null;
   const [run] = await db
     .select({
       id: heartbeatRuns.id,

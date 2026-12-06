@@ -6,6 +6,7 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 import { EXECUTION_BLOCKER_PERSON_RETRY_ACTION, getExecutionBlocker, isRestoreHoldCandidateRecoveryAction } from "./execution-blocker.js";
 import { loadBatchedRecoveryActions } from "./task-interruption-loaders.js";
 import { EXECUTION_FINALIZATION_DEADLINE_MESSAGE } from "./execution-control-deadline.js";
+import { createStatementCensus } from "../__tests__/helpers/statement-census.js";
 
 const support = await getEmbeddedPostgresTestSupport();
 describe.skipIf(!support.supported)("execution blocker PostgreSQL read projection", () => {
@@ -71,6 +72,53 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
     expect(Buffer.byteLength(JSON.stringify(baseline.reads))).toBeGreaterThan(128 * 1024);
     return result;
   }
+
+  it("reads a detail blocker in one action query plus ownership, including a saved Chat boundary", async () => {
+    const f = await fixture();
+    await db.delete(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    const [comment] = await db.insert(issueComments).values({ companyId: f.companyId, issueId: f.issueId,
+      authorType: "user", authorUserId: "fixture-person", body: "Boundary" }).returning();
+    await db.update(issues).set({ conversationAgentId: f.agentId, conversationUserId: "fixture-person", conversationState: "waiting", conversationBoundaryCommentId: comment.id })
+      .where(eq(issues.id, f.issueId));
+    const [issue] = await db.select().from(issues).where(eq(issues.id, f.issueId));
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
+    const census = createStatementCensus(db);
+    try {
+      const measured = await census.measure(async () => {
+        expect(await getExecutionBlocker(db, f.companyId, f.issueId, { issue })).toBeNull();
+      });
+      expect(measured.statements).toBe(2);
+    } finally { census.uninstall(); }
+  });
+
+  it("keeps restore priority and the native boundary exception when detail candidates are combined", async () => {
+    const f = await fixture({}, { actionOutcome: "unknown", workspaceRestoreFailure: "restore_unsafe_archive" });
+    const [hold] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    // A resolved unsafe-file hold survives alongside the one active action.
+    await db.update(issueRecoveryActions).set({ status: "resolved" }).where(eq(issueRecoveryActions.id, hold.id));
+    const [comment] = await db.insert(issueComments).values({ companyId: f.companyId, issueId: f.issueId,
+      authorType: "user", authorUserId: "fixture-person", body: "Boundary", createdAt: new Date("2030-01-01") }).returning();
+    await db.update(issues).set({ conversationAgentId: f.agentId, conversationUserId: "fixture-person", conversationState: "waiting",
+      conversationBoundaryCommentId: comment.id }).where(eq(issues.id, f.issueId));
+    const [issue] = await db.select().from(issues).where(eq(issues.id, f.issueId));
+    const [newer] = await db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: f.issueId,
+      kind: "active_run_watchdog", cause: "legacy_execution_requires_reconciliation", status: "active", fingerprint: randomUUID(),
+      evidence: { runId: f.run.id }, nextAction: "Newer ordinary action", updatedAt: new Date("2031-01-01") }).returning();
+    const compareProjection = async () => {
+      const expected = await getExecutionBlocker(db, f.companyId, f.issueId);
+      expect(await getExecutionBlocker(db, f.companyId, f.issueId, { issue })).toEqual(expected);
+      return expected;
+    };
+    expect(await compareProjection()).toMatchObject({ recoveryActionId: hold.id, workspaceRepairRequired: true });
+    await db.delete(issueRecoveryActions).where(eq(issueRecoveryActions.id, hold.id));
+    expect(await compareProjection()).toBeNull();
+    await db.update(heartbeatRuns).set({ runtimeMode: "native" }).where(eq(heartbeatRuns.id, f.run.id));
+    expect(await compareProjection()).toMatchObject({ recoveryActionId: newer.id });
+    await db.update(issues).set({ conversationBoundaryCommentId: randomUUID() }).where(eq(issues.id, f.issueId));
+    const [missingBoundary] = await db.select().from(issues).where(eq(issues.id, f.issueId));
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId, { issue: missingBoundary }))
+      .toEqual(await getExecutionBlocker(db, f.companyId, f.issueId));
+  });
 
   it("does not block on an active agent-owned export action with a resume wake policy", async () => {
     const f = await fixture({ runtimeMode: "native", errorCode: "native_workspace_sync_out_unrecoverable" });

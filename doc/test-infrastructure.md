@@ -334,6 +334,25 @@ Set `SEARCH_EVAL_SCALE=1` to additionally measure a disposable 10,000-task,
 30,000-comment dataset. `SEARCH_EVAL_REPORT=/tmp/search-quality.json` saves
 per-query results and latency measurements; scale measurements are opt-in.
 
+## Issue detail query comparison
+
+From `server/`, run the opt-in comparison against a pinned pre-change revision:
+
+```sh
+PAPERCLIP_DETAIL_BASELINE=<commit> PAPERCLIP_QUERY_CENSUS_DIR=<existing-output-directory> \
+  pnpm exec vitest run src/__tests__/issue-detail-statements.test.ts -t 'compares complete'
+```
+
+Both versions use the same disposable PostgreSQL fixture and real board-session
+or run-JWT authentication. The baseline archives the server source graph at that
+revision; shared packages and dependencies must be unchanged. It compares complete
+responses (including private, foreign and revoked reads), records statements and
+Server-Timing phases after two warmups with five alternating samples, and captures
+owned-DB `EXPLAIN (ANALYZE, BUFFERS)` plans outside those samples. The mixed burst
+uses twelve agent reads and one board read. Output contains synthetic fixture data
+and SQL; these timings do not establish production pool-wait or rollout gains.
+The ordinary owning suite runs deterministic result and statement-count checks.
+
 ## Native skill preparation benchmark
 
 Measure native skill preparation through the production service, real PostgreSQL,
