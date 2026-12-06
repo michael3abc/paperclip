@@ -34,7 +34,7 @@ import {
 import { Router } from "express";
 import { subscriptionPriceSchema, mergeSubscriptionsSchema, CLOUD_TRIAL_INFERENCE_STATUSES, cloudTrialTelemetryEventSchema, migrateCloudTrialAgentsSchema, onboardingTelemetryEventSchema } from "@paperclipai/shared";
 import { z } from "zod";
-import { pushRequestContextSchema, pushPreferencesRequestSchema, pushSubscribeRequestSchema, savePmWorkerPolicySchema } from "@paperclipai/shared";
+import { pushMuteRequestSchema, pushMutesQuerySchema, pushRequestContextSchema, pushPreferencesRequestSchema, pushSubscribeRequestSchema, savePmWorkerPolicySchema } from "@paperclipai/shared";
 import { getHiddenSettings } from "../services/settings-visibility.js";
 import {
   gitHubRepositoryPageQuerySchema,
@@ -201,6 +201,8 @@ import {
   // Sidebar
   upsertSidebarOrderPreferenceSchema,
   upsertCompanySidebarPreferenceSchema,
+  recordRecentTaskSchema,
+  importRecentTasksSchema,
   // Announcements
   announcementIdSchema,
   announcementSchema,
@@ -320,6 +322,7 @@ import {
   workspaceFileResourceQuerySchema,
   // Tool access
   connectToolAppSchema,
+  probeGenericMcpSchema,
   createMachineSignInSchema,
   testMachineSignInSchema,
   rotateMachineSignInSchema,
@@ -1644,6 +1647,7 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "POST /api/issues/{id}/interactions/{interactionId}/reject",
   "POST /api/issues/{id}/interactions/{interactionId}/respond",
   "POST /api/issues/{id}/interactions/{interactionId}/skip",
+  "POST /api/issues/{id}/stalled-review-decision",
   "POST /api/companies/{companyId}/tools/examples/{id}/smoke",
   "POST /api/agents/me/connections/{connectionId}/token",
   "GET /api/tools/oauth/callback",
@@ -2708,11 +2712,11 @@ const githubConfigurationResponseSchema = z.object({
 });
 const githubPersonResponseSchema = z.object({ githubUserId: z.string(), login: z.string() });
 const githubWizardInputSchema = z.object({ name: z.string().trim().min(1).max(34), ownerType: z.enum(["personal", "organization"]), ownerLogin: z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/).optional() }).strict();
-const githubWizardCheckSchema = z.object({ key: z.string(), label: z.string(), ok: z.boolean(), detail: z.string() });
+const githubWizardCheckSchema = z.object({ key: z.string(), label: z.string(), ok: z.boolean(), detail: z.string(), code: z.string().optional() });
 const githubWizardResponseSchema = z.object({
   endpointId: z.string().uuid(), state: z.enum(["create", "install", "identity", "verify", "connected", "recovery", "enrollment"]),
   registration: z.object({ registrationUrl: z.string().url(), manifest: z.record(z.string(), z.unknown()), expiresAt: z.string() }).optional(),
-  installationUrl: z.string().url().optional(), identity: githubPersonResponseSchema.extend({ avatarUrl: z.string().nullable() }).optional(),
+  installationUrl: z.string().url().optional(), managementUrl: z.string().url().optional(), identity: githubPersonResponseSchema.extend({ avatarUrl: z.string().nullable() }).optional(),
   identityLinked: z.boolean().optional(), identityMethod: z.enum(["dedicated_app", "existing_connection"]).optional(),
   verification: z.object({ ready: z.boolean(), checks: z.array(githubWizardCheckSchema) }).optional(),
   runtimeChecks: z.array(githubWizardCheckSchema).optional(), message: z.string().optional(),
@@ -2750,7 +2754,7 @@ const githubBotOperations: Array<{
   {
     method: "post", suffix: "verify", summary: "Verify GitHub bot and assigned-agent capabilities",
     description: "Separately checks signed delivery, App identity, current repository permissions, effective tool access, and runtime support. Requires connection-management access.",
-    response: z.object({ ready: z.boolean(), checks: z.array(z.object({ key: z.string(), label: z.string(), ok: z.boolean(), detail: z.string() })) }),
+    response: z.object({ ready: z.boolean(), connectionReady: z.boolean().optional(), managementUrl: z.string().url().optional(), checks: z.array(githubWizardCheckSchema) }),
   },
   {
     method: "put", suffix: "progress", summary: "Save GitHub setup progress",
@@ -7850,6 +7854,8 @@ registerCurrentRoute({
 
 for (const [method, routePath, summary, body, success] of [
   ["get", "/api/push", "Read your account push settings, safe device list and recent delivery receipts", undefined, 200],
+  ["get", "/api/push/mutes", "Read your company and agent mutes (requires companyId query parameter)", undefined, 200],
+  ["put", "/api/push/mutes", "Set your company or agent mute and permanently skip matching unsent pushes", pushMuteRequestSchema, 200],
   ["put", "/api/push/preferences", "Update account categories and cancel matching unsent notifications", pushPreferencesRequestSchema, 200],
   ["post", "/api/push/subscriptions", "Enroll this browser for the authenticated account (maximum 20 active devices)", pushSubscribeRequestSchema, 201],
   ["delete", "/api/push/subscriptions/{id}", "Revoke your own device, including after company membership loss", pushRequestContextSchema, 204],
@@ -7857,6 +7863,7 @@ for (const [method, routePath, summary, body, success] of [
 ] as const) {
   registerCurrentRoute({
     method, path: routePath, tags: ["push"], summary, body,
+    ...(routePath === "/api/push/mutes" && method === "get" ? { query: pushMutesQuerySchema } : {}),
     description: "Authenticated human session or cloud tenant only; board keys, agent keys and local implicit identities are denied. Mutations must match expectedUserId to the current account. Company access is required except for revoking your own device. No endpoint or subscription encryption keys are returned. Submitted means accepted by the push service, not confirmed receipt on a phone.",
     responses: { [success]: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
   });
@@ -7915,6 +7922,48 @@ registry.registerPath({
     body: jsonBody(upsertCompanySidebarPreferenceSchema),
   },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/companies/{companyId}/recent-tasks/me",
+  tags: ["sidebar"],
+  summary: "List your sidebar Recents for a company, newest first",
+  request: { params: z.object({ companyId: z.string() }) },
+  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/recent-tasks/me",
+  tags: ["sidebar"],
+  summary: "Record a task in your sidebar Recents",
+  request: {
+    params: z.object({ companyId: z.string() }),
+    body: jsonBody(recordRecentTaskSchema),
+  },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/companies/{companyId}/recent-tasks/me/import",
+  tags: ["sidebar"],
+  summary: "Import Recents that a browser kept locally",
+  request: {
+    params: z.object({ companyId: z.string() }),
+    body: jsonBody(importRecentTasksSchema),
+  },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
+});
+
+registry.registerPath({
+  method: "delete",
+  path: "/api/companies/{companyId}/recent-tasks/me/{issueId}",
+  tags: ["sidebar"],
+  summary: "Remove a task from your sidebar Recents",
+  request: { params: z.object({ companyId: z.string(), issueId: z.string() }) },
+  responses: { 204: r.noContent, 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
 });
 
 const primaryAgentPreferenceResponse = z.object({
@@ -8686,6 +8735,7 @@ registry.registerPath({
     query: z.object({
       agentId: z.string().optional(),
       limit: z.coerce.number().int().min(1).max(1000).default(200),
+      offset: z.coerce.number().int().min(0).optional(),
       summary: z.enum(["true", "false", "1", "0"]).optional(),
       latestFailuresOnly: z.enum(["true", "false"]).optional().describe("Return failures only when the agent's latest run within the bounded result failed or timed out. Applied before read redaction."),
     }),
@@ -13049,6 +13099,23 @@ registerCurrentRoute({
   responses: {
     200: r.ok(),
     201: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    422: r.unprocessable,
+  },
+});
+
+registerCurrentRoute({
+  "x-paperclip-transport": "rest",
+  "x-paperclip-connection-management": "connections:configure",
+  method: "post",
+  path: "/api/companies/{companyId}/tools/apps/probe-mcp",
+  tags: ["tool-access"],
+  summary: "Probe a custom remote MCP endpoint for authentication and server metadata",
+  body: probeGenericMcpSchema,
+  responses: {
+    200: r.ok(),
     400: r.badRequest,
     401: r.unauthorized,
     403: r.forbidden,

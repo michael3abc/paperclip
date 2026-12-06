@@ -109,6 +109,7 @@ const apiPrefixes: Record<string, string> = {
   "secrets.ts": "/api",
   "sidebar-badges.ts": "/api",
   "sidebar-preferences.ts": "/api",
+  "recent-tasks.ts": "/api",
   "summary-slots.ts": "/api",
   "status-cards.ts": "/api",
   "tailscale-connections.ts": "/api",
@@ -566,6 +567,7 @@ describe("openapi routes", () => {
     ["get", "/api/agents/{id}/runtime-state"],
     ["post", "/api/agents/{id}/runtime-state/reset-session"],
     ["get", "/api/agents/{id}/task-sessions"],
+    ["post", "/api/issues/{id}/stalled-review-decision"],
   ])("documents %s %s as board-only", (method, path) => {
     const spec = buildOpenApiSpec() as any;
     const operation = spec.paths[path][method];
@@ -789,6 +791,7 @@ describe("openapi routes", () => {
     const spec = buildOpenApiSpec() as any;
     for (const [path, method] of [
       ["/api/push", "get"], ["/api/push/preferences", "put"],
+      ["/api/push/mutes", "get"], ["/api/push/mutes", "put"],
       ["/api/push/subscriptions", "post"], ["/api/push/subscriptions/{id}", "delete"],
       ["/api/push/subscriptions/{id}/test", "post"],
     ]) {
@@ -802,6 +805,14 @@ describe("openapi routes", () => {
         expect(body.additionalProperties).toBe(false);
       }
     }
+  });
+
+  it("documents the required company scope for reading push mutes", () => {
+    const spec = buildOpenApiSpec() as any;
+    const query = spec.paths["/api/push/mutes"].get.parameters;
+    expect(query).toContainEqual(expect.objectContaining({ name: "companyId", in: "query", required: true }));
+    const body = spec.paths["/api/push/mutes"].put.requestBody.content["application/json"].schema;
+    expect(body.required).toEqual(expect.arrayContaining(["companyId", "expectedUserId", "agentId", "muted"]));
   });
 
   it("documents personal board-only announcements and private responses", () => {

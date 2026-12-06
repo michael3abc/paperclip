@@ -77,3 +77,28 @@ cloud keys.
 [Headless Board, Channels, Queues & Events](headless.md) covers machine-first
 identity, scoped board API keys, hierarchical channels, schemas, DAG batches,
 fenced task claims, one-line interactions, schedules, and SSE/wait event streams.
+
+## Personal Web Push mutes
+
+Human sessions (`session` / `cloud_tenant`) only; agent keys, board keys and local
+implicit identities are denied. Responses are private and not cached.
+
+- `GET /api/push/mutes?companyId=<uuid>` returns
+  `{ userId, companyId, companyMuted, agentIds }` for the signed-in person.
+- `PUT /api/push/mutes` accepts
+  `{ companyId, expectedUserId, agentId: null | <uuid>, muted: boolean }` and returns
+  the same projection. Null agent selects the whole company. False removes only
+  that scope; company and agent mutes remain independent.
+
+Both routes require company access. The agent must belong to that company (404
+otherwise); invalid input is 400, denied access is 403, and a stale expected user
+is 409. Each write records `push.mute_updated` in that company's activity log.
+
+A mute applies to all the person's devices and all categories. Agent attribution
+is the event author plus associated tasks' conversation agent, assignee and
+creator (including linked approval tasks). Enqueue snapshots this union; delivery
+checks current attribution too. Matching queued or claimed-but-unsent receipts
+become `skipped` with reason `muted`. Events dropped while muted and skipped
+receipts never replay after unmuting. Already-submitted pushes cannot be recalled.
+Inbox, task and Chat visibility are unchanged. Dedicated test pushes bypass mutes;
+account/device enablement, company access and rate limiting still apply.

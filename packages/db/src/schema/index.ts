@@ -139,6 +139,7 @@ export {
 } from "./decision_queues.js";
 export { feedbackExports } from "./feedback_exports.js";
 export { issueReadStates } from "./issue_read_states.js";
+export { userRecentTasks } from "./user_recent_tasks.js";
 export { assets } from "./assets.js";
 export { runnerApiResponseReservations } from "./runner_api_response_reservations.js";
 export { issueAttachments } from "./issue_attachments.js";
@@ -300,7 +301,7 @@ export { issueThreadInteractionIdempotencyKeys } from "./issue_thread_interactio
 
 export { projectTaskExecutionPolicies, executionAdmissions, executionAdmissionProjectCharges } from "./execution_admissions.js";
 export { budgetEvaluationWork } from "./budget_evaluation_work.js";
-export { pushPreferences, pushSubscriptions, pushDeliveries } from "./web_push.js";
+export { pushPreferences, pushSubscriptions, pushDeliveries, pushMutes } from "./web_push.js";
 export { issueContinuations } from "./issue_continuations.js";
 export { tailscaleConnections } from "./tailscale_connections.js";
 export { nativeProviderArtifacts, nativeProviderArtifactReferences } from "./native_provider_artifacts.js";

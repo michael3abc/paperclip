@@ -11,7 +11,7 @@ import { activityLog, agentWakeupRequests, agents, approvals, authUsers, compani
 import { createPostgresRunDispatchAdapter } from "../modules/run-dispatch/adapters/postgres.js";
 import { connectionIntentDeliveryService } from "../services/connection-intent-delivery.js";
 import { initializeRunIdentity } from "../services/run-identity.js";
-import { connectionContinuationPendingResponse, findSatisfiedToolConnection, satisfiedConnectionIntentService } from "../services/satisfied-connection-intents.js";
+import { connectionContinuationPendingResponse, findSatisfiedConnection, satisfiedConnectionIntentService } from "../services/satisfied-connection-intents.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { materializeNativeInteractionResponses } from "../services/native-runtime/native-interaction-bridge.js";
 import { DELIVERY_QUEUES, subscribeDeliveryWork } from "../services/delivery-work-notifications.js";
@@ -253,7 +253,7 @@ describePostgres("already available connection requests", () => {
       await db.insert(issueApprovals).values({ companyId: f.companyId, issueId: f.issueId, approvalId: approval.id });
     }
     const [task] = await db.select().from(issues).where(eq(issues.id, f.issueId));
-    expect(await findSatisfiedToolConnection(db, task, f.intent, run.id)).toBeNull();
+    expect(await findSatisfiedConnection(db, task, f.intent, run.id)).toBeNull();
     expect(await connectionContinuationPendingResponse(db, task, "connection-owner", run.id))
       .toBe(state === "ready" ? null : state === "approval" ? "approval" : "interaction");
     expect(await createPostgresRunDispatchAdapter(db).evaluateScheduledRetryGate({ companyId: f.companyId,
@@ -643,7 +643,7 @@ describePostgres("already available connection requests", () => {
       await db.update(issueThreadInteractions).set({ companyId: other!.id });
     }
     const task = (await db.select().from(issues))[0]; const intent = (await db.select().from(issueThreadInteractions))[0];
-    expect(await findSatisfiedToolConnection(db, task, intent)).toBeNull();
+    expect(await findSatisfiedConnection(db, task, intent)).toBeNull();
     expect(await satisfiedConnectionIntentService(db).sweepPending()).toMatchObject({ satisfied: 0 });
     expect((await db.select().from(issueThreadInteractions))[0].status).toBe("pending");
     expect(await db.select().from(connectionIntentDeliveries)).toHaveLength(0);

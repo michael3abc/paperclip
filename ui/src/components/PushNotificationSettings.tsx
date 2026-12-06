@@ -1,15 +1,16 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PUSH_CATEGORIES, type PushCategory, type PushPreferences } from "@paperclipai/shared";
+import { PUSH_CATEGORIES, type PushCategory, type PushPreferences, type Company } from "@paperclipai/shared";
 import { pushApi } from "@/api/push";
 import { clearLocalPush, currentPushBinding, disableWebPush, enableWebPush, pushSupportMessage } from "@/lib/web-push";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { PushMuteSettings } from "./PushMuteSettings";
 const labels: Record<PushCategory, string> = { approval: "待批准", question: "待回答", completed: "任務完成",
   problem: "失敗／阻塞", chat: "聊天回覆／主動訊息", progress: "一般任務進度", subtask: "子任務變動" };
-const statuses: Record<string, string> = { queued: "等待送出／重試", sending: "傳送中", submitted: "已送交推播服務", failed: "傳送失敗", cancelled: "已取消" };
-export function PushNotificationSettings({ userId, companyId }: { userId: string; companyId: string | null }) {
+const statuses: Record<string, string> = { queued: "等待送出／重試", sending: "傳送中", submitted: "已送交推播服務", failed: "傳送失敗", cancelled: "已取消", skipped: "已略過（靜音）" };
+export function PushNotificationSettings({ userId, companyId, companies }: { userId: string; companyId: string | null; companies: Pick<Company, "id" | "name">[] }) {
   const client = useQueryClient();
   const key = ["push", userId];
   const query = useQuery({ queryKey: key, queryFn: async () => {
@@ -45,6 +46,7 @@ export function PushNotificationSettings({ userId, companyId }: { userId: string
           onChange={e => save({ ...data.preferences, categories: { ...data.preferences.categories, [category]: e.target.checked } })} />{labels[category]}
       </label>)}</div>
       <p className="text-sm text-muted-foreground">只通知與你相關且有權查看的工作。一般進度與子任務更新會合併 30 秒；重要事件與聊天即時排送。</p>
+      <PushMuteSettings key={userId} userId={userId} companyId={companyId} companies={companies} />
       {unsupported && <p role="status" className="text-sm text-muted-foreground">{unsupported}</p>}
       <Input aria-label="通知裝置名稱" value={name} onChange={e => setName(e.target.value)} maxLength={80} />
       <div className="flex flex-wrap gap-2">
@@ -67,7 +69,7 @@ export function PushNotificationSettings({ userId, companyId }: { userId: string
       <div className="flex items-center justify-between"><h3 className="text-sm font-medium">最近投遞</h3><Button variant="ghost" size="sm" disabled={query.isFetching} onClick={() => void query.refetch()}>重新整理</Button></div>
       <ul className="space-y-2">{data.recent.map(row => <li key={row.id} className="text-sm">
         {row.category === "test" ? "測試通知" : labels[row.category]} · {statuses[row.status] ?? row.status} · 嘗試 {row.attempts} 次
-        {row.error && <span className="text-muted-foreground"> · {row.error}{row.status === "queued" ? ` · 下次 ${new Date(row.nextAttemptAt).toLocaleTimeString()}` : ""}</span>}
+        {row.error && row.error !== "muted" && <span className="text-muted-foreground"> · {row.error}{row.status === "queued" ? ` · 下次 ${new Date(row.nextAttemptAt).toLocaleTimeString()}` : ""}</span>}
       </li>)}</ul>
     </>}
   </Card>;

@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Router, type Request } from "express";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { pushDeliveries, pushPreferences, pushSubscriptions, type Db } from "@paperclipai/db";
-import { DEFAULT_PUSH_CATEGORIES, pushRequestContextSchema, pushPreferencesRequestSchema, pushSubscribeRequestSchema, type PushSettings } from "@paperclipai/shared";
+import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { agents, pushMutes, pushDeliveries, pushPreferences, pushSubscriptions, type Db } from "@paperclipai/db";
+import { DEFAULT_PUSH_CATEGORIES, pushMuteRequestSchema, pushMutesQuerySchema, pushRequestContextSchema, pushPreferencesRequestSchema, pushSubscribeRequestSchema, type PushSettings } from "@paperclipai/shared";
 import { z } from "zod";
 import { validate } from "../middleware/validate.js";
 import { badRequest, conflict, forbidden, notFound } from "../errors.js";
@@ -10,6 +10,8 @@ import { assertBoard, assertCompanyAccess } from "./authz.js";
 import { loadWebPushConfig, validatePushSubscription } from "../services/web-push-transport.js";
 import { persistActivity } from "../services/activity-log.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "../services/delivery-work-notifications.js";
+import { readPushMutes, resolvePushAgentIds } from "../services/web-push-mutes.js";
+import type { PushSource } from "../services/web-push-events.js";
 import { pushActor } from "../services/web-push-audience.js";
 
 const pending = inArray(pushDeliveries.status, ["queued", "sending"]);
@@ -43,6 +45,44 @@ export function webPushRoutes(db: Db) {
       devices: devices.map(d => ({ ...d, createdAt: d.createdAt.toISOString() })),
       recent: recent.map(r => ({ ...r, createdAt: r.createdAt.toISOString(), nextAttemptAt: r.nextAttemptAt.toISOString() })),
     } satisfies PushSettings);
+  });
+  router.get("/push/mutes", async (req, res) => {
+    const parsed = pushMutesQuerySchema.safeParse(req.query);
+    if (!parsed.success) throw badRequest("A valid companyId is required");
+    assertCompanyAccess(req, parsed.data.companyId);
+    res.json(await readPushMutes(db, parsed.data.companyId, req.actor.userId!));
+  });
+  router.put("/push/mutes", validate(pushMuteRequestSchema), async (req, res) => {
+    const userId = req.actor.userId!;
+    const { companyId, agentId, muted } = req.body;
+    assertExpectedUser(req);
+    assertCompanyAccess(req, companyId);
+    const result = await db.transaction(async tx => {
+      if (agentId && !await tx.query.agents.findFirst({ where: and(eq(agents.id, agentId), eq(agents.companyId, companyId)), columns: { id: true } })) {
+        throw notFound("Agent not found in company");
+      }
+      // Producers hold a share lock until their deliveries commit. Serialize
+      // opt-out against that snapshot, then settle every matching pending row.
+      await tx.select({ userId: pushPreferences.userId }).from(pushPreferences)
+        .where(eq(pushPreferences.userId, userId)).for("update");
+      const scope = and(eq(pushMutes.companyId, companyId), eq(pushMutes.userId, userId),
+        agentId ? eq(pushMutes.agentId, agentId) : isNull(pushMutes.agentId));
+      if (muted) {
+        await tx.insert(pushMutes).values({ userId, companyId, agentId }).onConflictDoNothing();
+        const pendingScope = and(eq(pushDeliveries.companyId, companyId), eq(pushDeliveries.userId, userId), pending, ne(pushDeliveries.category, "test"));
+        if (agentId) {
+          const queued = await tx.select().from(pushDeliveries).where(pendingScope);
+          const ids: string[] = [];
+          for (const row of queued) if (row.agentIds.includes(agentId) || (await resolvePushAgentIds(tx as unknown as Db, row as PushSource)).includes(agentId)) ids.push(row.id);
+          if (ids.length) await tx.update(pushDeliveries).set({ status: "skipped", leaseId: null, lastError: "muted" })
+            .where(and(pendingScope, inArray(pushDeliveries.id, ids)));
+        } else await tx.update(pushDeliveries).set({ status: "skipped", leaseId: null, lastError: "muted" }).where(pendingScope);
+      } else await tx.delete(pushMutes).where(scope);
+      await persistActivity(tx as unknown as Db, { companyId, actorType: "user", actorId: userId,
+        action: "push.mute_updated", entityType: "push_mute", entityId: agentId ?? companyId, details: { agentId, muted } });
+      return readPushMutes(tx as unknown as Db, companyId, userId);
+    });
+    res.json(result);
   });
   router.put("/push/preferences", validate(pushPreferencesRequestSchema), async (req, res) => {
     const userId = req.actor.userId!;

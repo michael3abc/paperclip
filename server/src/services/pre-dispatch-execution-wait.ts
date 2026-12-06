@@ -212,7 +212,8 @@ function supersededScheduledDispositionRepairPredicate() {
     AND ${context}->>'retryReason' = ${heartbeatRuns.scheduledRetryReason}
     AND ${context}->>'dispositionRepairAttempt' = ${heartbeatRuns.scheduledRetryAttempt}::text
     AND ${context}#>>'{legacyDispositionEpisode,attempt}' = ${heartbeatRuns.scheduledRetryAttempt}::text
-    AND ${context}#>>'{legacyDispositionEpisode,maxAttempts}' = '2'
+    AND ${context}#>>'{legacyDispositionEpisode,maxAttempts}' IN ('2', '5')
+    AND ${context}->>'dispositionRepairMaxAttempts' = ${context}#>>'{legacyDispositionEpisode,maxAttempts}'
     AND (${heartbeatRuns.issueId} IS NULL OR ${heartbeatRuns.issueId}
       = ${canonicalExecutionUuid(sql`${context}->>'issueId'`)})
     AND NOT (coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) ?| ARRAY[
@@ -234,6 +235,10 @@ function supersededScheduledDispositionRepairPredicate() {
         AND source.status = 'succeeded' AND source.finished_at IS NOT NULL
         AND source.context_snapshot#>>'{legacyDispositionEpisode,id}' = ${context}#>>'{legacyDispositionEpisode,id}'
         AND source.context_snapshot#>>'{legacyDispositionEpisode,attempt}' = '1'
+        AND source.context_snapshot#>>'{legacyDispositionEpisode,maxAttempts}'
+          = ${context}#>>'{legacyDispositionEpisode,maxAttempts}'
+        AND source.context_snapshot->>'dispositionRepairMaxAttempts'
+          = ${context}#>>'{legacyDispositionEpisode,maxAttempts}'
         AND w.company_id = ${heartbeatRuns.companyId} AND w.agent_id = ${heartbeatRuns.agentId}
         AND w.run_id = ${heartbeatRuns.id} AND w.status = 'cancelled'
         AND w.finished_at = ${heartbeatRuns.finishedAt} AND w.error = ${heartbeatRuns.error}
@@ -255,6 +260,7 @@ function supersededScheduledDispositionRepairPredicate() {
         AND a.details->>'ownerAgentId' = ${heartbeatRuns.agentId}::text
         AND a.details->>'sourceStateFingerprint' = ${context}->>'dispositionRepairFingerprint'
         AND a.details->>'attempt' = ${heartbeatRuns.scheduledRetryAttempt}::text
+        AND a.details->>'maxAttempts' = ${context}#>>'{legacyDispositionEpisode,maxAttempts}'
         AND a.details->>'retryAt' = ${deadline})
     AND EXISTS (SELECT 1 FROM heartbeat_run_events e WHERE e.run_id = ${heartbeatRuns.id}
       AND e.company_id = ${heartbeatRuns.companyId} AND e.agent_id = ${heartbeatRuns.agentId}

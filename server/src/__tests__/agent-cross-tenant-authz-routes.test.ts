@@ -346,6 +346,9 @@ function resetMockDefaults() {
   mockLogActivity.mockImplementation(async () => undefined);
 }
 
+// Module preparation belongs to suite loading, before behavior cases can reset shared mocks.
+await loadRouteModules();
+
 describe("agent cross-tenant route authorization", () => {
   beforeEach(() => {
     resetMockDefaults();
@@ -779,7 +782,7 @@ describe("agent lifecycle retry authorization", () => {
     const res = await requestApp(app, base => request(base).post(`/api/agents/${agentId}/lifecycle/retry`).send({}));
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ id: agentId, lifecycleState: "preparing", lifecycleError: null });
-    expect(mockAgentService.retryLifecycle).toHaveBeenCalledWith(agentId);
+    expect(mockAgentService.retryLifecycle).toHaveBeenCalledWith(agentId, "board");
     expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       companyId, entityId: agentId, action: "agent.lifecycle_retried", actorType: "user", actorId: "board",
     }));
