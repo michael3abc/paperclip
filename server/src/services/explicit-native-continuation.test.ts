@@ -378,6 +378,8 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       .where(eq(issueComments.id, f.commentId));
     const [source] = await db.update(heartbeatRuns).set({ status: "cancelled",
       processPid: gate === "process_running" ? process.pid : gate === "identity_missing" ? null : 999999999, resultJson: {
+      cancellation: { source: "operator", expected: true, initiator: { type: "user", id: "board" },
+        reason: "Owner Stop", recordedAt: "2026-09-11T10:00:00Z" },
       cancelledByActorType: "user", cancelledByUserId: "board", nativeCancellation: {
         schema: "paperclip.native-cancellation.v1", runId: f.sourceRunId, companyId: f.companyId,
         issueId: f.issueId, scope: "run", reasonCode: "cancellation_run_only", dispatched: true,
@@ -440,14 +442,20 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     await heartbeat.resumeRemoteStopComments(source);
     await heartbeat.resumeRemoteStopComments(source);
     const successors = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "queued")));
-    expect(successors).toHaveLength(["ready", "remote_stopped", "first_delivered", "last_delivered", "mixed_authors", "resolved_recovery"].includes(gate) ? 1 : 0);
+    // Terminal cleanup proof cannot delay fresh, post-Stop input. The pause
+    // remains authoritative; the occupied slot prevents any provider launch.
+    expect(successors).toHaveLength(gate === "pause" ? 0 : 1);
     const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, queueId));
-    if (["ready", "remote_stopped", "first_delivered", "last_delivered", "mixed_authors", "resolved_recovery"].includes(gate)) {
+    if (gate !== "pause") {
       expect(wake).toMatchObject({ status: "coalesced", runId: successors[0].id, requestedByActorId: "board" });
       expect(successors[0].contextSnapshot).toMatchObject({ wakeCommentIds: expectedIds });
       if (gate === "resolved_recovery") expect(successors[0].contextSnapshot?.forceFreshSession).not.toBe(true);
       expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
     } else expect(wake.status).toBe("deferred_issue_execution");
+    if (gate === "controller") expect((await db.select().from(nativeRunFinalizations)
+      .where(eq(nativeRunFinalizations.runId, f.sourceRunId)))[0].leaseOwner).toBe("still-cleaning");
+    if (gate === "remote_pending") expect((await db.select().from(environmentLeases)
+      .where(eq(environmentLeases.heartbeatRunId, f.sourceRunId)))[0].status).toBe("active");
   });
   it.each(["pending", "failed", "historical", "shared", "retained"])("an explicit queued interrupt retries only its stopped sandbox, without granting automatic retries (%s)", async scenario => {
     const fails = scenario === "failed";
@@ -1286,7 +1294,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
         const events = await db.select().from(heartbeatRunEvents).where(eq(heartbeatRunEvents.runId, scheduled.run.id));
         expect(events).toEqual(expect.arrayContaining([expect.objectContaining({
           message: "Saved input authority could not be verified; continuing under liveness-first",
-          payload: expect.objectContaining({ reason: "delivery_unknown" }),
+          payload: expect.objectContaining({ reason: "matching_saved_receipts_unavailable" }),
         })]));
       }
     },

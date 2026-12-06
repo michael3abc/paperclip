@@ -1725,7 +1725,7 @@ describe("automatic retained workspace recovery", () => {
         expect(queueDeps.executeRun).not.toHaveBeenCalled();
         return;
       }
-      expect(saved).toMatchObject({ status: "claimed", runId: queued.id });
+      expect(saved).toMatchObject({ status: "queued", runId: queued.id });
       expect(saved.status).not.toBe("skipped");
       expect(saved.payload?._paperclipWakeContext).toMatchObject({ wakeCommentIds: [redirect.id] });
 
@@ -1854,7 +1854,7 @@ describe("automatic retained workspace recovery", () => {
       expect(await queue.claimQueuedRun(await run(pending.id))).toBeNull();
       expect(await run(pending.id)).toMatchObject({ status: "queued", errorCode: null, startedAt: null });
       const [saved] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      expect(saved).toMatchObject({ status: retried ? "coalesced" : "claimed", runId: pending.id });
+      expect(saved).toMatchObject({ status: retried ? "coalesced" : "queued", runId: pending.id });
       if (retried) expect(saved.payload?.executionWait).toMatchObject({ reason: "workspace_busy" });
       expect(saved.payload?._paperclipWakeContext).toMatchObject({ wakeReason: "issue_commented",
         wakeCommentIds: retried ? [message.id] : expectedIds });
@@ -2033,7 +2033,8 @@ describe("automatic retained workspace recovery", () => {
         .toMatchObject({ state: ["wrong_receipt_agent", "wrong_receipt_company", "wrong_receipt_issue", "deleted_followup"].includes(fault) ? "invalid" : "unknown" });
       expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
       const [afterWake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      expect(afterWake.status).toBe("skipped");
+      expect(afterWake.status).toBe(
+        ["wrong_receipt_agent", "wrong_receipt_company", "wrong_receipt_issue", "deleted_followup"].includes(fault) ? "skipped" : "queued");
       expect(queueDeps.executeRun).not.toHaveBeenCalled();
       expect(deps.enqueueWakeup).not.toHaveBeenCalled();
       expect((await run(queued.id)).status).toBe(

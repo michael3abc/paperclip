@@ -785,6 +785,16 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
         ));
         if (!comment?.body.trim()) continue;
       } else {
+        // Stop bounds input even when cleanup cannot yet certify a special
+        // continuation. A no-op probe must not revive pre-Stop comments.
+        if (recordedUserStop(run)) {
+          const boundary = userStopBoundaryAt(run);
+          const [afterStop] = boundary && commentId ? await db.select({ id: issueComments.id })
+            .from(issueComments).where(and(eq(issueComments.companyId, run.companyId),
+              eq(issueComments.issueId, issueId), eq(issueComments.id, commentId),
+              gt(issueComments.createdAt, boundary))) : [];
+          if (!afterStop) continue;
+        }
         let wait = { reason: "execution_recovery", message: "Waiting for execution recovery. Your message is saved." };
         let continuationBlocked = false;
         const admitted = await admitExplicitNativeContinuation({ db, companyId: run.companyId, issueId,

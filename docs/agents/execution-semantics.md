@@ -108,8 +108,12 @@ After repair, a continuation probe returning no source without an explicit
 blocked reason is a no-op. Relay the saved input through ordinary admission;
 do not leave it waiting for already completed recovery. The normal queue still
 enforces Owner Stop, assignment, pause, budget and review controls.
+The probe explicitly refuses a missing task, a changed assignee or a terminal
+task, so saved input cannot reopen an Owner-cancelled task or wake its old agent
+through the completed-recovery no-op path.
 Ordinary queued comments must include a message after the user's recorded Stop
-request, even after cleanup holds have disappeared. Compare the request time,
+request, even when stop acknowledgement or cleanup proof is still pending and
+the special continuation probe has no source. Compare the request time,
 not delayed workspace-finalization time; an explicit continuation retains its
 separate later authorization. Stop evidence reads are company/agent/issue scoped
 and paged with only the cancellation projection, rather than full run results.

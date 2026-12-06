@@ -41,6 +41,10 @@ row, wake and comments; recheck ordinary admission after repair, without requiri
 strict human-receipt pairing merely to preserve the input (HOM-1031).
 Completed recovery with no special continuation source returns saved input to
 ordinary admission; only an explicit continuation refusal creates a recovery wait.
+Missing, reassigned or terminal tasks are explicit continuation refusals, never
+the no-source outcome of completed recovery.
+Recorded Owner Stop still bounds saved input when cleanup proof is pending;
+only a later authorized message can renew its admission.
 See `docs/agents/execution-semantics.md` for retry and input rules.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.
