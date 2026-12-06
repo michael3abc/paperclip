@@ -9685,6 +9685,21 @@ export function issueService(db: Db) {
         .then((rows: Array<typeof issues.$inferSelect>) => rows[0] ?? null);
     },
 
+    // One request-scoped read for the company's UUID/identifier aliases.
+    getByReferences: async (companyId: string, refs: readonly string[]) => {
+      const ids = refs.filter(isUuidLike);
+      const identifiers = refs.filter(ref => !isUuidLike(ref));
+      if (!refs.length) return [];
+      const rows = await retryIdempotentDatabaseOperation(() => db
+        .select({ ...publicIssueColumns, claimTokenHash: sql<null>`null`, displayStatus: issueDisplayStatusSql(), externalConversationState: externalConversationStateSql() })
+        .from(issues)
+        .where(and(eq(issues.companyId, companyId), or(
+          ids.length ? inArray(issues.id, ids) : undefined,
+          identifiers.length ? inArray(issues.identifier, identifiers) : undefined,
+        ))));
+      return withIssueLabels(db, rows);
+    },
+
     getByIdentifier: async (identifier: string) => {
       return getIssueByIdentifier(identifier);
     },

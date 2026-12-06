@@ -6,7 +6,7 @@ import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import {
-  activityLog, agents, assets, heartbeatRuns, issueAttachments, issueComments, issues, issueThreadInteractions,
+  activityLog, agents, assets, heartbeatRuns, heartbeatRunWatchdogDecisions, issueAccessGrants, issueAttachments, issueComments, issueRecoveryActions, issues, issueThreadInteractions, nativeRunFinalizations,
 } from "@paperclipai/db";
 import { issueRoutes } from "../routes/issues.js";
 import { activityRoutes } from "../routes/activity.js";
@@ -295,44 +295,92 @@ describeEmbeddedPostgres("task chat bootstrap", () => {
       .get(url(f.companyId)).query({ ids: task.issueId }).expect(403);
   });
 
-  it("is read-only and bounds the database work for ten tasks", async () => {
+  it.each([1, 5, 10])("batches shared run facts and preserves all payloads for %i tasks", async (count) => {
     const f = await seedCompanyWithBoardAccess(ctx.db, "Cost");
-    const tasks = [];
-    for (let i = 0; i < 10; i++) tasks.push(await seedTask(f.companyId, { userId: f.userId, conversation: i % 2 === 0 }));
+    const tasks: Array<Awaited<ReturnType<typeof seedTask>>> = [];
+    for (let i = 0; i < count; i++) tasks.push(await seedTask(f.companyId, { userId: f.userId, conversation: i % 2 === 0 }));
     const server = app(f.actor);
-    const activityBefore = await ctx.db.select({ id: activityLog.id }).from(activityLog).where(eq(activityLog.companyId, f.companyId));
-    const commentsBefore = await ctx.db.select({ id: issueComments.id }).from(issueComments).where(eq(issueComments.companyId, f.companyId));
-
-    const statements: string[] = [];
-    const client = ctx.db.$client as unknown as { options: { debug?: unknown } };
-    const previousDebug = client.options.debug;
-    client.options.debug = (_connection: number, query: string) => { statements.push(query); };
-    const started = performance.now();
-    let res;
+    // Individual endpoints remain the independent reference implementation.
+    const expected = [];
+    for (const task of tasks) expected.push({ ref: task.issueId, ...await singleEndpoints(server, task.issueId) });
+    const census = createStatementCensus(ctx.db);
     try {
-      res = await request(server).get(url(f.companyId)).query({ ids: tasks.map((task) => task.issueId).join(",") });
-    } finally {
-      client.options.debug = previousDebug;
-    }
-    const elapsedMs = performance.now() - started;
-    expect(res.status).toBe(200);
-    expect(res.body.items).toHaveLength(10);
-    // Reported for the PR; the bound guards against an accidental N+1 inside a task.
-    process.stdout.write(`${JSON.stringify({ chatBootstrap: { tasks: 10, statements: statements.length, perTask: statements.length / 10, elapsedMs: Math.round(elapsedMs) } })}\n`);
-    if (process.env.CHAT_BOOTSTRAP_DUMP) {
-      const counts = new Map<string, number>();
-      for (const statement of statements) {
-        const key = statement.replace(/\s+/g, " ").slice(0, 140);
-        counts.set(key, (counts.get(key) ?? 0) + 1);
+      let body: unknown;
+      const measured = await census.measure(async () => {
+        const res = await request(server).get(url(f.companyId)).query({ ids: tasks.map((task, i) => i % 2 ? task.identifier : task.issueId).join(",") }).expect(200);
+        body = res.body;
+      });
+      const normalized = JSON.parse(JSON.stringify(expected));
+      for (let i = 0; i < count; i++) normalized[i].ref = i % 2 ? tasks[i]!.identifier : tasks[i]!.issueId;
+      expect(body).toEqual({ items: normalized });
+      if (process.env.PAPERCLIP_QUERY_CENSUS_DIR) {
+        writeFileSync(join(process.env.PAPERCLIP_QUERY_CENSUS_DIR, `bootstrap-equivalence-${count}.json`), JSON.stringify({ statements: measured.statements, actual: body, expected: { items: normalized } }, null, 2));
       }
-      process.stdout.write(`${JSON.stringify([...counts].sort((a, b) => b[1] - a[1]), null, 1)}\n`);
+      process.stdout.write(`${JSON.stringify({ chatBootstrap: { tasks: count, statements: measured.statements } })}\n`);
+      if (process.env.CHAT_BOOTSTRAP_DUMP) process.stdout.write(formatStatementCensus("bootstrap", measured, 60) + "\n");
+      expect(measured.log.some(({ sql }) => /^\s*(insert|update|delete)\b/i.test(sql))).toBe(false);
+      expect(measured.statements, formatStatementCensus("bootstrap", measured, 10)).toBeLessThanOrEqual(15 + 21 * count);
+      for (const table of ["native_run_finalizations", "issue_recovery_actions", "heartbeat_run_watchdog_decisions", "issue_watchdogs"]) {
+        const reads = measured.log.filter(({ sql }) => sql.includes(`from "${table}"`));
+        expect(reads.length, table).toBe(1);
+      }
+    } finally {
+      census.uninstall();
     }
-    expect(statements.length / 10).toBeLessThan(60);
-    expect(statements.some((statement) => /^\s*(insert|update|delete)\b/i.test(statement))).toBe(false);
+  }, 60_000);
 
-    expect(await ctx.db.select({ id: activityLog.id }).from(activityLog).where(eq(activityLog.companyId, f.companyId))).toHaveLength(activityBefore.length);
-    expect(await ctx.db.select({ id: issueComments.id }).from(issueComments).where(eq(issueComments.companyId, f.companyId))).toHaveLength(commentsBefore.length);
-  });
+  it.each([1, 5, 10])("keeps mixed-run payloads equivalent after grant revocation and foreign refs (%i tasks)", async (count) => {
+    const f = await seedCompanyWithBoardAccess(ctx.db, "Mixed");
+    const foreign = await seedCompanyWithBoardAccess(ctx.db, "Foreign mixed");
+    const foreignTask = await seedTask(foreign.companyId, { userId: foreign.userId });
+    const tasks: Array<Awaited<ReturnType<typeof seedTask>>> = [];
+    for (let i = 0; i < count; i++) {
+      const task = await seedTask(f.companyId, { userId: "another-person", conversation: i % 2 === 1 });
+      tasks.push(task);
+      const status = (["running", "queued", "succeeded"] as const)[i % 3]!;
+      await ctx.db.update(heartbeatRuns).set({
+        nativeIssueId: task.issueId, status,
+        // The reference /runs endpoint may backfill terminal rows; freeze that unrelated state.
+        livenessState: status === "succeeded" ? "completed" : null,
+        startedAt: status === "queued" ? null : new Date("2026-11-09T11:59:00.000Z"),
+        finishedAt: status === "succeeded" ? new Date("2026-11-09T11:59:30.000Z") : null,
+      }).where(eq(heartbeatRuns.id, task.runId));
+      await ctx.db.insert(nativeRunFinalizations).values({ companyId: f.companyId, issueId: task.issueId, runId: task.runId, phase: "observed" });
+      await ctx.db.insert(heartbeatRunWatchdogDecisions).values({
+        companyId: f.companyId, runId: task.runId, decision: "snooze", snoozedUntil: new Date("2026-11-09T12:10:00.000Z"),
+      });
+    }
+    const first = tasks[0]!;
+    await ctx.db.insert(issueRecoveryActions).values({
+      companyId: f.companyId, sourceIssueId: first.issueId, kind: "execution", cause: "workspace_restore_failed",
+      fingerprint: randomUUID(), nextAction: "Inspect saved files", status: "active", evidence: { runId: first.runId },
+    });
+    await ctx.db.update(issues).set({ visibility: "private", privacyRootIssueId: first.issueId,
+      responsibleUserId: "another-person", createdByUserId: "another-person" }).where(eq(issues.id, first.issueId));
+    const [grant] = await ctx.db.insert(issueAccessGrants).values({ issueId: first.issueId, subjectType: "user", subjectId: f.userId, source: "explicit" }).returning();
+    const server = app(f.actor);
+    const readAndCompare = async (readable: typeof tasks) => {
+      const expected = [];
+      for (const task of readable) expected.push({ ref: task.identifier, ...await singleEndpoints(server, task.issueId) });
+      const refs = tasks.map(task => task.identifier);
+      // Keep the request at the ten-ref limit. Foreign aliases replace a now-hidden ref below.
+      const response = await request(server).get(url(f.companyId)).query({ ids: refs.join(",") }).expect(200);
+      expect(response.body).toEqual({ items: JSON.parse(JSON.stringify(expected)) });
+      return response.body;
+    };
+    const before = await readAndCompare(tasks);
+    expect(before.items[0].recentRuns[0].execution.phase).toBe("recovery_needed");
+    expect(before.items[0].liveRuns[0].outputSilence.level).toBe("snoozed");
+    await ctx.db.update(issueAccessGrants).set({ revokedAt: new Date() }).where(eq(issueAccessGrants.id, grant!.id));
+    await readAndCompare(tasks.slice(1));
+    await request(server).get(`/api/issues/${first.issueId}/chat-bootstrap`).expect(404);
+    const refs = [foreignTask.identifier, ...tasks.slice(1).map(task => task.identifier)];
+    const scoped = await request(server).get(url(f.companyId)).query({ ids: refs.join(",") }).expect(200);
+    const expected = [];
+    for (const task of tasks.slice(1)) expected.push({ ref: task.identifier, ...await singleEndpoints(server, task.issueId) });
+    expect(scoped.body).toEqual({ items: JSON.parse(JSON.stringify(expected)) });
+    expect(JSON.stringify(scoped.body)).not.toContain(foreignTask.runId);
+  }, 60_000);
 
   it("does not start the run liveness backfill for finished runs", async () => {
     const f = await seedCompanyWithBoardAccess(ctx.db, "Backfill");

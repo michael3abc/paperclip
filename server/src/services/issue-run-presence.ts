@@ -1,7 +1,9 @@
+import type { ExecutionProjection } from "@paperclipai/shared";
+import type { RunOutputSilenceSummary } from "../modules/active-run-watchdog/index.js";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { agents as agentsTable, heartbeatRuns, type Db } from "@paperclipai/db";
 import { agentAvatarUrl, resolveAgentAppearance } from "@paperclipai/shared";
-import { executionProjectionsForRuns, executionProjectionForRun } from "./execution-projection.js";
+import { executionProjectionsForRuns } from "./execution-projection.js";
 import {
   buildPreloadedExecutionProjectionRun,
   executionProjectionExtraScalarColumns,
@@ -47,7 +49,7 @@ export function issueRunPresenceService(
 ) {
   const { heartbeat } = deps;
 
-  async function liveRuns(issue: IssueRunPresenceIssue, timing?: IssueLiveRunsReadTiming) {
+  async function prepareLiveRuns(issue: IssueRunPresenceIssue, timing?: IssueLiveRunsReadTiming) {
     const time = <T>(phase: Parameters<IssueLiveRunsReadTiming["time"]>[0], work: () => Promise<T>) =>
       timing ? timing.time(phase, work) : work();
 
@@ -92,7 +94,6 @@ export function issueRunPresenceService(
       )
       .orderBy(desc(heartbeatRuns.createdAt)));
 
-    if (rawRows.length === 0) return [];
 
     const rows = rawRows.map((row) => {
       const publicFields = stripLiveRunProjectionInternals(row);
@@ -106,28 +107,19 @@ export function issueRunPresenceService(
     });
     const preloadedRuns = rawRows.map(buildPreloadedExecutionProjectionRun);
     const silenceInputs = rows.map((run) => ({ ...run, companyId: issue.companyId }));
-    const [projections, silences] = await Promise.all([
-      time("projections", () => executionProjectionsForRuns(
-        db,
-        issue.companyId,
-        rows.map((run) => run.id),
-        new Date(),
-        { preloadedRuns },
-      )),
-      time("output_silence", () => heartbeat.buildRunOutputSilences
-        ? heartbeat.buildRunOutputSilences(silenceInputs)
-        : Promise.all(silenceInputs.map((run) => heartbeat.buildRunOutputSilence(run)))),
-    ]);
-    return rows.map((run, index) => ({
-      ...heartbeat.decorateActiveRunStatus(run, { companyId: issue.companyId, issueId: issue.id }),
-      agentAppearance: resolveAgentAppearance(run.agentAppearance, run.agentId),
-      avatarUrl: agentAvatarUrl(resolveAgentAppearance(run.agentAppearance, run.agentId), 512),
-      execution: projections.get(run.id) ?? null,
-      outputSilence: silences[index]!,
-    }));
+    return {
+      runIds: rows.map(run => run.id), preloadedRuns, silenceInputs,
+      build: (projections: ReadonlyMap<string, ExecutionProjection>, silences: ReadonlyMap<string, RunOutputSilenceSummary>) => rows.map((run) => ({
+        ...heartbeat.decorateActiveRunStatus(run, { companyId: issue.companyId, issueId: issue.id }),
+        agentAppearance: resolveAgentAppearance(run.agentAppearance, run.agentId),
+        avatarUrl: agentAvatarUrl(resolveAgentAppearance(run.agentAppearance, run.agentId), 512),
+        execution: projections.get(run.id) ?? null,
+        outputSilence: silences.get(run.id)!,
+      })),
+    };
   }
 
-  async function activeRun(issue: IssueRunPresenceIssue) {
+  async function prepareActiveRun(issue: IssueRunPresenceIssue) {
     let run = issue.executionRunId ? await heartbeat.getRunIssueSummary(issue.executionRunId) : null;
     if (
       run &&
@@ -152,21 +144,44 @@ export function issueRunPresenceService(
     if (!agent) return null;
 
     const decoratedRun = heartbeat.decorateActiveRunStatus(run, { companyId: issue.companyId, issueId: issue.id });
-    const [execution, outputSilence] = await Promise.all([
-      executionProjectionForRun(db, issue.companyId, run.id),
-      heartbeat.buildRunOutputSilence({ ...run, companyId: issue.companyId }),
-    ]);
+    const silenceInputs = [{ ...run, companyId: issue.companyId }];
     return {
-      ...decoratedRun,
-      execution,
-      agentId: agent.id,
-      agentName: agent.name,
-      agentAppearance: agent.appearance,
-      avatarUrl: agent.avatarUrl,
-      adapterType: agent.adapterType,
-      outputSilence,
+      runIds: [run.id], silenceInputs,
+      build: (projections: ReadonlyMap<string, ExecutionProjection>, silences: ReadonlyMap<string, RunOutputSilenceSummary>) => ({
+        ...decoratedRun,
+        execution: projections.get(decoratedRun.id) ?? null,
+        agentId: agent.id,
+        agentName: agent.name,
+        agentAppearance: agent.appearance,
+        avatarUrl: agent.avatarUrl,
+        adapterType: agent.adapterType,
+        outputSilence: silences.get(decoratedRun.id)!,
+      }),
     };
   }
 
-  return { liveRuns, activeRun };
+  async function liveRuns(issue: IssueRunPresenceIssue, timing?: IssueLiveRunsReadTiming) {
+    const prepared = await prepareLiveRuns(issue, timing);
+    const time = <T>(phase: Parameters<IssueLiveRunsReadTiming["time"]>[0], work: () => Promise<T>) =>
+      timing ? timing.time(phase, work) : work();
+    const [projections, silences] = await Promise.all([
+      time("projections", () => executionProjectionsForRuns(db, issue.companyId, prepared.runIds, new Date(), { preloadedRuns: prepared.preloadedRuns })),
+      time("output_silence", () => heartbeat.buildRunOutputSilences
+        ? heartbeat.buildRunOutputSilences(prepared.silenceInputs)
+        : Promise.all(prepared.silenceInputs.map(run => heartbeat.buildRunOutputSilence(run)))),
+    ]);
+    return prepared.build(projections, new Map(prepared.runIds.map((id, i) => [id, silences[i]!])));
+  }
+
+  async function activeRun(issue: IssueRunPresenceIssue) {
+    const prepared = await prepareActiveRun(issue);
+    if (!prepared) return null;
+    const [projections, outputSilence] = await Promise.all([
+      executionProjectionsForRuns(db, issue.companyId, prepared.runIds),
+      heartbeat.buildRunOutputSilence(prepared.silenceInputs[0]!),
+    ]);
+    return prepared.build(projections, new Map([[prepared.runIds[0]!, outputSilence]]));
+  }
+
+  return { liveRuns, activeRun, prepareLiveRuns, prepareActiveRun };
 }

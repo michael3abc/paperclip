@@ -5,7 +5,7 @@
  */
 export const ISSUE_CHAT_BOOTSTRAP_TASK_CONCURRENCY = 2;
 
-async function mapWithConcurrency<T, R>(items: readonly T[], concurrency: number, mapper: (item: T) => Promise<R>) {
+export async function mapWithConcurrency<T, R>(items: readonly T[], concurrency: number, mapper: (item: T) => Promise<R>) {
   const results = new Array<R>(items.length);
   let next = 0;
   const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
@@ -25,26 +25,27 @@ async function mapWithConcurrency<T, R>(items: readonly T[], concurrency: number
  * payloads, which must match the individual task endpoints. A task named twice
  * (by UUID and by identifier) is read once and returned under each reference.
  */
-export async function readIssueChatBootstrapItems<TIssue extends { id: string; companyId: string }, TPayload extends object>(input: {
+export async function readIssueChatBootstrapItems<TIssue extends { id: string; companyId: string; identifier: string | null }, TPayload extends object>(input: {
   companyId: string;
   refs: readonly string[];
-  resolve: (ref: string) => Promise<TIssue | null | undefined>;
+  resolve: (refs: readonly string[]) => Promise<TIssue[]>;
   filterReadable: (issues: TIssue[]) => Promise<TIssue[]>;
-  read: (issue: TIssue) => Promise<TPayload>;
-  concurrency?: number;
+  read: (issues: TIssue[]) => Promise<Map<string, TPayload>>;
 }): Promise<Array<{ ref: string } & TPayload>> {
-  const concurrency = input.concurrency ?? ISSUE_CHAT_BOOTSTRAP_TASK_CONCURRENCY;
-  const resolved = await mapWithConcurrency(input.refs, concurrency, async (ref) => {
-    const issue = await input.resolve(ref);
-    return issue && issue.companyId === input.companyId ? { ref, issue } : null;
+  const rows = await input.resolve(input.refs);
+  const byRef = new Map<string, TIssue>();
+  for (const issue of rows) {
+    if (issue.companyId !== input.companyId) continue;
+    byRef.set(issue.id, issue);
+    if (issue.identifier) byRef.set(issue.identifier, issue);
+  }
+  const found = input.refs.flatMap(ref => {
+    const issue = byRef.get(ref);
+    return issue ? [{ ref, issue }] : [];
   });
-  const found = resolved.filter((entry): entry is { ref: string; issue: TIssue } => entry !== null);
-  const issuesById = new Map<string, TIssue>();
-  for (const entry of found) if (!issuesById.has(entry.issue.id)) issuesById.set(entry.issue.id, entry.issue);
+  const issuesById = new Map(found.map(({ issue }) => [issue.id, issue]));
   const readable = await input.filterReadable([...issuesById.values()]);
-  const payloads = new Map(
-    (await mapWithConcurrency(readable, concurrency, async (issue) => [issue.id, await input.read(issue)] as const)),
-  );
+  const payloads = await input.read(readable);
   return found.flatMap(({ ref, issue }) => {
     const payload = payloads.get(issue.id);
     return payload ? [{ ref, ...payload }] : [];
