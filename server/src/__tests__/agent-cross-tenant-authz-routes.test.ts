@@ -346,6 +346,9 @@ function resetMockDefaults() {
   mockLogActivity.mockImplementation(async () => undefined);
 }
 
+// Module preparation belongs to suite loading, before behavior cases can reset shared mocks.
+await loadRouteModules();
+
 describe("agent cross-tenant route authorization", () => {
   beforeEach(() => {
     resetMockDefaults();
