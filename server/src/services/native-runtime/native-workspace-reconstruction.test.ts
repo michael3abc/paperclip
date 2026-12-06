@@ -1,9 +1,18 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { AdapterSandboxExecutionTarget } from "@paperclipai/adapter-utils/execution-target";
+import type { EnvironmentLease } from "@paperclipai/shared";
+import { prepareNativeWorkspaceSync } from "./native-workspace-sync.js";
+import { recoverRetainedWorkspace, requestWorkspaceRecovery } from "../workspace-recovery.js";
+import { classifyEnvironmentCapabilities, environmentRuntimeService } from "../environment-runtime.js";
 import { randomUUID } from "node:crypto";
 import express from "express";
 import request from "supertest";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { activityLog, agents, agentWakeupRequests, assets, authUsers, companies, companyMemberships, completionContracts, createDb, applyPendingMigrations, subscribeDatabaseWork, type Db, environmentLeases, heartbeatRuns, issueAttachments, issueComments, issueRecoveryActions, issues, nativeRunFinalizations, nativeRunResults } from "@paperclipai/db";
+import { activityLog, agents, agentWakeupRequests, assets, authUsers, companies, companyMemberships, completionContracts, createDb, applyPendingMigrations, subscribeDatabaseWork, type Db, environmentLeases, environments, heartbeatRuns, issueAttachments, issueComments, issueRecoveryActions, issues, nativeRunFinalizations, nativeRunResults } from "@paperclipai/db";
 import { DELIVERY_QUEUES } from "../delivery-work-notifications.js";
 import { createHeartbeatQueue } from "../heartbeat/queue.js";
 import { createHeartbeatQueueTestDependencies } from "../../__tests__/helpers/heartbeat-queue.js";
@@ -23,6 +32,14 @@ import { createRunDispatch } from "../../modules/run-dispatch/index.js";
 import { drainHeartbeatRunsToQuiescence } from "../../__tests__/helpers/drain-heartbeat-runs.js";
 import { reserveRunBudget } from "../budget-reservations.js";
 import { accountRunCost } from "../run-cost-accounting.js";
+import { buildExecutionContinuation } from "../execution-continuation.js";
+import { renderPaperclipWakePrompt } from "@paperclipai/adapter-utils/server-utils";
+const targets = vi.hoisted(() => new Map<string, AdapterSandboxExecutionTarget>());
+vi.mock("../environment-execution-target.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../environment-execution-target.js")>();
+  return { ...actual, resolveEnvironmentExecutionTarget: async (input: Parameters<typeof actual.resolveEnvironmentExecutionTarget>[0]) =>
+    (input.leaseId ? targets.get(input.leaseId) : undefined) ?? actual.resolveEnvironmentExecutionTarget(input) };
+});
 const providerExecute = vi.hoisted(() => vi.fn(async () => ({ exitCode: 0, signal: null, timedOut: false,
   errorMessage: null, summary: "Bounded reconstruction completed.", provider: "test", model: "test" })));
 vi.mock("../../adapters/index.js", async () => ({
@@ -33,8 +50,14 @@ vi.mock("../../adapters/index.js", async () => ({
 describe("reconstruction after confirmed native workspace loss", () => {
   let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
   let db: ReturnType<typeof createDb>;
+  let root: string;
+  const fixtureEnvironmentIds: string[] = [];
+  const priorHome = process.env.PAPERCLIP_HOME, priorInstance = process.env.PAPERCLIP_INSTANCE_ID;
   let runningHeartbeat: ReturnType<typeof heartbeatService> | null = null;
   beforeAll(async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), "reconstruction-files-"));
+    process.env.PAPERCLIP_HOME = path.join(root, "home");
+    process.env.PAPERCLIP_INSTANCE_ID = "reconstruction";
     const external = resolveExternalTestDatabaseUrl("PAPERCLIP_NATIVE_RECONSTRUCTION_TEST_DATABASE_URL");
     if (external) {
       await applyPendingMigrations(external);
@@ -44,14 +67,20 @@ describe("reconstruction after confirmed native workspace loss", () => {
     temporary = await startEmbeddedPostgresTestDatabase("workspace-reconstruction-");
     db = createDb(temporary.connectionString);
   }, 30_000);
-  afterAll(async () => { await db?.$client.end(); await temporary?.cleanup(); });
+  afterAll(async () => {
+    await db?.$client.end(); await temporary?.cleanup(); await rm(root, { recursive: true, force: true });
+    if (priorHome === undefined) delete process.env.PAPERCLIP_HOME; else process.env.PAPERCLIP_HOME = priorHome;
+    if (priorInstance === undefined) delete process.env.PAPERCLIP_INSTANCE_ID; else process.env.PAPERCLIP_INSTANCE_ID = priorInstance;
+  });
   afterEach(async () => {
     if (runningHeartbeat) await drainHeartbeatRunsToQuiescence(db, runningHeartbeat);
     runningHeartbeat = null;
     providerExecute.mockClear();
+    targets.clear();
     await db.transaction(async tx => {
     await tx.execute(sql`set local client_min_messages = warning`);
     await tx.execute(sql`truncate companies cascade`);
+    if (fixtureEnvironmentIds.length) await tx.delete(environments).where(inArray(environments.id, fixtureEnvironmentIds.splice(0)));
   }); });
 
   async function seed() {
@@ -87,7 +116,7 @@ describe("reconstruction after confirmed native workspace loss", () => {
   }
   async function interveningCancelledRun(f: Awaited<ReturnType<typeof seed>>, repairFiles = true) {
     const runId = randomUUID(), leaseId = randomUUID(), providerLeaseId = randomUUID();
-    const [run] = await db.insert(heartbeatRuns).values({ id: runId, companyId: f.companyId, agentId: f.agentId,
+    await db.insert(heartbeatRuns).values({ id: runId, companyId: f.companyId, agentId: f.agentId,
       issueId: f.issueId, nativeIssueId: f.issueId, scopeKind: "issue", runtimeMode: "native", status: "cancelled",
       nativePhase: "observed", createdAt: new Date("2026-05-02T00:00:00Z"), finishedAt: new Date("2026-05-02T00:01:00Z"),
       contextSnapshot: { issueId: f.issueId }, resultJson: { cancelledByActorType: "user", cancelledByUserId: f.actorId,
@@ -104,19 +133,63 @@ describe("reconstruction after confirmed native workspace loss", () => {
       heartbeatRunId: runId, provider: "daytona", providerLeaseId, status: "active", leasePolicy: "ephemeral",
       metadata: { driver: "sandbox", pluginId: randomUUID(), sandboxProviderPlugin: true, remoteCwd: "/work" } });
     if (!repairFiles) return { runId, leaseId, actionId: null };
-    await preserveNativeFailedWorkspace(db, run, { allowPreterminal: true });
+    // Exercise real scoped copyback. A reconciliation note alone cannot
+    // release the retained-file hold (HOM-1003 fourth decision).
+    const host = path.join(root, runId, "host"), remote = path.join(root, runId, "remote");
+    await mkdir(host, { recursive: true }); await writeFile(path.join(host, "existing.txt"), "baseline\n");
+    const [environment] = await db.insert(environments).values({ name: runId, driver: "sandbox" }).returning();
+    fixtureEnvironmentIds.push(environment.id);
+    const [sourceLease] = await db.update(environmentLeases).set({ environmentId: environment.id, metadata: {
+      driver: "sandbox", pluginId: randomUUID(), sandboxProviderPlugin: true, remoteCwd: remote,
+    } }).where(eq(environmentLeases.id, leaseId)).returning();
+    const target: AdapterSandboxExecutionTarget = { kind: "remote", transport: "sandbox", providerKey: "test",
+      leaseId, remoteCwd: remote, timeoutMs: 30_000, sandboxLeaseAcquisition: { outcome: "created", providerLeaseId },
+      runner: { execute: input => new Promise((resolve, reject) => {
+        const startedAt = new Date().toISOString();
+        const child = execFile(input.command, input.args ?? [], { cwd: input.cwd, env: { ...process.env, ...input.env },
+          timeout: input.timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => resolve({
+            exitCode: error ? typeof error.code === "number" ? error.code : 1 : 0,
+            signal: error?.signal ?? null, timedOut: error?.killed ?? false, stdout, stderr, pid: child.pid ?? null, startedAt }));
+        child.stdin?.on("error", (error: NodeJS.ErrnoException) => { if (error.code !== "EPIPE") reject(error); });
+        child.stdin?.end(input.stdin ?? "");
+      }) } };
+    targets.set(leaseId, target);
+    await db.update(heartbeatRuns).set({ runnerProfileJson: {} }).where(eq(heartbeatRuns.id, runId));
+    expect(await prepareNativeWorkspaceSync({ db, companyId: f.companyId, workspaceId: f.issueId, runId,
+      workspaceLocalDir: host, target, lease: sourceLease as EnvironmentLease, resourceDisposition: "destroy" })).not.toBeNull();
+    await writeFile(path.join(remote, "saved.txt"), "recovered intervening edit\n");
+    await writeFile(path.join(host, "newer.txt"), "newer local work\n");
+    const [prepared] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    await preserveNativeFailedWorkspace(db, prepared, { allowPreterminal: true });
     const [lease] = await db.select().from(environmentLeases).where(eq(environmentLeases.id, leaseId));
     await settleStopOnlyCleanup(db, lease, { attemptId: String(lease.metadata?.pendingCleanupAttemptId),
       receipt: { providerLeaseId, state: "stopped" } });
     const repair = (await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId)))
       .find(action => action.evidence.runId === runId)!;
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({
+      runId, workspaceRepairRequired: true, recoveryActionId: repair.id,
+    });
+    const environmentRuntime = environmentRuntimeService(db, { drivers: [{ driver: "sandbox",
+      acquireRunLease: vi.fn(), releaseRunLease: vi.fn(),
+      resumeRunLease: vi.fn(async () => ({ providerLeaseId, metadata: { remoteCwd: remote } })),
+      retryPendingSandboxTeardown: vi.fn(async () => ({ providerLeaseId, state: "stopped" })),
+      resolveCapabilities: async () => classifyEnvironmentCapabilities({ verifiedMethods: [], declared: null, narrowing: null }),
+    }] });
+    await requestWorkspaceRecovery({ db, companyId: f.companyId, issueId: f.issueId, runId,
+      actionId: repair.id, idempotencyKey: randomUUID(), actorId: f.actorId });
+    await recoverRetainedWorkspace({ db, companyId: f.companyId, issueId: f.issueId, runId,
+      actionId: repair.id, environmentRuntime });
+    const [recovered] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, repair.id));
+    expect(recovered.evidence).toMatchObject({ workspaceRecovery: { status: "recovered" } });
+    expect(await readFile(path.join(host, "saved.txt"), "utf8")).toBe("recovered intervening edit\n");
+    expect(await readFile(path.join(host, "newer.txt"), "utf8")).toBe("newer local work\n");
     const decision = { runId, providerStopped: true as const, actionOutcome: "not_performed" as const,
       outcomeEvidence: "Acknowledged interruption before any recorded tool or external action.",
-      workspaceRepairEvidence: "The exact stopped allocation was inspected; no source edits were made and the host baseline is unchanged." };
+      workspaceRepairEvidence: "The scoped recovery operation copied saved.txt back and preserved newer.txt; both files were read from the host." };
     await validateExecutionReconciliation({ db, companyId: f.companyId, issueId: f.issueId, agentId: f.agentId,
       sourceRunId: runId, decision, workspaceRepairOnly: true });
-    await markExecutionReconciliation(db, repair, decision, f.actorId, undefined, { workspaceRepairOnly: true });
-    await db.update(issueRecoveryActions).set({ status: "resolved", outcome: "restored" }).where(eq(issueRecoveryActions.id, repair.id));
+    await markExecutionReconciliation(db, recovered, decision, f.actorId, undefined, { workspaceRepairOnly: true });
+    await db.update(issueRecoveryActions).set({ status: "resolved", outcome: "restored", ownerType: "board", ownerAgentId: null, ownerUserId: null }).where(eq(issueRecoveryActions.id, repair.id));
     return { runId, leaseId, actionId: repair.id };
   }
   it.each(["blocked", "in_progress"] as const)("reconstructs an inactive %s task after an intervening cancelled run was stopped and its files reconciled", async status => {
@@ -221,6 +294,7 @@ describe("reconstruction after confirmed native workspace loss", () => {
     const [source] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, f.actionId));
     const successorId = String(source.evidence.continuationRunId);
     expect(successorId).not.toBe("undefined");
+    if (kind === "extra_reconciled") await interveningCancelledRun(f);
     await db.update(heartbeatRuns).set({ status: "running" }).where(eq(heartbeatRuns.id, successorId));
     await db.update(issues).set({ status: "in_progress", executionRunId: successorId }).where(eq(issues.id, f.issueId));
     const reservation = await reserveRunBudget(db, f.companyId, successorId, null);
@@ -230,7 +304,6 @@ describe("reconstruction after confirmed native workspace loss", () => {
         ...(action.evidence.executionReconciliation as object), workspaceRepairEvidence: "A different later statement cannot replace the frozen original file proof.",
       } } }).where(eq(issueRecoveryActions.id, action.id));
     }
-    if (kind === "extra_reconciled") await interveningCancelledRun(f);
     const dispatch = vi.fn(async () => "provider entered");
     const result = await createRunDispatch(db).dispatchResolvedInteractionIfCurrent({ companyId: f.companyId,
       runId: successorId, reservationId: reservation.id, expectedStatus: "running", dispatch });
@@ -384,8 +457,16 @@ describe("reconstruction after confirmed native workspace loss", () => {
     const dispatch = vi.fn(async () => "provider entered");
     const outcome = await createRunDispatch(db).dispatchResolvedInteractionIfCurrent({ companyId: f.companyId,
       runId: retry.run.id, reservationId: reservation.id, expectedStatus: "running", dispatch });
-    expect(outcome.dispatched).toBe(kind === "unchanged");
-    expect(dispatch).toHaveBeenCalledTimes(kind === "unchanged" ? 1 : 0);
+    expect(outcome.dispatched).toBe(kind === "unchanged" || kind === "uncertain_parent");
+    expect(dispatch).toHaveBeenCalledTimes(kind === "unchanged" || kind === "uncertain_parent" ? 1 : 0);
+    if (kind === "uncertain_parent") {
+      const executionContinuation = await buildExecutionContinuation({ db, companyId: f.companyId,
+        issueId: f.issueId, agentId: f.agentId, runId: retry.run.id,
+        context: retry.run.contextSnapshot ?? {}, summary: null, exposeLowTrustRaw: false });
+      expect(executionContinuation.interruptedRunId).toBe(firstId);
+      expect(renderPaperclipWakePrompt({ executionContinuation }))
+        .toContain("Inspect existing workspace files before editing them");
+    }
     if (kind === "unchanged") {
       expect(retry.run.scheduledRetryAttempt).toBe(1);
       await db.update(heartbeatRuns).set({ status: "failed", finishedAt: new Date(), errorCode: "adapter_failed",
@@ -402,7 +483,9 @@ describe("reconstruction after confirmed native workspace loss", () => {
         runId: second.run.id, reservationId: secondReservation.id, expectedStatus: "running", dispatch })).toMatchObject({ dispatched: true });
       await db.update(heartbeatRuns).set({ status: "failed", finishedAt: new Date(),
         resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } } }).where(eq(heartbeatRuns.id, second.run.id));
-      expect(await heartbeat.scheduleBoundedRetry(second.run.id)).toMatchObject({ outcome: "retry_exhausted" });
+      expect(await heartbeat.scheduleBoundedRetry(second.run.id)).toMatchObject({
+        outcome: "scheduled", attempt: 3, maxAttempts: Infinity,
+      });
     }
   });
   it.each([false, true])("dispatches the assembled bootstrap retry without overwriting a later block: %s", async blockAfterClaim => {

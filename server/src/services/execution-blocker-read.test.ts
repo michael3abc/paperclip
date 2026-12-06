@@ -3,7 +3,8 @@ import { agents, companies, createDb, heartbeatRuns, issueComments, issueRecover
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded-postgres.js";
-import { EXECUTION_BLOCKER_PERSON_RETRY_ACTION, getExecutionBlocker } from "./execution-blocker.js";
+import { EXECUTION_BLOCKER_PERSON_RETRY_ACTION, getExecutionBlocker, isRestoreHoldCandidateRecoveryAction } from "./execution-blocker.js";
+import { loadBatchedRecoveryActions } from "./task-interruption-loaders.js";
 import { EXECUTION_FINALIZATION_DEADLINE_MESSAGE } from "./execution-control-deadline.js";
 
 const support = await getEmbeddedPostgresTestSupport();
@@ -82,6 +83,22 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
 
     expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
   });
+
+  it.each(["cause_only", "own_unsafe_source", "foreign_unsafe_source"])(
+    "requires scoped file evidence for a restore candidate: %s", async kind => {
+      const f = await fixture(kind === "cause_only" ? {} : {
+        resultJson: { workspaceRestoreFailure: "restore_unsafe_archive" },
+      });
+      if (kind === "foreign_unsafe_source") {
+        const other = await fixture({ resultJson: { workspaceRestoreFailure: "restore_unsafe_archive" } });
+        await db.update(issueRecoveryActions).set({ evidence: { runId: other.run.id } })
+          .where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+      }
+      const [row] = await loadBatchedRecoveryActions(db, f.companyId, [f.issueId]);
+      expect(row.hasScopedFileHold).toBe(kind === "own_unsafe_source");
+      expect(isRestoreHoldCandidateRecoveryAction(row)).toBe(kind === "own_unsafe_source");
+    },
+  );
 
   it("starts independent hold and issue reads together", async () => {
     const f = await fixture();

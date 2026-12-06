@@ -12667,7 +12667,10 @@ export function issueService(db: Db) {
           patch.projectId !== receiptExisting.projectId && !explicitWorkspaceFieldsChanged;
         // Project moves use the reconciliation below, which preserves explicit,
         // bound and active-run selections before deriving a new project default.
-        if (!automaticProjectMove && ((issueData.assigneeAgentId !== undefined && issueData.assigneeAgentId !== null &&
+        // A policy handoff changes the participant, not the task's directory.
+        // Deriving here can manufacture a workspace edit while its finalizer
+        // still owns the binding and prevent the configured review from starting.
+        if (!automaticProjectMove && ((issueData.executionState === undefined && issueData.assigneeAgentId !== undefined && issueData.assigneeAgentId !== null &&
           issueData.assigneeAgentId !== receiptExisting.assigneeAgentId) || issueData.projectId !== undefined ||
           issueData.executionWorkspaceSettings?.sessionOnly !== undefined)) {
           Object.assign(patch, await resolveCooperativeTaskWorkspace(tx as unknown as Db, {

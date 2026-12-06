@@ -5,6 +5,7 @@ import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { environmentLeases, environments, executionWorkspaces, executionWorkspaceSnapshots, heartbeatRuns, issueRecoveryActions, nativeRunFinalizations, nativeRunResults, type Db } from "@paperclipai/db";
 import { adapterExecutionControls } from "./adapter-execution-control.js";
 import { readNativeWorkspaceSyncReference } from "./native-runtime/native-workspace-sync.js";
+import { hasRetainedWorkspaceRepairHold } from "./workspace-recovery-receipt.js";
 import { readSystemRecovery, SystemRecoveryFailure } from "./system-recovery-state.js";
 import type { NativeWorkspaceFinalizationOwnership } from "./native-runtime/native-workspace-finalization-ownership.js";
 import { readStopOnlyCleanup } from "./sandbox-stop-and-retain.js";
@@ -90,7 +91,8 @@ export async function inspectWorkspaceRecoverySource(db: Db, input: WorkspaceRec
   // recovery receipt completes (see getExecutionBlocker).
   const restoreRecovery = action.evidence.workspaceRestoreRecovery as { schema?: unknown } | undefined;
   const automaticRecovery = action.evidence.automaticRecovery as { replay?: unknown } | undefined;
-  const holdGatesTaskDispatch = restoreRecovery?.schema === LEGACY_WORKSPACE_RECOVERY_SCHEMA
+  const protectedRepair = await hasRetainedWorkspaceRepairHold(db, input);
+  const holdGatesTaskDispatch = protectedRepair || restoreRecovery?.schema === LEGACY_WORKSPACE_RECOVERY_SCHEMA
     && action.evidence.workspaceRestoreFailure !== "restore_unsafe_archive"
     && (EXECUTION_RECONCILIATION_CAUSES as readonly string[]).includes(action.cause)
     && (["active", "escalated"].includes(action.status) || automaticRecovery?.replay === "blocked");
@@ -216,9 +218,9 @@ export async function inspectWorkspaceRecoverySource(db: Db, input: WorkspaceRec
           priorDescriptor.workspaceId !== descriptor!.workspaceId || priorDescriptor.remoteCwd !== remoteCwd)
         throw new SystemRecoveryFailure("allocation_ownership_ambiguous", "service_required");
     }
-    // A cancelled run is export-only: it cannot write the host, so a successor
-    // must not prevent rescue. Source allocation/stop checks still apply above.
-    if (descriptor && run.status !== "cancelled") {
+    // Ordinary cancelled exports are rescue-only. A protected repair can copy
+    // back, so its live file hold must also exclude current workspace writers.
+    if (descriptor && (run.status !== "cancelled" || protectedRepair)) {
       const [writer] = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
         eq(heartbeatRuns.companyId, input.companyId), inArray(heartbeatRuns.status, ["queued", "running"]),
         sql`not exists (select 1 from ${issueRecoveryActions} a

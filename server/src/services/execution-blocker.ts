@@ -15,7 +15,7 @@ import { hasRequiredWorkspaceRecovery, LEGACY_WORKSPACE_RECOVERY_SCHEMA, nativeR
 import { NATIVE_WORKSPACE_EXPORT_RECOVERY_CAUSES, unreconciledNativeExportPredicate } from "./native-runtime/native-workspace-reconstruction.js";
 import { hasRecoveredCleanupStopReceipt, hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { readNativeWorkspaceSyncReference } from "./native-runtime/native-workspace-sync.js";
-import { completedWorkspaceRecoveryCondition, hasVerifiedWorkspaceRepair, recoveredWorkMessage, savedWorkOffersRetry, workspaceRecoveryDisplay } from "./workspace-recovery-receipt.js";
+import { completedWorkspaceRecoveryCondition, workspaceFileRecoveryReleasedCondition, retainedWorkspaceRepairPredicate, hasVerifiedWorkspaceRepair, recoveredWorkMessage, savedWorkOffersRetry, workspaceRecoveryDisplay } from "./workspace-recovery-receipt.js";
 import { nativeManualAdmissionHeldRunIds } from "./native-runtime/native-runner-ownership.js";
 import { executionObligationScope, executionObligationScopeSql } from "./execution-obligations.js";
 import { PROCESS_IDENTITY_RECORDED, PROCESS_START_REQUESTED } from "./native-local-process-stop.js";
@@ -157,12 +157,35 @@ export async function hasPendingRunCleanup(db: Db, companyId: string, runId: str
   return (await pendingRunCleanupRunIds(db, companyId, [runId])).has(runId);
 }
 
-/** Resolved recovery bookkeeping can still carry an effective no-replay hold. */
+/** An unsafe archive is a file-integrity failure, not unconfirmed Stop cleanup.
+ * Match the original company/task/run and require the existing repair proof. */
+function unsafeWorkspaceRestorePredicate() {
+  const runId = canonicalExecutionUuid(sql`coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')`);
+  return and(
+    inArray(issueRecoveryActions.cause, [...EXECUTION_RECONCILIATION_CAUSES]),
+    sql`exists (select 1 from ${heartbeatRuns} unsafe_source
+      where unsafe_source.company_id = ${issueRecoveryActions.companyId} and unsafe_source.id = ${runId}
+        and coalesce(unsafe_source.native_issue_id, unsafe_source.issue_id,
+          ${canonicalExecutionUuid(sql`unsafe_source.context_snapshot->>'issueId'`)}) = ${issueRecoveryActions.sourceIssueId}
+        and (${issueRecoveryActions.evidence}->>'workspaceRestoreFailure' = 'restore_unsafe_archive'
+          or unsafe_source.result_json->>'workspaceRestoreFailure' = 'restore_unsafe_archive'))`,
+    sql`not coalesce(${workspaceFileRecoveryReleasedCondition(runId)}, false)`,
+  );
+}
+
 export function executionBlockerPredicate() {
-  // Terminal cleanup releases admission, except board-owned unsaved native exports.
+  // Terminal cleanup releases admission; unsafe restores and board-owned unsaved
+  // native exports retain their file-integrity protections.
   // Retain the existing company/run/workspace proof and reconciliation exclusions.
-  return and(or(and(eq(issueRecoveryActions.ownerType, "board"), unreconciledNativeExportPredicate()),
-    sql`${executionObligationScopeSql()} not in ('cleanup', 'none')`), executionReconciliationPredicate());
+  return and(
+    or(
+      unsafeWorkspaceRestorePredicate(),
+      retainedWorkspaceRepairPredicate(),
+      and(eq(issueRecoveryActions.ownerType, "board"), unreconciledNativeExportPredicate()),
+      sql`${executionObligationScopeSql()} not in ('cleanup', 'none')`,
+    ),
+    executionReconciliationPredicate(),
+  );
 }
 
 /** Receipt provenance survives removal of workspace admission holds. */
@@ -192,10 +215,9 @@ export function executionReconciliationPredicate() {
         and coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') <> 'restore_unsafe_archive'
         and coalesce(${issueRecoveryActions.evidence}->'workspaceRestoreRecovery'->>'schema', '') <> ${LEGACY_WORKSPACE_RECOVERY_SCHEMA}
     ))`,
-    // Liveness-first (Owner 2026-11-13): only an open (active/escalated) hold
-    // blocks execution. A resolved action whose automatic replay was stopped is
-    // history; it no longer defers new input or Retry for the task.
-    or(unreconciledNativeExportPredicate(), and(
+    // Ordinary resolved actions are history. The separate file-integrity
+    // predicates retain unsaved-source protection until recovery completes.
+    or(unsafeWorkspaceRestorePredicate(), retainedWorkspaceRepairPredicate(), unreconciledNativeExportPredicate(), and(
       inArray(issueRecoveryActions.cause, [...EXECUTION_RECONCILIATION_CAUSES]),
       inArray(issueRecoveryActions.status, ["active", "escalated"]),
     )),
@@ -377,16 +399,24 @@ export function isRestoreHoldCandidateRecoveryAction(row: {
   cause: string;
   workspaceRestoreFailure: string | null;
   workspaceRestoreRecoverySchema: string | null;
+  hasScopedFileHold?: boolean;
 }): boolean {
   return (
+    row.hasScopedFileHold === true ||
     NATIVE_WORKSPACE_EXPORT_RECOVERY_CAUSE_SET.has(row.cause) ||
     row.workspaceRestoreFailure === "restore_unsafe_archive" ||
     row.workspaceRestoreRecoverySchema === LEGACY_WORKSPACE_RECOVERY_SCHEMA
   );
 }
 
+export function scopedWorkspaceFileHoldPredicate() {
+  return or(unsafeWorkspaceRestorePredicate(), retainedWorkspaceRepairPredicate());
+}
+
 export function restoreHoldPredicate() {
   return or(
+    unsafeWorkspaceRestorePredicate(),
+    retainedWorkspaceRepairPredicate(),
     unreconciledNativeExportPredicate(),
     sql`${issueRecoveryActions.evidence}->>'workspaceRestoreFailure' = 'restore_unsafe_archive'`,
     sql`${issueRecoveryActions.evidence}->'workspaceRestoreRecovery'->>'schema' = ${LEGACY_WORKSPACE_RECOVERY_SCHEMA}`,

@@ -132,7 +132,13 @@ const support = await getEmbeddedPostgresTestSupport();
           automaticRecovery: { replay: "blocked" }, ...(kind === "workspace" ? { workspaceRestoreFailure: "restore_unsafe_archive" } : {}) };
         await db.update(issueRecoveryActions).set({ evidence }).where(eq(issueRecoveryActions.id, f.actionId));
       }
-      expect(await getExecutionBlocker(db, f.companyId, issueId)).toMatchObject({ recoveryActionId: f.actionId });
+      if (kind === "workspace") {
+        expect(await getExecutionBlocker(db, f.companyId, issueId)).toMatchObject({ recoveryActionId: f.actionId });
+      } else {
+        expect(await getExecutionBlocker(db, f.companyId, issueId)).toBeNull();
+        expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, f.actionId)))[0])
+          .toMatchObject({ status: "resolved", outcome: "blocked" });
+      }
     },
   );
 
@@ -156,8 +162,8 @@ const support = await getEmbeddedPostgresTestSupport();
       const f = await seed(true);
       const [run] = await db.update(heartbeatRuns).set({ runnerProfileJson: { [key]: { retained: true } } })
         .where(eq(heartbeatRuns.id, f.runId)).returning();
-      expect(await legacyExecutionNeedsReconciliationWithEvidence(db, run)).toBe(true);
-      expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ recoveryActionId: f.actionId });
+      expect(await legacyExecutionNeedsReconciliationWithEvidence(db, run)).toBe(false);
+      expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
     },
   );
 
@@ -185,8 +191,13 @@ const support = await getEmbeddedPostgresTestSupport();
       if (kind === "launch" || kind === "provider") await db.insert(heartbeatRunEvents).values({
         companyId: f.companyId, agentId: f.agentId, runId: f.runId, seq: 1,
         eventType: kind === "launch" ? "native.process_start_requested" : "provider.event", stream: "system" });
-      expect(await legacyExecutionNeedsReconciliationWithEvidence(db, run)).toBe(true);
-      expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ recoveryActionId: f.actionId });
+      if (kind === "workspace") {
+        expect(await legacyExecutionNeedsReconciliationWithEvidence(db, run)).toBe(true);
+        expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ recoveryActionId: f.actionId });
+      } else {
+        expect(await legacyExecutionNeedsReconciliationWithEvidence(db, run)).toBe(false);
+        expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
+      }
     },
   );
 });

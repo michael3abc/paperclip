@@ -1,4 +1,4 @@
-import { hasQueuedRunInputAuthority, readQueuedCommentRunAuthority } from "../../../services/issue-queued-comment-authority.js";
+import { hasQueuedRunInputAuthority, readValidCarrierInputsForRecovery } from "../../../services/issue-queued-comment-authority.js";
 import { notifyExecutionRunWork } from "../../../services/execution-control-notifications.js";
 import { notifyDeferredExecutionWork, notifyDeferredWakesForIssue } from "../../../services/deferred-execution-notifications.js";
 import { hasRequiredWorkspaceRecovery } from "../../../services/workspace-restore-recovery-state.js";
@@ -1241,6 +1241,8 @@ export function createPostgresRunDispatchAdapter(
     now: Date,
     providerDispatchNotStarted = false,
   ): Promise<CancelStaleQueuedRunOutcome> {
+      const validInputs = expectedStatus === "queued" && decision.errorCode === "queued_input_authority_invalid"
+        ? await readValidCarrierInputsForRecovery(tx, run, issueId) : [];
       await notifyExecutionRunWork(tx, { companyId: run.companyId, agentId: run.agentId, runId: run.id });
       await notifyInstructionCollection(tx, { companyId: run.companyId, runId: run.id });
       await notifyExternalAgentSettlement(tx, { companyId: run.companyId, runId: run.id });
@@ -1283,6 +1285,23 @@ export function createPostgresRunDispatchAdapter(
       // `expectedStatus`: the caller's staleness decision lost the race, so
       // this write must not overwrite whatever status won it.
       if (!row) return { outcome: "lost_race" };
+
+      for (const { commentId, receipt } of validInputs) {
+        const context = withQueuedCommentIdsInRunContext({ issueId, source: "issue.comment",
+          wakeReason: "issue_commented" }, [commentId]);
+        const [saved] = await tx.insert(agentWakeupRequests).values({ companyId: run.companyId, agentId: run.agentId,
+          source: "on_demand", triggerDetail: "manual", reason: "issue_commented",
+          requestedByActorType: "user", requestedByActorId: receipt.requestedByActorId,
+          status: "deferred_issue_execution", runId: null,
+          idempotencyKey: `valid-input-recovery:${run.id}:${commentId}`,
+          payload: withQueuedCommentIdsInWakePayload({ issueId, mutation: "comment",
+            _paperclipWakeContext: context,
+            recoveredInput: { sourceRunId: run.id, sourceWakeupRequestId: receipt.id },
+            executionWait: { trigger: "reconciler_backstop", reason: "wake_lost",
+              message: "Saved input will continue through normal admission." } }, [commentId]),
+        }).returning({ id: agentWakeupRequests.id });
+        await notifyDeferredExecutionWork(tx, { companyId: run.companyId, requestId: saved.id });
+      }
 
       const deferredWakeRequestId = expectedStatus === "queued" && decision.errorCode === "execution_reconciliation_required"
         ? await deferUnstartedUserComment(tx, row, issueId, now) : null;
@@ -1457,13 +1476,14 @@ export function createPostgresRunDispatchAdapter(
     // lists (including adopted Retry receipts) are not comment input; single comments still need
     // their own receipt and proof this queued turn has never been delivered.
     if (!await hasQueuedRunInputAuthority(tx, run, issueId)) {
-      // Liveness-first (Owner 2026-11-13): an unverifiable saved-input receipt no
-      // longer cancels the run. It is recorded and the run continues; the agent
-      // reads the task's current state (and comments) itself.
-      await appendHeartbeatRunEvent(tx, { companyId: run.companyId, runId: run.id, agentId: run.agentId,
-        eventType: "lifecycle", stream: "system", level: "warn",
-        message: "Saved input authority could not be verified; continuing under liveness-first",
-        payload: { issueId, reason: "delivery_unknown" } });
+      // Releasing an old execution's gates grants no authority over its input.
+      // Reject this receipt without creating a reconciliation hold or borrowing
+      // another person's/company's receipt. Fresh authorized input stays usable.
+      return { issueId, facts: null, executionBlocker: null, decision: { stale: true as const,
+        errorCode: "queued_input_authority_invalid" as const,
+        reason: "Saved input authority could not be verified. This queued input was not dispatched.",
+        details: { issueId, reason: "input_authority_invalid" },
+      } };
     }
     if (typeof contextSnapshot.workspaceReconstructionActionId === "string") {
       try {

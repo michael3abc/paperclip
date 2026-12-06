@@ -198,12 +198,14 @@ describe("legacy continuation persisted authority", () => {
       await db.update(issueRecoveryActions).set({ evidence: changed }).where(eq(issueRecoveryActions.id, hold.id));
       expect(await getExecutionBlocker(db, f.companyId, f.issueId)).not.toBeNull();
     }
-    // A pure workspace-recovery hold is file cleanup, never an admission gate (ca533efe74): it stays
-    // on record for repair but no longer blocks the task.
+    // HOM-1003 third decision keeps unsafe-archive protection; schema-only cleanup stays history.
     for (const changed of [{ ...evidence, workspaceRestoreFailure: "restore_unsafe_archive" },
       { ...evidence, workspaceRestoreRecovery: { schema: "paperclip.workspace-restore-recovery.v1" } }]) {
       await db.update(issueRecoveryActions).set({ evidence: changed }).where(eq(issueRecoveryActions.id, hold.id));
-      expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
+      if ("workspaceRestoreFailure" in changed) {
+        expect(await getExecutionBlocker(db, f.companyId, f.issueId))
+          .toMatchObject({ runId: f.runId, workspaceRepairRequired: true });
+      } else expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
     }
     await db.update(issueRecoveryActions).set({ evidence: { sourceRunId: f.runId,
       automaticRecovery: evidence.automaticRecovery } }).where(eq(issueRecoveryActions.id, hold.id));

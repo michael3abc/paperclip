@@ -346,11 +346,11 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       }
     });
 
-    it("preserves the latest user request and adds an interruption notice to fresh and resumed turns", async () => {
+    it.each(["retry_failed_run", "transient_failure_retry"])("preserves the latest user request and adds an interruption notice to fresh and resumed turns: %s", async wakeReason => {
       await db.update(heartbeatRuns).set({ status: "interrupted", errorCode: "server_shutdown_interrupted" }).where(eq(heartbeatRuns.id, runId));
       try {
         const envelope = await buildExecutionContinuation({ db, companyId, issueId, agentId,
-          context: { retryOfRunId: runId, wakeReason: "retry_failed_run" },
+          context: { retryOfRunId: runId, wakeReason },
           summary: "Deployment completed. Verification remains.", exposeLowTrustRaw: false });
         expect(envelope.interruptedRunId).toBe(runId);
         expect(envelope.objective).toBe("Focus the Gmail summary on launch decisions.");
