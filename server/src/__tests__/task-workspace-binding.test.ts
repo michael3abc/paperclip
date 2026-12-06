@@ -57,14 +57,12 @@ const support = await getEmbeddedPostgresTestSupport();
     await db.insert(projects).values({ id: projectId, companyId: f.companyId, name: "Reports" });
     const updated = await issueService(db).update(f.issueId, { projectId });
     expect(updated?.executionWorkspaceId).toBe(f.workspaceId);
-    // Liveness-first rule 3: a project move re-resolves the task directory and keeps the projectless
-    // folder instead of refusing it; the binding is normalized to reuse it, which is one revision.
-    expect(updated).toMatchObject({ executionWorkspacePreference: "reuse_existing",
-      executionWorkspaceSettings: { mode: "shared_workspace", sessionOnly: false } });
+    // Organizing an already bound directory into a project preserves its binding.
+    expect(updated).toMatchObject({ executionWorkspacePreference: null, executionWorkspaceSettings: null });
     const view = await svc.inspectTaskWorkspace(f.companyId, f.issueId, f.actor);
     expect(view.workspace?.projectId).toBeNull();
     expect(view.workspace?.cwd).toBe(`/tmp/task-${f.issueId}`);
-    expect(view.bindingRevision).toBe(2);
+    expect(view.bindingRevision).toBe(1);
     const overview = await svc.listOverview(f.companyId, { limit: 20, offset: 0 });
     expect(overview.items).toEqual(expect.arrayContaining([expect.objectContaining({ workspaceId: f.workspaceId, projectId: null })]));
   });
@@ -118,6 +116,25 @@ const support = await getEmbeddedPostgresTestSupport();
         .resolves.toMatchObject({ cwd: path.join(root, "new"), sourceIssueId: null });
       expect(await db.select().from(executionWorkspaceRepositoryAccess)
         .where(eq(executionWorkspaceRepositoryAccess.companyId, f.companyId))).toEqual([]);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("updates an unprovable root's row while file destruction still requires source proof", async () => {
+    const f = await fixture(), service = executionWorkspaceService(db);
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "workspace-row-source-proof-"));
+    try {
+      const cwd = path.join(root, "old-root");
+      await fs.writeFile(cwd, "Retain the original file");
+      await db.update(executionWorkspaces).set({ cwd, status: "archived" }).where(eq(executionWorkspaces.id, f.workspaceId));
+      await expect(service.update(f.workspaceId, { metadata: { label: "updated" } }))
+        .resolves.toMatchObject({ cwd, metadata: { label: "updated" } });
+      const destroy = vi.fn(async () => fs.rm(cwd));
+      await expect(service.fenceClosedWorkspaceDestruction({ workspaceId: f.workspaceId,
+        capturedGeneration: 0, destroy })).rejects.toThrow("workspace_git_source_unproven");
+      expect(destroy).not.toHaveBeenCalled();
+      expect(await fs.readFile(cwd, "utf8")).toBe("Retain the original file");
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
@@ -744,8 +761,10 @@ const support = await getEmbeddedPostgresTestSupport();
       } else {
         // The re-applied explicit source must survive the project move (rule 3: the requested directory wins).
         expect(moved).toMatchObject({ projectId: project.id, executionWorkspaceId: null, projectWorkspaceId: source.id });
-        expect((await svc.inspectTaskWorkspace(f.companyId, f.issueId, f.actor)).bindingRevision).toBe(3);
+        expect((await svc.inspectTaskWorkspace(f.companyId, f.issueId, f.actor)).bindingRevision).toBe(4);
       }
+      await expect(svc.selectTaskWorkspace({ ...request, expectedBindingRevision: 3, requestKey: "before-project-move" }))
+        .rejects.toThrow("binding changed");
     } finally { await settings.updateExperimental({ enableIsolatedWorkspaces: previous.enableIsolatedWorkspaces }); }
   });
 

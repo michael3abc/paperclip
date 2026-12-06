@@ -39,6 +39,8 @@ only persisted scope/deletion or Owner Stop evidence cancels input (HOM-1003).
 See `docs/agents/execution-semantics.md` for retry and input rules.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.
+Scheduled disposition-repair supersession proofs cover slots 2 through the saved
+episode's 2/5-attempt limit and bind the immediately preceding source slot.
 
 Before session authority is claimed, a running Bridge run may only relay an explicit
 human-only, no-continuation question for its current execution/checkout issue or
@@ -56,6 +58,9 @@ does not select a workspace or advance its binding revision. See
 Workspace = directory: resolve run cwd > agent fixed cwd > project default > per-agent
 cwd, create if missing, never gate dispatch on Git registration or initialize Git
 for dispatch; see `docs/agents/workspace-admission.md`, including safe retirement.
+Workspace row updates alone tolerate `workspace_git_source_unproven`; keep the
+lifecycle lock, row-derived source keys and all successfully scanned source locks.
+File operations retain strict source proof and main-managed worktree protection.
 Retire backups exclude directories named `node_modules` or `dist` at any depth
 and `packages/paperclip-runner/runner/target`; same-name files, symlinks and other
 ignored files remain archived. See `docs/agents/worktree-observed-state.md`.

@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { workspaceSourceIdentities, withWorkspaceSourceLocks } from "./workspace-source-lock.js";
 import { localWorkspaceSourcePaths } from "./execution-workspace-source-roots.js";
 import { withWorkspaceLockKeepalive } from "./native-runtime/native-workspace-lock-keepalive.js";
+import { logger } from "../middleware/logger.js";
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
@@ -20,12 +21,23 @@ export async function withExecutionWorkspaceLifecycleLock<T>(
   db: Db,
   workspaceId: string,
   work: (tx: Transaction) => Promise<T>,
-  options: { lockTimeoutMs?: number } = {},
+  options: { lockTimeoutMs?: number; allowUnprovenSourceForRowUpdate?: boolean } = {},
 ): Promise<T> {
   const [source] = await db.select({ companyId: executionWorkspaces.companyId, projectId: executionWorkspaces.projectId,
     providerType: executionWorkspaces.providerType, sourceIssueId: executionWorkspaces.sourceIssueId, cwd: executionWorkspaces.cwd, providerRef: executionWorkspaces.providerRef }).from(executionWorkspaces).where(eq(executionWorkspaces.id, workspaceId));
-  const sourceRoots = source ? await Promise.all(localWorkspaceSourcePaths(source)
-    .map(cwd => workspaceSourceIdentities(source.companyId, cwd))) : [];
+  const readSourceRoots = async (row: typeof source) => {
+    const roots = await Promise.all(localWorkspaceSourcePaths(row).map(async cwd => {
+      try { return await workspaceSourceIdentities(row.companyId, cwd); }
+      catch (error) {
+        if (!options.allowUnprovenSourceForRowUpdate || !(error instanceof Error)
+          || error.message !== "workspace_git_source_unproven") throw error;
+        logger.warn({ workspaceId, cwd, reason: error.message }, "Workspace row update omits unproven filesystem source identities");
+        return null;
+      }
+    }));
+    return roots.filter(root => root !== null);
+  };
+  const sourceRoots = source ? await readSourceRoots(source) : [];
   const projectIds = [...new Set([...sourceRoots.flatMap(root => root.projectIds),
     source && ["local_fs", "git_worktree"].includes(source.providerType) ? source.projectId : null,
   ].filter((id): id is string => Boolean(id)))].sort();
@@ -42,8 +54,7 @@ export async function withExecutionWorkspaceLifecycleLock<T>(
       if ((projectIds.length || issueIds.length) && source) {
         const [fresh] = await tx.select({ companyId: executionWorkspaces.companyId, projectId: executionWorkspaces.projectId,
           providerType: executionWorkspaces.providerType, sourceIssueId: executionWorkspaces.sourceIssueId, cwd: executionWorkspaces.cwd, providerRef: executionWorkspaces.providerRef }).from(executionWorkspaces).where(eq(executionWorkspaces.id, workspaceId));
-        const freshRoots = fresh ? await Promise.all(localWorkspaceSourcePaths(fresh)
-          .map(cwd => workspaceSourceIdentities(fresh.companyId, cwd))) : [];
+        const freshRoots = fresh ? await readSourceRoots(fresh) : [];
         if (!fresh || fresh.companyId !== source.companyId || fresh.projectId !== source.projectId
           || fresh.providerType !== source.providerType || fresh.sourceIssueId !== source.sourceIssueId || !isDeepStrictEqual(freshRoots, sourceRoots)) {
           throw new Error("workspace_source_scope_changed");

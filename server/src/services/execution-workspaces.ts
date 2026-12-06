@@ -4708,7 +4708,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
         const [row] = await measureRunPhase("workspace.write", () => tx.update(executionWorkspaces).set({ ...nextPatch, updatedAt: new Date() })
           .where(and(eq(executionWorkspaces.id, id), eq(executionWorkspaces.companyId, current.companyId))).returning());
         return row ? toExecutionWorkspace(row) : null;
-      });
+      }, { allowUnprovenSourceForRowUpdate: true });
     },
 
     // Reopen one closed isolated execution workspace so an authorized issue can

@@ -6,6 +6,12 @@ The same repair series distinguishes a scheduled disposition repair suppressed
 before execution from unknown provider delivery. Its original scheduler event,
 source/episode, skipped-or-cancelled wake and absent execution/resource evidence
 must agree. Operator cancellation remains distinct; source history is retained.
+Supersession proof covers every delayed repair slot (2 through the saved episode
+limit, either 2 or 5), with matching child/source budgets and the immediately
+preceding source attempt. An initially unmarked legacy-runtime run receives a
+persisted five-attempt episode; pre-upgrade two-attempt episodes keep their cap.
+Fresh saved input takes the earlier `retry_input_superseded` path. Neither proof
+grants replay authority or creates a new execution hold.
 Explicit registration also adopts historical remote project-primary rows in place
 after owning-host Git evidence, without moving files or replaying their tasks.
 Project-main continuation (relaxed 2026-11-16, option B) accepts any current run of

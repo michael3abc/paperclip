@@ -387,16 +387,56 @@ describe("legacy continuation persisted authority", () => {
     await f.createRecovery().reconcileLegacyContinuation(first.id);
     expect((await f.runs()).find(r => r.status === "scheduled_retry")?.responsibleUserId).toBe("initiating-operator");
   });
-  it.each(["valid", "missing_schedule", "missing_gate", "wake_mismatch", "foreign_source", "changed_episode",
-    "wrong_deadline", "board_cancel", "started", "provider_event", "accepted_input", "accounting_started",
-    "instruction_copy", "released_lease"])(
-    "scheduled repair supersession is non-delivery only with its complete server trace (%s)", async evidence => {
+  it.each((["unmarked", "legacy"] as const).flatMap(scheme =>
+    (["fresh_input", "approval"] as const).flatMap(gate => (scheme === "legacy" ? [2] : [2, 3, 4, 5])
+      .map(attempt => ({ scheme, gate, attempt })))))(
+    "settles $scheme repair $attempt superseded by $gate", async ({ scheme, gate, attempt }) => {
       const f = await fixture();
-      await f.createRecovery().reconcileLegacyContinuation(f.runId);
-      const first = (await f.runs()).find(r => r.id !== f.runId)!;
-      await f.finish(first);
-      await f.createRecovery().reconcileLegacyContinuation(first.id);
-      const second = (await f.runs()).find(r => r.status === "scheduled_retry")!;
+      const maxAttempts = scheme === "legacy" ? 2 : 5;
+      if (scheme === "legacy") await db.update(heartbeatRuns).set({ contextSnapshot: { issueId: f.issueId,
+        legacyDispositionEpisode: { id: f.runId, attempt: 0, maxAttempts } } }).where(eq(heartbeatRuns.id, f.runId));
+      const recovery = f.createRecovery();
+      let sourceId: string = f.runId;
+      let repair: typeof heartbeatRuns.$inferSelect | undefined;
+      for (let slot = 1; slot <= attempt; slot++) {
+        expect(await recovery.reconcileLegacyContinuation(sourceId)).toBe("queued");
+        repair = (await f.runs()).find(run => run.contextSnapshot?.dispositionRepairAttempt === slot)!;
+        expect(repair.contextSnapshot).toMatchObject({ dispositionRepairAttempt: slot, dispositionRepairMaxAttempts: maxAttempts,
+          legacyDispositionEpisode: { id: f.runId, attempt: slot, maxAttempts } });
+        if (slot < attempt) { await f.finish(repair); sourceId = repair.id; }
+      }
+      if (gate === "fresh_input") await saveIndependentInput(f);
+      else await db.insert(issueThreadInteractions).values({ companyId: f.companyId, issueId: f.issueId,
+        kind: "request_confirmation", status: "pending", requestedResolverPolicy: "anyone",
+        payload: { version: 1, prompt: "Approve the external operation?" } });
+      expect((await heartbeatService(db).promoteDueScheduledRetries(new Date(repair!.scheduledRetryAt!.getTime() + 1)))
+        .runIds).not.toContain(repair!.id);
+      const cancelled = (await f.runs()).find(run => run.id === repair!.id)!;
+      expect(cancelled).toMatchObject({ status: "cancelled", startedAt: null,
+        errorCode: gate === "fresh_input" ? "retry_input_superseded" : "issue_disposition_repair_superseded" });
+      expect(await isPreDispatchExecutionWaitVerified(db, cancelled)).toBe(gate === "approval");
+      expect(await legacyExecutionNeedsReconciliationWithEvidence(db, cancelled)).toBe(false);
+      expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
+      expect(cancelledRunRejectsAutomaticRetry(cancelled, "issue_disposition_repair")).toBe(true);
+      expect(await f.runs()).toHaveLength(attempt + 1);
+    });
+
+  it.each([2, 5].flatMap(attempt => ["valid", "missing_schedule", "missing_gate", "wake_mismatch", "foreign_source", "changed_episode",
+    "wrong_deadline", "board_cancel", "started", "provider_event", "accepted_input", "accounting_started",
+    "instruction_copy", "released_lease", "source_attempt", "source_budget", "child_budget", "missing_source_episode",
+    ...(attempt === 5 ? ["legacy_cap"] : [])].map(evidence => ({ attempt, evidence }))))(
+    "scheduled repair supersession is non-delivery only with its complete server trace ($attempt, $evidence)", async ({ attempt, evidence }) => {
+      const f = await fixture();
+      const recovery = f.createRecovery();
+      let sourceId: string = f.runId;
+      let scheduled!: typeof heartbeatRuns.$inferSelect;
+      for (let slot = 1; slot <= attempt; slot++) {
+        expect(await recovery.reconcileLegacyContinuation(sourceId)).toBe("queued");
+        scheduled = (await f.runs()).find(run => run.contextSnapshot?.dispositionRepairAttempt === slot)!;
+        if (slot < attempt) { await f.finish(scheduled); sourceId = scheduled.id; }
+      }
+      const second = scheduled;
+      const first = (await f.runs()).find(run => run.id === sourceId)!;
       const [question] = await db.insert(issueThreadInteractions).values({ companyId: f.companyId, issueId: f.issueId,
         kind: "request_confirmation", status: "pending", requestedResolverPolicy: "anyone",
         payload: { version: 1, prompt: "Approve the external operation?" } }).returning();
@@ -418,6 +458,27 @@ describe("legacy continuation persisted authority", () => {
         .where(eq(heartbeatRuns.id, first.id));
       if (evidence === "changed_episode") await db.update(heartbeatRuns).set({ contextSnapshot: { ...second.contextSnapshot,
         legacyDispositionEpisode: { id: randomUUID(), attempt: 2, maxAttempts: 2 } } }).where(eq(heartbeatRuns.id, second.id));
+      if (evidence === "source_attempt" || evidence === "source_budget" || evidence === "missing_source_episode") {
+        const context = structuredClone(first.contextSnapshot!) as Record<string, any>;
+        if (evidence === "source_attempt") context.legacyDispositionEpisode.attempt = 0;
+        if (evidence === "source_budget") context.dispositionRepairMaxAttempts = 2;
+        if (evidence === "missing_source_episode") delete context.legacyDispositionEpisode;
+        await db.update(heartbeatRuns).set({ contextSnapshot: context }).where(eq(heartbeatRuns.id, first.id));
+      }
+      if (evidence === "child_budget") await db.update(heartbeatRuns).set({ contextSnapshot: {
+        ...second.contextSnapshot, dispositionRepairMaxAttempts: 2,
+      } }).where(eq(heartbeatRuns.id, second.id));
+      if (evidence === "legacy_cap") {
+        for (const run of [first, second]) {
+          const context = structuredClone(run.contextSnapshot!) as Record<string, any>;
+          context.dispositionRepairMaxAttempts = 2;
+          context.legacyDispositionEpisode.maxAttempts = 2;
+          await db.update(heartbeatRuns).set({ contextSnapshot: context }).where(eq(heartbeatRuns.id, run.id));
+        }
+        const events = await db.select().from(activityLog).where(eq(activityLog.runId, first.id));
+        for (const event of events) await db.update(activityLog).set({ details: { ...event.details, maxAttempts: 2 } })
+          .where(eq(activityLog.id, event.id));
+      }
       if (evidence === "wrong_deadline") await db.update(heartbeatRuns).set({ scheduledRetryAt: new Date(second.scheduledRetryAt!.getTime() - 1) })
         .where(eq(heartbeatRuns.id, second.id));
       if (evidence === "board_cancel") await db.update(heartbeatRuns).set({ resultJson: { cancellation: { source: "operator",
@@ -447,7 +508,7 @@ describe("legacy continuation persisted authority", () => {
       expect(await f.createRecovery().legacyRepairDispatchBlock(second.id)).not.toBeNull();
       expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, hold.id)))[0]).toEqual(hold);
       expect((await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, question.id)))[0]).toEqual(question);
-      expect(await f.runs()).toHaveLength(3);
+      expect(await f.runs()).toHaveLength(attempt + 1);
     });
   it.each(["retry_queued", "retry_exhausted"])("does not stack a new repair budget on the %s comment policy", async issueCommentStatus => {
     const f = await fixture();

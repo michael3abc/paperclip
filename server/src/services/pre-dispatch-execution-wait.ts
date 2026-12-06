@@ -207,7 +207,8 @@ function supersededScheduledDispositionRepairPredicate() {
     AND ${heartbeatRuns.invocationSource} = 'automation' AND ${heartbeatRuns.triggerDetail} = 'system'
     AND ${heartbeatRuns.scheduledRetryReason} = 'issue_disposition_repair'
     AND ${heartbeatRuns.scheduledRetryAt} <= ${heartbeatRuns.finishedAt}
-    AND ${heartbeatRuns.scheduledRetryAttempt} = 2
+    AND ${heartbeatRuns.scheduledRetryAttempt} BETWEEN 2 AND
+      CASE ${context}#>>'{legacyDispositionEpisode,maxAttempts}' WHEN '2' THEN 2 WHEN '5' THEN 5 END
     AND ${context}->>'source' = 'issue.deliberate_wait_disposition_repair'
     AND ${context}->>'retryReason' = ${heartbeatRuns.scheduledRetryReason}
     AND ${context}->>'dispositionRepairAttempt' = ${heartbeatRuns.scheduledRetryAttempt}::text
@@ -234,7 +235,7 @@ function supersededScheduledDispositionRepairPredicate() {
         AND source.context_snapshot->>'issueId' = ${context}->>'issueId'
         AND source.status = 'succeeded' AND source.finished_at IS NOT NULL
         AND source.context_snapshot#>>'{legacyDispositionEpisode,id}' = ${context}#>>'{legacyDispositionEpisode,id}'
-        AND source.context_snapshot#>>'{legacyDispositionEpisode,attempt}' = '1'
+        AND source.context_snapshot#>>'{legacyDispositionEpisode,attempt}' = (${heartbeatRuns.scheduledRetryAttempt} - 1)::text
         AND source.context_snapshot#>>'{legacyDispositionEpisode,maxAttempts}'
           = ${context}#>>'{legacyDispositionEpisode,maxAttempts}'
         AND source.context_snapshot->>'dispositionRepairMaxAttempts'
