@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -12,6 +14,7 @@ import { agentRoutes } from "../routes/agents.js";
 import { errorHandler } from "../middleware/index.js";
 import { recordAntigravitySwarmRequest } from "../services/antigravity-swarm.js";
 import { describeEmbeddedPostgres, seedCompanyWithBoardAccess, useEmbeddedPostgres, type BoardActor } from "./helpers/route-test-harness.js";
+import { createStatementCensus, formatStatementCensus } from "./helpers/statement-census.js";
 
 describeEmbeddedPostgres("task chat bootstrap", () => {
   const ctx = useEmbeddedPostgres("paperclip-issue-chat-bootstrap-");
@@ -172,6 +175,29 @@ describeEmbeddedPostgres("task chat bootstrap", () => {
       expect(marks(single.body.recentComments.comments), "chat-bootstrap").toEqual([requested]);
       const batch = await request(server).get(url(f.companyId)).query({ ids: task.issueId }).expect(200);
       expect(marks(batch.body.items[0].recentComments.comments), "batch chat-bootstrap").toEqual([requested]);
+    }
+  });
+
+  it("measures bootstrap fan-out for five live chats with comments and interactions", async () => {
+    const f = await seedCompanyWithBoardAccess(ctx.db, "Fanout");
+    const tasks: Array<Awaited<ReturnType<typeof seedTask>>> = [];
+    for (let index = 0; index < 5; index++) tasks.push(await seedTask(f.companyId, { userId: f.userId, conversation: true }));
+    const server = app(f.actor);
+    const census = createStatementCensus(ctx.db);
+    try {
+      for (const count of [1, 5]) {
+        let response: request.Response | undefined;
+        const measured = await census.measure(async () => {
+          response = await request(server).get(url(f.companyId)).query({ ids: tasks.slice(0, count).map(task => task.issueId).join(",") }).expect(200);
+        }, { stacks: true });
+        expect(response!.body.items).toHaveLength(count);
+        expect(measured.statements, formatStatementCensus(`live bootstrap ${count}`, measured)).toBeLessThanOrEqual(count === 1 ? 39 : 173);
+        if (process.env.PAPERCLIP_QUERY_CENSUS_DIR) {
+          writeFileSync(join(process.env.PAPERCLIP_QUERY_CENSUS_DIR, `bootstrap-live-${count}.json`), JSON.stringify({ measured, body: response!.body }, null, 2));
+        }
+      }
+    } finally {
+      census.uninstall();
     }
   });
 

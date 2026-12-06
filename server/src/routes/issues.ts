@@ -8433,8 +8433,10 @@ export function issueRoutes(
     companyId: string;
     projectId: string | null;
     goalId: string | null;
-  }, options: { workspaceProvider?: boolean } = {}) {
-    const projectPromise = issue.projectId
+  }, options: { workspaceProvider?: boolean; project?: ReturnType<typeof projectsSvc.getById> } = {}) {
+    const projectPromise = options.project !== undefined
+      ? Promise.resolve(options.project)
+      : issue.projectId
       ? projectsSvc.getById(issue.projectId, options)
       : Promise.resolve(null);
     const directGoalPromise = issue.goalId
@@ -8997,7 +8999,7 @@ export function issueRoutes(
       })),
       activitySvc.forIssue(issue.id, 50, issue.companyId).then(rows => activitySvc.withActorNames(rows)),
       activitySvc.runsForIssue(issue.companyId, issue.id, viewerUserId, 2, undefined, { skipLivenessBackfill: true }),
-      issueThreadInteractionService(db).listForIssue(issue.id),
+      issueThreadInteractionService(db).listForIssue(issue.id, issue),
       svc.listAttachments(issue.id).then((rows) => rows.map(withContentPath)),
       issueRunPresence.liveRuns(issue),
       issueRunPresence.activeRun(issue),
@@ -10447,6 +10449,15 @@ export function issueRoutes(
       req.actor.type === "board" && req.actor.userId
         ? timing.time("inbox", () => svc.getActiveInboxArchiveFields(issue, req.actor.userId!))
         : Promise.resolve({});
+    const mentionedProjectIdsPromise = timing.time("mentions", () => svc.findMentionedProjectIds(issue.id, { includeCommentBodies: false, issue }));
+    // Hydrate the task project and all mentions together, including a project
+    // mentioned in its own task. Preserve provider enrichment on mentioned
+    // projects; compactIssueProject strips it from the task project as before.
+    const detailProjectsPromise = mentionedProjectIdsPromise.then(ids => projectsSvc.listByIds(
+      issue.companyId,
+      [...(issue.projectId ? [issue.projectId] : []), ...ids],
+      { workspaceProvider: ids.length > 0 },
+    ));
     // Revalidation can settle an action. Keep that dependency, but do not make
     // execution projection wait for unrelated relation/project/privacy reads.
     const recoveryProjectionPromise = timing.time("recovery", () => recoveryActionsSvc.getActiveForIssue(issue.companyId, issue.id))
@@ -10479,9 +10490,11 @@ export function issueRoutes(
       createdFrom,
       continuationCount,
     ] = await Promise.all([
-      timing.time("project_goal", () => resolveIssueProjectAndGoal(issue, { workspaceProvider: false })),
+      timing.time("project_goal", () => resolveIssueProjectAndGoal(issue, {
+        project: detailProjectsPromise.then(projects => projects.find(project => project.id === issue.projectId) ?? null),
+      })),
       timing.time("ancestors", () => svc.getAncestors(issue.id, { parentId: issue.parentId })),
-      timing.time("mentions", () => svc.findMentionedProjectIds(issue.id, { includeCommentBodies: false, issue })),
+      mentionedProjectIdsPromise,
       timing.time("documents", () => documentsSvc.getIssueDocumentPayload(issue)),
       timing.time("relations", () => svc.getRelationSummaries(issue.id, { companyId: issue.companyId })),
       timing.time("blockers", () => svc
@@ -10513,7 +10526,10 @@ export function issueRoutes(
     const [recoveryActionsByRelationIssue, mentionedProjects, stalledDependencies] = await Promise.all([
       timing.time("relation_recovery", () => relationRecoveryActionMap(recoveryActionsSvc, issue.companyId, relations)),
       timing.time("mentioned_projects", () => mentionedProjectIds.length > 0
-        ? projectsSvc.listByIds(issue.companyId, mentionedProjectIds)
+        ? detailProjectsPromise.then(projects => {
+          const byId = new Map(projects.map(project => [project.id, project]));
+          return mentionedProjectIds.flatMap(id => byId.has(id) ? [byId.get(id)!] : []);
+        })
         : Promise.resolve([])),
       // Children and blockers stalled on the board, shown on this page so the
       // board can act without opening each one. Unreadable issues are omitted.
@@ -10527,13 +10543,17 @@ export function issueRoutes(
     const relationsWithRecoveryActions = withRecoveryActionsOnRelationSummaries(
       relations, recoveryActionsByRelationIssue,
     );
-    const [visibleRelations, visibleReferenceSummary, visibleProject, mentionedProjectVisibility] = await Promise.all([
+    const projectsForVisibility = [...new Map([...(project ? [project] : []), ...mentionedProjects].map(project => [project.id, project])).values()];
+    const [visibleRelations, visibleReferenceSummary, projectDecisions] = await Promise.all([
       redactIssueRelationEdges(req, issue.companyId, relationsWithRecoveryActions),
       redactIssueReferenceEdges(req, issue.companyId, referenceSummary),
-      visibleIssueProject(req, project),
-      Promise.all(mentionedProjects.map((mentionedProject) => canActorReadProject(req, mentionedProject))),
+      access.decideReads(req.actor, projectsForVisibility.map(project => ({
+        type: "project" as const, companyId: project.companyId, projectId: project.id,
+      }))),
     ]);
-    const visibleMentionedProjects = mentionedProjects.filter((_, index) => mentionedProjectVisibility[index]);
+    const visibleProjectIds = new Set(projectsForVisibility.filter((_, index) => projectDecisions[index]?.allowed).map(project => project.id));
+    const visibleProject = project && visibleProjectIds.has(project.id) ? project : null;
+    const visibleMentionedProjects = mentionedProjects.filter(project => visibleProjectIds.has(project.id));
     await recordAgentChildTaskRead(db, req, issue);
     res.setHeader("Server-Timing", timing.header());
     res.json({
