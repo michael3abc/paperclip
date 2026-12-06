@@ -1,7 +1,8 @@
 import { and, desc, eq, inArray, sql, type AnyColumn, type SQL } from "drizzle-orm";
-import { executionWorkspaces, executionWorkspaceSnapshots, heartbeatRuns, issueRecoveryActions, workspaceOperations, type Db } from "@paperclipai/db";
-import { readRemoteWorkspaceAuthority, remoteWorkspaceRunReferenceSchema, type ExecutionBlocker } from "@paperclipai/shared";
+import { agentWakeupRequests, environmentLeases, executionWorkspaces, executionWorkspaceSnapshots, heartbeatRuns, issueRecoveryActions, workspaceOperations, type Db } from "@paperclipai/db";
+import { EXECUTION_RECONCILIATION_CAUSES, readRemoteWorkspaceAuthority, remoteWorkspaceRunReferenceSchema, type ExecutionBlocker } from "@paperclipai/shared";
 import { z } from "zod";
+import { canonicalExecutionUuid } from "./execution-identity.js";
 import { readNativeWorkspaceSyncReference, type NativeWorkspaceSyncReference } from "./native-runtime/native-workspace-sync.js";
 import { readMigratedLegacyWorkspaceSource } from "./legacy-workspace-recovery-migration.js";
 import { readSnapshot } from "./workspace-recovery-snapshot.js";
@@ -52,6 +53,72 @@ export function completedWorkspaceRecoveryCondition(runId: string | AnyColumn | 
       and op.metadata->>'owningService' = 'workspace_recovery'
       and op.metadata->'preservationOperationIds' = ${operationIds})`,
   );
+}
+
+/** A failed restore with a bound, prepared retained source still owes real
+ * files. System adoption preserves that protection; agent-owned retries do not
+ * acquire it. A completed save or the Owner's durable fresh choice clears it. */
+export function retainedWorkspaceRepairPredicate() {
+  const runId = canonicalExecutionUuid(sql`coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')`);
+  return and(
+    inArray(issueRecoveryActions.cause, [...EXECUTION_RECONCILIATION_CAUSES]),
+    sql`${issueRecoveryActions.evidence}->'workspaceRestoreRecovery'->>'schema' = 'paperclip.workspace-restore-recovery.v1'`,
+    sql`coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') = 'restore_failed'`,
+    sql`(${issueRecoveryActions.ownerType} = 'board' or (${issueRecoveryActions.ownerType} = 'system'
+      and ${issueRecoveryActions.evidence}#>>'{systemRecovery,sourceRunId}' = ${runId}::text
+      and ${issueRecoveryActions.evidence}#>>'{workspaceRecovery,runId}' = ${runId}::text))`,
+    sql`exists (select 1 from ${heartbeatRuns} retained_run
+      join ${environmentLeases} retained_lease on retained_lease.company_id = retained_run.company_id
+        and retained_lease.heartbeat_run_id = retained_run.id
+        and retained_lease.id::text = retained_run.runner_profile_json#>>'{nativeWorkspaceSync,leaseId}'
+        and retained_lease.provider_lease_id = retained_run.runner_profile_json#>>'{nativeWorkspaceSync,providerLeaseId}'
+        and retained_lease.metadata->>'remoteCwd' = retained_run.runner_profile_json#>>'{nativeWorkspaceSync,remoteCwd}'
+      where retained_run.company_id = ${issueRecoveryActions.companyId} and retained_run.id = ${runId}
+        and coalesce(retained_run.native_issue_id, retained_run.issue_id,
+          ${canonicalExecutionUuid(sql`retained_run.context_snapshot->>'issueId'`)}) = ${issueRecoveryActions.sourceIssueId}
+        and retained_lease.issue_id = ${issueRecoveryActions.sourceIssueId}
+        and retained_run.status in ('failed', 'cancelled', 'interrupted', 'timed_out')
+        and retained_run.runner_profile_json#>>'{nativeWorkspaceSync,state}' in ('prepared', 'finalized')
+        and retained_lease.lease_policy in ('retain_on_failure', 'reuse_by_environment', 'reuse_by_execution_workspace')
+        and not exists (select 1 from ${workspaceOperations} repaired
+          join ${issueRecoveryActions} repair_action on repair_action.company_id = repaired.company_id
+            and repair_action.source_issue_id = repaired.issue_id
+            and repair_action.id::text = repaired.metadata->>'recoveryActionId'
+          where repaired.company_id = retained_run.company_id and repaired.issue_id = ${issueRecoveryActions.sourceIssueId}
+            and repaired.heartbeat_run_id = retained_run.id and repaired.phase = 'workspace_recovery' and repaired.status = 'succeeded'
+            and retained_run.runner_profile_json#>>'{nativeWorkspaceSync,state}' = 'finalized'
+            and repaired.metadata->>'leaseId' = retained_lease.id::text
+            and repaired.metadata->>'providerLeaseId' = retained_lease.provider_lease_id
+            and repaired.metadata->>'descriptorSha256' = retained_run.runner_profile_json#>>'{nativeWorkspaceSync,descriptorSha256}'
+            and repaired.metadata->>'finalHostSha256' = retained_run.runner_profile_json#>>'{nativeWorkspaceSync,finalHostSha256}'
+            and repair_action.evidence#>>'{workspaceRecovery,schema}' = 'paperclip.workspace-recovery.v1'
+            and repair_action.evidence#>>'{workspaceRecovery,runId}' = retained_run.id::text
+            and repair_action.evidence#>>'{workspaceRecovery,status}' = 'recovered'))`,
+    sql`not coalesce(${completedWorkspaceRecoveryCondition(runId)}, false)`,
+    sql`not exists (select 1 from ${agentWakeupRequests} fresh_choice
+      where fresh_choice.company_id = ${issueRecoveryActions.companyId}
+        and fresh_choice.id::text = ${issueRecoveryActions.evidence}#>>'{explicitUserContinuation,readiness,retryIntentId}'
+        and fresh_choice.requested_by_actor_type = 'user'
+        and fresh_choice.requested_by_actor_id = ${issueRecoveryActions.evidence}#>>'{explicitUserContinuation,actorId}'
+        and fresh_choice.payload->>'issueId' = ${issueRecoveryActions.sourceIssueId}::text
+        and fresh_choice.payload#>>'{taskRetry,sourceRunId}' = ${runId}::text
+        and fresh_choice.payload#>>'{taskRetry,strategy}' = 'fresh_isolated_workspace'
+        and ${issueRecoveryActions.evidence}#>>'{explicitUserContinuation,previousRunId}' = ${runId}::text
+        and ${issueRecoveryActions.evidence}#>>'{explicitUserContinuation,readiness,mode}' = 'fresh_isolated_workspace'
+        and ${issueRecoveryActions.evidence}#>>'{explicitUserContinuation,readiness,sourceRunId}' = ${runId}::text)`,
+  );
+}
+
+export async function hasRetainedWorkspaceRepairHold(db: Db, source: {
+  companyId: string; issueId: string; runId: string; actionId: string;
+}) {
+  const [action] = await db.select({ id: issueRecoveryActions.id }).from(issueRecoveryActions).where(and(
+    eq(issueRecoveryActions.companyId, source.companyId), eq(issueRecoveryActions.sourceIssueId, source.issueId),
+    eq(issueRecoveryActions.id, source.actionId),
+    sql`${issueRecoveryActions.evidence}->>'runId' = ${source.runId}`,
+    retainedWorkspaceRepairPredicate(),
+  )).limit(1);
+  return Boolean(action);
 }
 
 export const RECOVERED_WORK_RETRY_MESSAGE = "Saved work recovered. Retry continues from it.";

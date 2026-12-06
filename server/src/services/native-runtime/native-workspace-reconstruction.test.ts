@@ -23,6 +23,8 @@ import { createRunDispatch } from "../../modules/run-dispatch/index.js";
 import { drainHeartbeatRunsToQuiescence } from "../../__tests__/helpers/drain-heartbeat-runs.js";
 import { reserveRunBudget } from "../budget-reservations.js";
 import { accountRunCost } from "../run-cost-accounting.js";
+import { buildExecutionContinuation } from "../execution-continuation.js";
+import { renderPaperclipWakePrompt } from "@paperclipai/adapter-utils/server-utils";
 const providerExecute = vi.hoisted(() => vi.fn(async () => ({ exitCode: 0, signal: null, timedOut: false,
   errorMessage: null, summary: "Bounded reconstruction completed.", provider: "test", model: "test" })));
 vi.mock("../../adapters/index.js", async () => ({
@@ -384,8 +386,16 @@ describe("reconstruction after confirmed native workspace loss", () => {
     const dispatch = vi.fn(async () => "provider entered");
     const outcome = await createRunDispatch(db).dispatchResolvedInteractionIfCurrent({ companyId: f.companyId,
       runId: retry.run.id, reservationId: reservation.id, expectedStatus: "running", dispatch });
-    expect(outcome.dispatched).toBe(kind === "unchanged");
-    expect(dispatch).toHaveBeenCalledTimes(kind === "unchanged" ? 1 : 0);
+    expect(outcome.dispatched).toBe(kind === "unchanged" || kind === "uncertain_parent");
+    expect(dispatch).toHaveBeenCalledTimes(kind === "unchanged" || kind === "uncertain_parent" ? 1 : 0);
+    if (kind === "uncertain_parent") {
+      const executionContinuation = await buildExecutionContinuation({ db, companyId: f.companyId,
+        issueId: f.issueId, agentId: f.agentId, runId: retry.run.id,
+        context: retry.run.contextSnapshot ?? {}, summary: null, exposeLowTrustRaw: false });
+      expect(executionContinuation.interruptedRunId).toBe(firstId);
+      expect(renderPaperclipWakePrompt({ executionContinuation }))
+        .toContain("Inspect existing workspace files before editing them");
+    }
     if (kind === "unchanged") {
       expect(retry.run.scheduledRetryAttempt).toBe(1);
       await db.update(heartbeatRuns).set({ status: "failed", finishedAt: new Date(), errorCode: "adapter_failed",
@@ -402,7 +412,9 @@ describe("reconstruction after confirmed native workspace loss", () => {
         runId: second.run.id, reservationId: secondReservation.id, expectedStatus: "running", dispatch })).toMatchObject({ dispatched: true });
       await db.update(heartbeatRuns).set({ status: "failed", finishedAt: new Date(),
         resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } } }).where(eq(heartbeatRuns.id, second.run.id));
-      expect(await heartbeat.scheduleBoundedRetry(second.run.id)).toMatchObject({ outcome: "retry_exhausted" });
+      expect(await heartbeat.scheduleBoundedRetry(second.run.id)).toMatchObject({
+        outcome: "scheduled", attempt: 3, maxAttempts: Infinity,
+      });
     }
   });
   it.each([false, true])("dispatches the assembled bootstrap retry without overwriting a later block: %s", async blockAfterClaim => {

@@ -30,6 +30,20 @@ proof is collected in the background. Owner Stop/cancel/pause still apply.
 Saved native sessions survive stops/status changes without authorizing a wake; Owner
 Stop/cancel/pause and ordinary input admission remain authoritative. Directory
 overrides do not acquire remote-storage compatibility gates.
+Queued input with an invalid company/agent/issue/author receipt is cancelled as
+`queued_input_authority_invalid`; it grants no dispatch or automatic retry and
+creates no reconciliation hold. Execution-policy handoffs preserve the task's
+workspace binding; explicit workspace edits retain their existing holder gate.
+Ordinary saved input must include a message after the Owner's Stop request;
+terminal cleanup never grants permission to replay pre-Stop input.
+`restore_unsafe_archive` retains its file-integrity protection for the matching
+company/task/source run until verified workspace recovery; cleanup release is not
+proof that a rejected archive is safe to resume.
+Board-owned failed restores with a bound retained source keep their file hold
+through automatic system recovery until copyback is verified or the Owner's
+durable fresh-workspace choice applies. Agent-owned retrying exports stay
+unblocked. Cancelled agent exports remain rescue-only; recovery may copy back
+only while its exact retained-file hold and maintenance ownership are current.
 See `docs/agents/execution-semantics.md` for retry and input rules.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.

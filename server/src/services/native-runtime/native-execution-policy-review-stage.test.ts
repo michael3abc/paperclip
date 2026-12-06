@@ -146,6 +146,7 @@ describe.skipIf(!support.supported)("native completion with a configured review 
 
   it("starts a configured agent review stage and wakes that reviewer", async () => {
     const r = await finishVerifiedDone({ stage: "agent" });
+    expect(r.task).toMatchObject({ workspaceBindingRevision: 0, executionWorkspaceSettings: null });
     expect(r.task).toMatchObject({ status: "in_review", assigneeAgentId: r.reviewerAgentId, assigneeUserId: null });
     expect(r.task.executionState).toMatchObject({ status: "pending", currentParticipant: { type: "agent", agentId: r.reviewerAgentId } });
     expect(r.wakes.filter(wake => wake.reason === "execution_review_requested"))

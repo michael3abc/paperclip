@@ -240,7 +240,7 @@ describe("automatic retained workspace recovery", () => {
     expect(await readFile(path.join(f.host, "newer.txt"), "utf8")).toBe("newer local work\n");
     expect(readWorkspaceRecovery((await action(f.actionId)).evidence)).toMatchObject({ status: "recovered", attempt: 1 });
     expect(await hasVerifiedWorkspaceRepair(db, await run(f.runId))).toBe(true);
-    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ workspaceRepairRequired: false });
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
     expect((await run(f.runId)).status).toBe("failed");
     expect((await action(f.actionId)).evidence.executionReconciliation).toBeUndefined();
     expect((await db.select().from(issues).where(eq(issues.id, f.issueId)))[0].status).toBe("blocked");
@@ -460,7 +460,7 @@ describe("automatic retained workspace recovery", () => {
       issueId: f.issueId, assigneeUserId: "someone-else", recordedAt: new Date().toISOString() } } }).where(eq(heartbeatRuns.id, f.runId));
     await db.update(issues).set({ assigneeAgentId: null, assigneeUserId: "handoff-reviewer", status: "in_review" }).where(eq(issues.id, f.issueId));
     await recoverRetainedWorkspace(f.input);
-    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ runId: f.runId });
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
   });
 
   it("hands a reassigned task to its new assignee once the previous owner's files are recovered", async () => {
@@ -1672,7 +1672,9 @@ describe("automatic retained workspace recovery", () => {
     }
     try {
       expect(await queue.claimQueuedRun(queued)).toBeNull();
-      expect((await run(queued.id)).status).toBe("queued");
+      if (sentAfterStop) expect((await run(queued.id)).status).toBe("queued");
+      else expect(await run(queued.id)).toMatchObject({ status: "cancelled",
+        errorCode: "queued_input_authority_invalid", startedAt: null });
       await recordRequiredWorkspaceRestoreFailure(db, await run(f.runId), { workspaceRestoreFailure: "restore_failed" }, f.lease);
       const [hold] = await db.select().from(issueRecoveryActions).where(and(eq(issueRecoveryActions.companyId, f.companyId),
         eq(issueRecoveryActions.sourceIssueId, f.issueId), eq(issueRecoveryActions.fingerprint, `native-workspace:${f.runId}`)));
@@ -1692,7 +1694,8 @@ describe("automatic retained workspace recovery", () => {
 
       // The settled hold withholds the redirect that was queued before it existed.
       expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
-      expect(await run(queued.id)).toMatchObject({ status: "cancelled", errorCode: "execution_reconciliation_required", startedAt: null });
+      expect(await run(queued.id)).toMatchObject({ status: "cancelled",
+        errorCode: sentAfterStop ? "execution_reconciliation_required" : "queued_input_authority_invalid", startedAt: null });
       const [saved] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
       if (!sentAfterStop) {
         expect(saved.status).toBe("skipped");
@@ -2082,7 +2085,13 @@ describe("automatic retained workspace recovery", () => {
       const before = (await action(f.actionId)).evidence;
       await control.resumeRemoteStopComments(await run(f.runId));
       expect((await action(f.actionId)).evidence).toEqual(before);
-      if (fault !== "exhausted" && fault !== "retry_budget") expect(deps.enqueueWakeup).not.toHaveBeenCalled();
+      if (["foreign_action_run", "expired_deadline", "unrelated_failure"].includes(fault)) {
+        // Evidence stays unchanged above; only the independent post-Stop input is admitted.
+        expect(deps.enqueueWakeup).toHaveBeenCalledOnce();
+        expect(deps.enqueueWakeup).toHaveBeenCalledWith(t.original.agentId, expect.objectContaining({
+          reason: "issue_commented", requestedByActorType: "user", requestedByActorId: "operator",
+        }), expect.any(String));
+      } else if (fault !== "exhausted" && fault !== "retry_budget") expect(deps.enqueueWakeup).not.toHaveBeenCalled();
     } finally { t.cleanup(); }
   });
 
@@ -2155,6 +2164,126 @@ describe("automatic retained workspace recovery", () => {
         expect(after.evidence.workspaceStopEvidence).toMatchObject({ consumed: false });
       }
     } finally { release(); await worker; reader.mockRestore(); t.cleanup(); }
+  });
+
+
+  it.each(["missing_primary", "agent_namespace", "system_namespace", "foreign_link", "foreign_carrier_run", "foreign_receipt_user", "array_only"] as const)("checks available-capacity receipt authority: rejects mixed-author queue authority forgery: %s", async fault => {
+    const t = await ordinaryMixedQueuedFixture("system-deferred"), { f, wake, queued, deps, execution, queueDeps, queue, followup } = t;
+    try {
+      await recordRequiredWorkspaceRestoreFailure(db, await run(f.runId), { workspaceRestoreFailure: "restore_failed" }, f.lease);
+      deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId);
+      const sourceIds = queued.contextSnapshot!.queuedCommentSourceWakeIds as string[];
+      const [receipt] = await db.select().from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, f.companyId),
+        eq(agentWakeupRequests.status, "coalesced"), eq(agentWakeupRequests.requestedByActorType, "user"),
+        sql`${agentWakeupRequests.payload}->>'commentId' = ${followup.id}`));
+      expect(receipt).toBeDefined();
+      if (fault === "missing_primary") await db.delete(agentWakeupRequests).where(eq(agentWakeupRequests.id, receipt.id));
+      if (fault === "agent_namespace" || fault === "system_namespace") await db.update(agentWakeupRequests).set({ requestedByActorType: fault === "agent_namespace" ? "agent" : "system", requestedByActorId: "second-user" }).where(eq(agentWakeupRequests.id, receipt.id));
+      if (fault === "foreign_link") await db.update(agentWakeupRequests).set({ payload: { ...receipt.payload, coalescedIntoWakeupRequestId: randomUUID() } }).where(eq(agentWakeupRequests.id, receipt.id));
+      if (fault === "foreign_carrier_run") await db.update(agentWakeupRequests).set({ runId: f.runId }).where(eq(agentWakeupRequests.id, sourceIds[0]));
+      if (fault === "foreign_receipt_user") await db.update(agentWakeupRequests).set({ requestedByActorId: "operator" }).where(eq(agentWakeupRequests.id, receipt.id));
+      if (fault === "array_only") {
+        const [injected] = await db.insert(issueComments).values({ companyId: f.companyId, issueId: f.issueId, authorType: "user", authorUserId: "second-user", body: "An array is not a saved admission receipt." }).returning();
+        await db.update(heartbeatRuns).set({ contextSnapshot: mergeCoalescedContextSnapshot(queued.contextSnapshot,
+          { issueId: f.issueId, wakeReason: "issue_commented", wakeCommentId: injected.id, wakeCommentIds: [injected.id] }, { preserveExistingInteractionContinuation: true }) }).where(eq(heartbeatRuns.id, queued.id));
+        await db.update(agentWakeupRequests).set({ payload: withQueuedCommentIdsInWakePayload(receipt.payload!, [followup.id, injected.id]) }).where(eq(agentWakeupRequests.id, receipt.id));
+      }
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() })
+        .where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running")));
+      expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
+      expect(queueDeps.executeRun).not.toHaveBeenCalled();
+      expect(deps.enqueueWakeup).not.toHaveBeenCalled();
+      expect((await run(queued.id)).status).toBe("cancelled");
+    } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
+  }, 30_000);
+
+  it.each(["missing_receipt", "wrong_receipt_run", "wrong_receipt_agent", "wrong_receipt_company", "wrong_receipt_user", "wrong_receipt_issue", "terminal_receipt", "foreign_comment_user", "deleted_followup", "unrecorded_comment", "unrecorded_original"] as const)("checks available-capacity receipt authority: keeps coalesced Stop recovery input closed without saved receipt authority: %s", async fault => {
+    const t = await queuedResetFixture(), { f, wake, queued, deps, execution, queueDeps, queue } = t;
+    try {
+      const { followup, receipt } = await coalesceQueuedReset(t);
+      await recordRequiredWorkspaceRestoreFailure(db, await run(f.runId), { workspaceRestoreFailure: "restore_failed" }, f.lease);
+      deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId);
+      if (fault === "missing_receipt") await db.delete(agentWakeupRequests).where(eq(agentWakeupRequests.id, receipt.id));
+      if (fault === "wrong_receipt_run") await db.update(agentWakeupRequests).set({ runId: f.runId }).where(eq(agentWakeupRequests.id, receipt.id));
+      if (fault === "wrong_receipt_agent") await db.update(agentWakeupRequests).set({ agentId: (await db.insert(agents).values({ companyId: f.companyId, name: "Other", role: "engineer" }).returning())[0].id }).where(eq(agentWakeupRequests.id, receipt.id));
+      if (fault === "wrong_receipt_company") await db.update(agentWakeupRequests).set({ companyId: (await db.insert(companies).values({ name: "Other", issuePrefix: `OT${randomUUID().slice(0, 6)}` }).returning())[0].id }).where(eq(agentWakeupRequests.id, receipt.id));
+      if (fault === "wrong_receipt_user") await db.update(agentWakeupRequests).set({ requestedByActorId: "other-user" }).where(eq(agentWakeupRequests.id, receipt.id));
+      if (fault === "wrong_receipt_issue") await db.update(agentWakeupRequests).set({ payload: { ...receipt.payload, issueId: randomUUID() } }).where(eq(agentWakeupRequests.id, receipt.id));
+      if (fault === "terminal_receipt") await db.update(agentWakeupRequests).set({ status: "cancelled" }).where(eq(agentWakeupRequests.id, receipt.id));
+      if (fault === "foreign_comment_user") await db.update(issueComments).set({ authorUserId: "other-user" }).where(eq(issueComments.id, followup.id));
+      if (fault === "deleted_followup") await db.update(issueComments).set({ deletedAt: new Date() }).where(eq(issueComments.id, followup.id));
+      if (fault === "unrecorded_comment") {
+        const [injected] = await db.insert(issueComments).values({ companyId: f.companyId, issueId: f.issueId, authorType: "user", authorUserId: "operator", body: "/new" }).returning();
+        await db.update(heartbeatRuns).set({ contextSnapshot: mergeCoalescedContextSnapshot((await run(queued.id)).contextSnapshot,
+          { issueId: f.issueId, wakeReason: "issue_commented", wakeCommentId: injected.id, wakeCommentIds: [injected.id] },
+          { preserveExistingInteractionContinuation: true }) }).where(eq(heartbeatRuns.id, queued.id));
+      }
+      if (fault === "unrecorded_original") await db.update(agentWakeupRequests).set({ payload: { ...wake.payload, commentId: randomUUID() } }).where(eq(agentWakeupRequests.id, wake.id));
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() })
+        .where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running")));
+      expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
+      expect(queueDeps.executeRun).not.toHaveBeenCalled();
+      expect(deps.enqueueWakeup).not.toHaveBeenCalled();
+      expect((await run(queued.id)).status).toBe("cancelled");
+    } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
+  });
+
+  it.each(["system_actor", "wrong_actor", "deleted_comment", "foreign_comment", "foreign_agent", "foreign_company", "foreign_run", "terminal_wake"] as const)("checks available-capacity receipt authority: keeps queued Stop recovery input closed without paired predispatch authority: %s", async fault => {
+    const t = await queuedResetFixture(), { f, original, reset, wake, queued, deps, execution, queueDeps, queue } = t;
+    try {
+      await recordRequiredWorkspaceRestoreFailure(db, await run(f.runId), { workspaceRestoreFailure: "restore_failed" }, f.lease);
+      deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId);
+      if (fault === "system_actor") await db.update(agentWakeupRequests).set({ requestedByActorType: "system" }).where(eq(agentWakeupRequests.id, wake.id));
+      if (fault === "wrong_actor") await db.update(agentWakeupRequests).set({ requestedByActorId: "other-user" }).where(eq(agentWakeupRequests.id, wake.id));
+      if (fault === "deleted_comment") await db.update(issueComments).set({ deletedAt: new Date() }).where(eq(issueComments.id, reset.id));
+      if (fault === "foreign_comment") await db.update(issueComments).set({ issueId: (await db.insert(issues).values({ companyId: f.companyId, title: "Other" }).returning())[0].id }).where(eq(issueComments.id, reset.id));
+      if (fault === "foreign_agent") await db.update(agentWakeupRequests).set({ agentId: (await db.insert(agents).values({ companyId: f.companyId, name: "Other", role: "engineer" }).returning())[0].id }).where(eq(agentWakeupRequests.id, wake.id));
+      if (fault === "foreign_company") await db.update(agentWakeupRequests).set({ companyId: (await db.insert(companies).values({ name: "Other", issuePrefix: `OT${randomUUID().slice(0, 6)}` }).returning())[0].id }).where(eq(agentWakeupRequests.id, wake.id));
+      if (fault === "foreign_run") await db.update(agentWakeupRequests).set({ runId: f.runId }).where(eq(agentWakeupRequests.id, wake.id));
+      if (fault === "terminal_wake") await db.update(agentWakeupRequests).set({ status: "cancelled", finishedAt: new Date(), error: "Operator cancelled" }).where(eq(agentWakeupRequests.id, wake.id));
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() })
+        .where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running")));
+      expect(await queue.claimQueuedRun(await run(queued.id))).toBeNull();
+      expect(queueDeps.executeRun).not.toHaveBeenCalled();
+      expect(deps.enqueueWakeup).not.toHaveBeenCalled();
+      expect((await run(queued.id)).status).toBe("cancelled");
+    } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
+  });
+
+  it.each([{ beforeStop: false, forged: false, delayed: false }, { beforeStop: true, forged: false, delayed: false }, { beforeStop: true, forged: true, delayed: false }, { beforeStop: false, forged: false, delayed: true }])("checks the Owner Stop cutoff at available capacity (before=$beforeStop, forged=$forged, delayed=$delayed)", async ({ beforeStop, forged, delayed }) => {
+    const t = await queuedResetFixture(), { f, reset, wake, queued, deps, execution, queueDeps, queue } = t;
+    try {
+      const source = await run(f.runId);
+      const stoppedAt = new Date(reset.createdAt.getTime() + (beforeStop ? 1_000 : -1_000));
+      await db.update(heartbeatRuns).set({ finishedAt: delayed ? new Date(stoppedAt.getTime() + 60_000) : stoppedAt, resultJson: { ...source.resultJson,
+        cancellation: { ...(source.resultJson?.cancellation as Record<string, unknown>), recordedAt: stoppedAt.toISOString() },
+      } }).where(eq(heartbeatRuns.id, f.runId));
+      deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId);
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() })
+        .where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running")));
+      await db.update(agentWakeupRequests).set({ status: "queued" }).where(eq(agentWakeupRequests.id, wake.id));
+      if (forged) await db.update(heartbeatRuns).set({ contextSnapshot: { ...queued.contextSnapshot,
+        explicitUserContinuation: { previousRunId: f.runId, commentId: reset.id },
+      } }).where(eq(heartbeatRuns.id, queued.id));
+      const claimed = await queue.claimQueuedRun(await run(queued.id));
+      if (beforeStop) {
+        expect(claimed).toBeNull();
+        expect((await run(queued.id)).status).toBe("cancelled");
+      } else expect(claimed).toMatchObject({ id: queued.id, status: "running" });
+      expect(queueDeps.executeRun).not.toHaveBeenCalled();
+      expect(deps.enqueueWakeup).not.toHaveBeenCalled();
+    } finally { t.deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
+  });
+
+  it("admits a valid mixed-author receipt with available capacity after terminal cleanup", async () => {
+    const t = await ordinaryMixedQueuedFixture("system-deferred"), { f, queued, deps, execution, queue, queueDeps } = t;
+    try {
+      deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId);
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() })
+        .where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "running")));
+      expect(await queue.claimQueuedRun(await run(queued.id))).toMatchObject({ id: queued.id, status: "running" });
+      expect(queueDeps.executeRun).not.toHaveBeenCalled();
+    } finally { deps.activeRunExecutions.delete(f.runId); execution.finish(); adapterExecutionControls.delete(f.runId); }
   });
 
 });

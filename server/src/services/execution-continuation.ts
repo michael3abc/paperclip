@@ -570,7 +570,9 @@ export async function buildExecutionContinuation(input: {
   // A fresh Retry can have no preparation-continuation certificate. Its exact
   // terminal source still needs the inspect-before-repeat prompt; this marker
   // carries history only and grants no continuation authority.
-  const retrySource = retryWakeReasons.has(triggerReason) && sourceRunId
+  const automaticRetry = triggerReason === "transient_failure_retry"
+    && string(input.context.retryOfRunId) === sourceRunId;
+  const retrySource = (retryWakeReasons.has(triggerReason) || automaticRetry) && sourceRunId
     ? priorRuns.find(run => run.id === sourceRunId && ["failed", "interrupted", "timed_out", "cancelled"].includes(run.status))?.id
     : undefined;
   const interruptedRunId = explicitUserSource ?? (staleInterruptedSource ? undefined : interruptedSource) ?? retrySource ?? (lastTerminal && lastTerminal.status !== "succeeded" &&

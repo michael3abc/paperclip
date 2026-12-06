@@ -1445,9 +1445,9 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     f.deps.scheduleBoundedRetryForRun.mockResolvedValueOnce({ outcome: "not_scheduled", reason: "Fixture scheduler boundary", issueId: null });
     await f.completion.failRunSetup(f.setup(error, scenario === "started"));
     const failed = await read(f.run.id);
-    expect(failed).toMatchObject({ status: "failed", errorCode: scenario === "fresh" ? "remote_workspace_prepare_timeout" : "setup_failed" });
-    if (scenario === "fresh") {
-      expect(failed.resultJson).toMatchObject({ executionRecovery: { kind: "bootstrap", providerWorkStarted: false } });
+    expect(failed).toMatchObject({ status: "failed", errorCode: scenario !== "untrusted" ? "remote_workspace_prepare_timeout" : "setup_failed" });
+    if (scenario !== "untrusted") {
+      if (scenario === "fresh") expect(failed.resultJson).toMatchObject({ executionRecovery: { kind: "bootstrap", providerWorkStarted: false } });
       expect(f.deps.scheduleBoundedRetryForRun).toHaveBeenCalledWith(expect.objectContaining({ id: f.run.id }), f.agent);
     } else expect(f.deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
   });
@@ -1624,9 +1624,12 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     const [admitted] = await db.update(heartbeatRuns).set({ status: "running", executionStage: "preparing", startedAt: new Date() })
       .where(eq(heartbeatRuns.id, delivery.targetRunId!)).returning();
     f.deps.scheduleInteractionContinuationInfrastructureRetryIfEligible.mockImplementation(async run => {
-      await heartbeat.scheduleBoundedRetry(run.id, { now: new Date(), random: () => 0,
+      // Match the real callback: a scheduled child returns its outcome so the
+      // generic retry caller can see that this interaction already owns it.
+      const retry = await heartbeat.scheduleBoundedRetry(run.id, { now: new Date(), random: () => 0,
         retryReason: "interaction_continuation_infra_retry", wakeReason: "interaction_continuation_infra_retry", maxAttempts: 2 });
-      return null;
+      if (retry.outcome === "missing_run" || retry.outcome === "missing_agent") throw new Error("Answer retry fixture lost its source");
+      return retry;
     });
     f.deps.scheduleBoundedRetryForRun.mockResolvedValue({ outcome: "not_scheduled",
       reason: "Wrong retry owner fixture", issueId: issue.id });
@@ -1978,11 +1981,16 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     else expect(f.deps.scheduleBoundedRetryForRun).toHaveBeenCalledWith(expect.objectContaining({ id: f.run.id }), f.agent);
     // Stranded-work recovery owns scanned statuses; a retry owns the next step.
     if (scenario === "retried" || scenario === "in progress") { expect(actions).toHaveLength(0); return; }
-    expect(actions).toHaveLength(1);
-    expect(actions[0]).toMatchObject({ status: "active", ownerType: "board", cause: "remote_workspace_restore_failed",
-      kind: "stranded_assigned_issue", returnOwnerAgentId: f.agent.id });
-    expect(actions[0]!.evidence).toMatchObject({ runId: f.run.id, restoreFailure: failed.error });
-    expect(actions[0]!.nextAction).toContain("The saved version was kept");
+    // Transient exhaustion cannot impose a human hold; a deterministic refusal
+    // retains its named error and leaves the task with its existing owner.
+    expect(actions).toHaveLength(0);
+    expect((await db.select().from(issues).where(eq(issues.id, issue.id)))[0])
+      .toMatchObject({ status: "blocked", assigneeAgentId: f.agent.id });
+    expect(f.deps.releaseIssueExecutionAndPromote).toHaveBeenCalledOnce();
+    expect(f.deps.releaseIssueExecutionAndPromote).toHaveBeenCalledWith(
+      expect.objectContaining({ id: f.run.id, status: "failed", errorCode: "remote_workspace_restore_failed" }),
+      { suppressImmediateRecovery: false },
+    );
   });
 
   it("keeps an active recovery action that another writer created for the task", async () => {

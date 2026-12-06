@@ -5,6 +5,8 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   activityLog,
+  agentWakeupRequests,
+  issueComments,
   agents,
   approvals,
   budgetIncidents,
@@ -86,6 +88,7 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     await db.delete(issues);
     await db.delete(heartbeatRunEvents);
     await db.delete(heartbeatRuns);
+    await db.delete(agentWakeupRequests);
     await db.delete(projects);
     await db.delete(agents);
     await db.delete(companies);
@@ -1327,11 +1330,18 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
       expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0]!.status).toBe("backlog");
     });
 
-    it("still starts a comment wake on a backlog task", async () => {
+    it.each(["commentId", "wakeCommentId"])("still starts a comment wake on a backlog task: %s", async commentKey => {
       const { companyId, agentId } = await seedCompanyAndAgent();
       const issueId = randomUUID();
       await seedIssue({ companyId, issueId, assigneeAgentId: agentId, status: "backlog" });
-      const runId = await seedRun({ companyId, agentId, contextSnapshot: { issueId, wakeReason: "issue_commented", wakeCommentId: randomUUID() } });
+      const [comment] = await db.insert(issueComments).values({ companyId, issueId, authorType: "user",
+        authorUserId: "responsible-user", body: "Continue the backlog task." }).returning();
+      const runId = await seedRun({ companyId, agentId, contextSnapshot: { issueId, wakeReason: "issue_commented",
+        wakeCommentId: comment!.id, wakeCommentIds: [comment!.id] } });
+      const [wake] = await db.insert(agentWakeupRequests).values({ companyId, agentId, runId, status: "queued",
+        source: "on_demand", reason: "issue_commented", requestedByActorType: "user", requestedByActorId: "responsible-user",
+        payload: { issueId, [commentKey]: comment!.id } }).returning();
+      await db.update(heartbeatRuns).set({ wakeupRequestId: wake!.id }).where(eq(heartbeatRuns.id, runId));
       const adapter = createPostgresRunDispatchAdapter(db);
 
       expect(await adapter.cancelStaleQueuedRun({ companyId, runId, expectedStatus: "queued", now: new Date() }))

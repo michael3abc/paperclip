@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { agentWakeupRequests, heartbeatRuns, issueComments, issueRecoveryActions, type Db } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
 import { parseObject } from "../adapters/utils.js";
@@ -8,6 +8,7 @@ import { HttpError } from "../errors.js";
 import { buildExecutionContinuation } from "./execution-continuation.js";
 import { MAIN_BLOCKER_REASON, verifyMainBlockerRun } from "./recovery/main-blocker.js";
 import { verifyWorkspaceRecoveryWake, WORKSPACE_CREATOR_REASON } from "./recovery/workspace-creator.js";
+import { recordedUserStop, runStopPresentationJson, userStopBoundaryAt } from "./run-cancellation.js";
 
 const readNonEmptyString = (value: unknown) => typeof value === "string" && value.trim() ? value : null;
 
@@ -30,6 +31,41 @@ function runCommentIds(context: Record<string, unknown>) {
     if (Array.isArray(list)) for (const id of list) if (typeof id === "string" && id.trim()) ids.add(id);
   }
   return ids;
+}
+
+/** A terminal run releases resources, but cannot revive input cancelled by Stop.
+ * Page only relevant Stop records; a delayed final save must not hide a newer
+ * Stop request. Explicit continuations prove their own later authorization. */
+async function inputPostdatesUserStop(db: Db, run: typeof heartbeatRuns.$inferSelect,
+  issueId: string, context: Record<string, unknown>) {
+  const ids = [...runCommentIds(context)].filter(isUuidLike);
+  if (!ids.length) return false;
+  const [latest] = await db.select({ createdAt: issueComments.createdAt }).from(issueComments).where(and(
+    eq(issueComments.companyId, run.companyId), eq(issueComments.issueId, issueId),
+    inArray(issueComments.id, ids), isNull(issueComments.deletedAt),
+  )).orderBy(desc(issueComments.createdAt)).limit(1);
+  if (!latest) return false;
+  let before: { id: string; finishedAt: Date } | null = null;
+  for (;;) {
+    const stops: Array<Pick<typeof heartbeatRuns.$inferSelect, "id" | "status" | "finishedAt" | "resultJson">> = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status,
+      finishedAt: heartbeatRuns.finishedAt, resultJson: runStopPresentationJson(heartbeatRuns.resultJson),
+    }).from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, run.companyId), eq(heartbeatRuns.agentId, run.agentId),
+      or(eq(heartbeatRuns.issueId, issueId), eq(heartbeatRuns.nativeIssueId, issueId),
+        sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issueId}`),
+      inArray(heartbeatRuns.status, ["cancelled", "failed"]), gte(heartbeatRuns.finishedAt, latest.createdAt),
+      sql`${heartbeatRuns.resultJson}->'cancellation'->'initiator'->>'type' = 'user'`,
+      inArray(sql<string>`${heartbeatRuns.resultJson}->'cancellation'->>'source'`, ["operator", "queued_message"]),
+      before ? or(lt(heartbeatRuns.finishedAt, before.finishedAt),
+        and(eq(heartbeatRuns.finishedAt, before.finishedAt), lt(heartbeatRuns.id, before.id))) : undefined,
+    )).orderBy(desc(heartbeatRuns.finishedAt), desc(heartbeatRuns.id)).limit(32);
+    for (const stopped of stops) {
+      if (recordedUserStop(stopped) && userStopBoundaryAt(stopped)! >= latest.createdAt) return false;
+    }
+    if (stops.length < 32) return true;
+    const last = stops[stops.length - 1]!;
+    before = { id: last.id, finishedAt: last.finishedAt! };
+  }
 }
 
 /** True when `run` is an automatic transient retry whose comment input is a subset
@@ -61,6 +97,17 @@ export async function hasQueuedRunInputAuthority(db: Db, run: typeof heartbeatRu
     Boolean(readNonEmptyString(context.wakeCommentId) ?? readNonEmptyString(context.commentId));
   if (!originalMain && !workspaceNotice && !explicitRetry) {
     if (!hasComment) return true;
+    if (!await inputPostdatesUserStop(db, run, issueId, context)) {
+      if (typeof explicit.previousRunId !== "string" || !isUuidLike(explicit.previousRunId)) return false;
+      try {
+        await buildExecutionContinuation({ db, companyId: run.companyId, issueId, agentId: run.agentId,
+          runId: run.id, context, summary: null, exposeLowTrustRaw: false });
+      } catch (error) {
+        if (error instanceof Error && ["continuation_user_authorization_missing", "continuation_source_context_missing",
+          "continuation_task_ownership_changed"].includes(error.message)) return false;
+        throw error;
+      }
+    }
     if (await readQueuedCommentRunAuthority(db, run, issueId, {
       requireUnstarted: run.status === "queued",
       mode: context.explicitUserContinuation ? "saved_user_input" : "ordinary_input",
@@ -202,7 +249,7 @@ export async function readQueuedCommentRunAuthority(tx: Db, run: Pick<typeof hea
   const authors = new Map(comments.map(comment => [comment.id, author(comment)]));
   const recordedCommentIds = new Set([wake, ...adopted, ...coalesced].flatMap(receipt => {
     const recordedPayload = parseObject(receipt.payload), actorId = readNonEmptyString(receipt.requestedByActorId);
-    const recordedCommentId = readNonEmptyString(recordedPayload.commentId);
+    const recordedCommentId = readNonEmptyString(recordedPayload.commentId) ?? readNonEmptyString(recordedPayload.wakeCommentId);
     const commentAuthor = recordedCommentId ? authors.get(recordedCommentId) : undefined;
     return recordedPayload.issueId === issueId && actorId && recordedCommentId &&
       commentAuthor?.type === receipt.requestedByActorType && commentAuthor.id === actorId ? [recordedCommentId] : [];
