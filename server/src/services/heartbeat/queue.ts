@@ -1274,13 +1274,14 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     }
 
     const issueId = readNonEmptyString(context.issueId);
-    // Invalid saved input is refused even while capacity or cleanup keeps valid
-    // work queued. The dispatch port rechecks under the same issue/run locks.
+    // Ahead of capacity/cleanup, refuse only definite invalid input. Other
+    // staleness gates retain their original position below.
     if (issueId) {
       const staleness = await runDispatch.cancelStaleQueuedRun({
         runId: run.id,
         companyId: run.companyId,
         expectedStatus: "queued",
+        definiteInputOnly: true,
       });
       if (staleness.outcome === "cancelled" || staleness.outcome === "deferred") {
         applyRunDispatchPostCommitEffects(staleness.postCommitEffects);
@@ -1435,6 +1436,32 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         logger.info(
           { runId: run.id, issueId, unresolvedBlockerCount },
           "claimQueuedRun: cancelled blocked queued run",
+        );
+        return null;
+      }
+    }
+
+    if (issueId) {
+      const staleness = await runDispatch.cancelStaleQueuedRun({
+        runId: run.id,
+        companyId: run.companyId,
+        expectedStatus: "queued",
+      });
+      if (staleness.outcome === "cancelled" || staleness.outcome === "deferred") {
+        applyRunDispatchPostCommitEffects(staleness.postCommitEffects);
+        if (staleness.outcome === "cancelled" && staleness.errorCode !== "execution_reconciliation_required") {
+          await releaseIssueExecutionAndPromote(run, { suppressImmediateRecovery: true, deferredPostCommitEffects }).catch((err) => {
+            logger.warn({ err, runId: run.id, issueId }, "claimQueuedRun: new owner's wake will be promoted by recovery");
+          });
+        }
+        logger.info(
+          {
+            runId: run.id,
+            issueId,
+            outcome: staleness.outcome,
+            errorCode: staleness.outcome === "cancelled" ? staleness.errorCode : undefined,
+          },
+          "claimQueuedRun: withheld queued run at the execution gate",
         );
         return null;
       }

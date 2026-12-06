@@ -1,4 +1,4 @@
-import { hasQueuedRunInputAuthority, readValidCarrierInputsForRecovery } from "../../../services/issue-queued-comment-authority.js";
+import { readQueuedRunInputAuthority, readQueuedRunInputInvalidity, readValidCarrierInputsForRecovery } from "../../../services/issue-queued-comment-authority.js";
 import { notifyExecutionRunWork } from "../../../services/execution-control-notifications.js";
 import { notifyDeferredExecutionWork, notifyDeferredWakesForIssue } from "../../../services/deferred-execution-notifications.js";
 import { hasRequiredWorkspaceRecovery } from "../../../services/workspace-restore-recovery-state.js";
@@ -1436,6 +1436,12 @@ export function createPostgresRunDispatchAdapter(
     return Boolean(closed);
   }
 
+  function invalidInputDecision(issueId: string, reason: string) {
+    return { stale: true as const, errorCode: "queued_input_authority_invalid" as const,
+      reason: "Saved input is definitely invalid. This queued input was not dispatched.",
+      details: { issueId, reason } };
+  }
+
   async function decideCurrentRunStaleness(tx: Db, run: HeartbeatRun, now: Date, publications?: ActivityPublication[]) {
     const contextSnapshot = parseObject(run.contextSnapshot);
     const issueId = readNonEmptyString(contextSnapshot.issueId);
@@ -1472,19 +1478,16 @@ export function createPostgresRunDispatchAdapter(
         details: { issueId, sourceRunId: retrySourceId, supersedingCommentId },
       } };
     }
-    // Input authority survives removal of cleanup admission. Empty adoption
-    // lists (including adopted Retry receipts) are not comment input; single comments still need
-    // their own receipt and proof this queued turn has never been delivered.
-    if (!await hasQueuedRunInputAuthority(tx, run, issueId)) {
-      // Releasing an old execution's gates grants no authority over its input.
-      // Reject this receipt without creating a reconciliation hold or borrowing
-      // another person's/company's receipt. Fresh authorized input stays usable.
-      return { issueId, facts: null, executionBlocker: null, decision: { stale: true as const,
-        errorCode: "queued_input_authority_invalid" as const,
-        reason: "Saved input authority could not be verified. This queued input was not dispatched.",
-        details: { issueId, reason: "input_authority_invalid" },
-      } };
-    }
+    const inputAuthority = await readQueuedRunInputAuthority(tx, run, issueId);
+    if (inputAuthority.state === "invalid") return {
+      issueId, facts: null, executionBlocker: null, decision: invalidInputDecision(issueId, inputAuthority.reason),
+    };
+    if (inputAuthority.state === "unknown") await appendHeartbeatRunEvent(tx, {
+      companyId: run.companyId, runId: run.id, agentId: run.agentId,
+      eventType: "lifecycle", stream: "system", level: "warn",
+      message: "Saved input authority could not be verified; continuing under liveness-first",
+      payload: { issueId, reason: inputAuthority.reason },
+    });
     if (typeof contextSnapshot.workspaceReconstructionActionId === "string") {
       try {
         await validateReconstructedWorkspaceDispatch(tx, run);
@@ -1611,6 +1614,13 @@ export function createPostgresRunDispatchAdapter(
   ): Promise<CancelStaleQueuedRunOutcome> {
     const cancelLockedRun = async (tx: Db, run: HeartbeatRun, publications: ActivityPublication[]) => {
       if (run.status !== input.expectedStatus) return { outcome: "lost_race" as const };
+      if (input.definiteInputOnly) {
+        const issueId = readNonEmptyString(parseObject(run.contextSnapshot).issueId);
+        const invalid = issueId ? await readQueuedRunInputInvalidity(tx, run, issueId) : null;
+        return invalid && issueId
+          ? cancelStaleRunInTx(tx, run, issueId, invalidInputDecision(issueId, invalid.reason), input.expectedStatus, input.now)
+          : { outcome: "not_stale" as const };
+      }
       const { issueId, facts, decision, executionBlocker } = await decideCurrentRunStaleness(tx, run, input.now, publications);
       if (!decision.stale || !issueId) {
         if (input.expectedStatus === "queued" && facts?.isInteractionWake) {

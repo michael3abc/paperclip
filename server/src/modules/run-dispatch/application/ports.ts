@@ -36,6 +36,7 @@ export type PromoteOrCancelDueRetryInput = {
 };
 
 export type CancelStaleQueuedRunInput = {
+  definiteInputOnly?: boolean;
   runId: string;
   companyId: string;
   now: Date;

@@ -77,17 +77,27 @@ or its wake; the existing running-row path is unchanged.
 Saved-message recovery follows the same rule: a terminal native source does not
 need a committed finalization record. Preserve missing or failed finalization
 evidence while the next authorized input passes normal admission.
-Gate release does not authorize saved input. Queue claim and provider dispatch
-verify each comment's company, agent, issue, actor namespace and durable receipt,
-including coalesced inputs. Invalid input is cancelled with
-`queued_input_authority_invalid`, without a reconciliation hold or an automatic
-retry. A system-owned carrier can carry human input only when each comment has
-its own saved human receipt; the carrier and comment-ID arrays grant no input
-authority. Cancelling an invalid unstarted carrier atomically saves its valid
-human inputs with their source-receipt provenance. The deferred worker admits
-those inputs normally, independently of the invalid/deleted input, exactly once.
-A fresh authorized message retains normal admission; uncertainty about
-the outcome of an authorized prior turn retains the liveness-first resend policy.
+Queue claim and provider dispatch distinguish missing evidence from definite
+invalid input (HOM-1003 main decision, 2026-12-06). Missing, mismatched-actor or
+terminal receipts are unknown: log `Saved input authority could not be verified;
+continuing under liveness-first`, then retain ordinary admission and dispatch.
+This includes system card notices, Owner question answers carried by an agent,
+cross-agent comments, provider-limit retries and mixed carriers. Do not require
+a separate human receipt for these established producer shapes.
+Only persisted invalidity cancels with `queued_input_authority_invalid`: a
+referenced comment is deleted or belongs to another company/issue, a run or
+referenced wake names another company/agent/issue, the primary wake is bound to
+another run, or the input is
+older than a recorded Owner Stop without its own explicit continuation authority.
+Source wake IDs are historical provenance and may retain an earlier retry run;
+only the primary wake claims the carrier's current run binding. Source receipt
+company, agent and issue scope still apply. Missing records alone do not prove
+a scope mismatch. The early queue check applies
+only these definite-invalid predicates; other gates retain their original position.
+Cancelling an invalid unstarted carrier atomically saves independently receipted
+human inputs with their source provenance for normal, exactly-once admission.
+Unknown receipts add no hold and do not relax pause, budget, review, assignment,
+Stop or retained-file protection.
 Ordinary queued comments must include a message after the user's recorded Stop
 request, even after cleanup holds have disappeared. Compare the request time,
 not delayed workspace-finalization time; an explicit continuation retains its

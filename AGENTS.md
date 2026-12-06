@@ -34,6 +34,8 @@ Gate release grants no input authority: each saved comment needs its own receipt
 (invalid input cancels without a hold or retry; pre-Stop input is never replayed).
 Unsafe archives and retained unsaved files keep their scoped file hold until
 verified repair, completed recovery or a fresh-workspace readiness receipt.
+Missing input receipts are unknown: warn and dispatch under ordinary admission;
+only persisted scope/deletion or Owner Stop evidence cancels input (HOM-1003).
 See `docs/agents/execution-semantics.md` for retry and input rules.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.

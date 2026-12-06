@@ -16,7 +16,7 @@ import { notifyIssueRecovery } from "../services/issue-recovery-notifications.js
 import { idleWorkSnapshot } from "../services/task-admission.js";
 import type { WakeupOptions } from "../services/heartbeat/run-preparation.js";
 import { createPostgresRunDispatchAdapter } from "../modules/run-dispatch/adapters/postgres.js";
-import { hasQueuedRunInputAuthority } from "../services/issue-queued-comment-authority.js";
+import { readQueuedRunInputAuthority } from "../services/issue-queued-comment-authority.js";
 
 describe("original main blocker delivery", () => {
   let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>, db: ReturnType<typeof createDb>;
@@ -159,10 +159,10 @@ describe("original main blocker delivery", () => {
           wakeCommentIds: [notice.commentId, comment.id] } }).where(eq(heartbeatRuns.id, run.id));
       }
       const [current] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
-      expect(await db.transaction(tx => hasQueuedRunInputAuthority(tx as unknown as typeof db, current, f.conversationId)))
-        .toBe(fault === "valid");
-      // Liveness-first (Owner 2026-11-13): unverifiable input authority is logged,
-      // not cancelled, at the stale-queued gate; the claim-time check refuses it.
+      expect(await db.transaction(tx => readQueuedRunInputAuthority(tx as unknown as typeof db, current, f.conversationId)))
+        .toMatchObject({ state: "unknown" });
+      // HOM-1003 main correction: missing notice/actor proof is unknown;
+      // only definite scope, deletion or Owner Stop evidence cancels input.
       expect(await createPostgresRunDispatchAdapter(db).cancelStaleQueuedRun({
         companyId: f.companyId, runId: run.id, expectedStatus: "queued", now: new Date(),
       })).toMatchObject({ outcome: "not_stale" });
@@ -394,7 +394,7 @@ describe("original main blocker delivery", () => {
         expect(idleWorkSnapshot().active).toBe(0); expect(coordinator.nextWakeAt()).toBeNull(); }, { timeout: 5000 });
       const queries: string[] = [], debug = db.$client.options.debug;
       db.$client.options.debug = (_id, query) => { queries.push(query); };
-      try { await new Promise(resolve => setTimeout(resolve, 1200)); expect(queries).toEqual([]); }
+      try { await new Promise(resolve => setTimeout(resolve, 1200)); expect(queries).toEqual([]); } // test-budget:allow-sleep: bounded real-clock idle-coordinator soak verifies no database polling.
       finally { db.$client.options.debug = debug; }
       expect(errors).toEqual([]);
     } finally { await work.stop(); await coordinator.stop(); }

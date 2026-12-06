@@ -3,7 +3,7 @@ import { deliveredQueuedCommentIds } from "../queued-comment-delivery.js";
 import { contextCompactionService } from "../context-compaction.js";
 import { claimNativeSessionResumptions } from "../native-runtime/native-finalization-reconciler.js";
 import type { Db } from "@paperclipai/db";
-import { authUsers, agents, agentTaskSessions, agentWakeupRequests, budgetIncidents, budgetPolicies, caseHandoffs, cases, chatCompletionDeliveries, companies, companyMemberships, costEvents, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, environmentLeases, heartbeatRuns, issueComments, issueRecoveryActions, issueThreadInteractions, issues, nativeRunFinalizations, projects, routines, routineRuns } from "@paperclipai/db";
+import { authUsers, agents, agentTaskSessions, agentWakeupRequests, budgetIncidents, budgetPolicies, caseHandoffs, cases, chatCompletionDeliveries, companies, companyMemberships, costEvents, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, environmentLeases, heartbeatRuns, heartbeatRunEvents, issueComments, issueRecoveryActions, issueThreadInteractions, issues, nativeRunFinalizations, projects, routines, routineRuns } from "@paperclipai/db";
 import { eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveExternalTestDatabaseUrl } from "../../__tests__/helpers/external-test-database.js";
@@ -729,6 +729,85 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     },
   );
 
+  it.each(["interaction_pending", "interaction_answer", "other_agent", "provider_limit_retry", "mixed_container", "retry_sources"] as const)(
+    "dispatches a production carrier without matching human receipts: %s", async shape => {
+      const f = await fixture("queued"), deps = callbacks(db);
+      deps.getAgent.mockResolvedValue(f.agent);
+      const [sender] = await db.insert(agents).values({ companyId: f.company.id, name: "Sender", adapterType: "process" }).returning();
+      const userId = randomUUID();
+      await db.insert(authUsers).values({ id: userId, name: "Owner", email: userId + "@example.test", createdAt: new Date(), updatedAt: new Date() });
+      await db.insert(companyMemberships).values({ companyId: f.company.id, principalType: "user", principalId: userId, status: "active", membershipRole: "owner" });
+      await db.update(companies).set({ defaultResponsibleUserId: userId }).where(eq(companies.id, f.company.id));
+      const authorType = shape === "interaction_pending" ? "system" : ["other_agent", "mixed_container"].includes(shape) ? "agent" : "user";
+      const [comment] = await db.insert(issueComments).values({ companyId: f.company.id, issueId: f.issue.id,
+        authorType, authorUserId: authorType === "user" ? userId : null,
+        authorAgentId: authorType === "agent" ? sender.id : null, body: "Saved production input" }).returning();
+      let retryOfRunId: string | null = null;
+      let historicalSources: string[] = [];
+      if (shape === "retry_sources") {
+        const [source] = await db.insert(heartbeatRuns).values({ companyId: f.company.id, agentId: f.agent.id,
+          status: "failed", finishedAt: new Date(), contextSnapshot: { issueId: f.issue.id, wakeCommentIds: [comment.id] } }).returning();
+        const [receipt] = await db.insert(agentWakeupRequests).values({ companyId: f.company.id, agentId: f.agent.id,
+          source: "on_demand", status: "coalesced", runId: source.id, requestedByActorType: "user", requestedByActorId: userId,
+          payload: { issueId: f.issue.id, commentId: comment.id } }).returning();
+        historicalSources = [receipt.id]; retryOfRunId = source.id;
+        await db.update(heartbeatRuns).set({ contextSnapshot: { ...source.contextSnapshot, queuedCommentSourceWakeIds: historicalSources } })
+          .where(eq(heartbeatRuns.id, source.id));
+      }
+      const reason = shape === "retry_sources" ? "transient_failure_retry"
+        : shape === "provider_limit_retry" ? shape : shape === "interaction_pending" ? shape : "issue_commented";
+      await db.update(agentWakeupRequests).set({ status: "queued", runId: f.run.id, reason,
+        source: "automation", triggerDetail: "system",
+        requestedByActorType: shape === "mixed_container" ? "user" : ["provider_limit_retry", "retry_sources"].includes(shape) ? "system" : "agent",
+        requestedByActorId: shape === "mixed_container" ? userId
+          : ["provider_limit_retry", "retry_sources"].includes(shape) ? null : shape === "other_agent" ? f.agent.id : sender.id,
+        payload: { issueId: f.issue.id, ...(["provider_limit_retry", "retry_sources"].includes(shape) ? {} : { commentId: comment.id }) },
+      }).where(eq(agentWakeupRequests.id, f.wake.id));
+      const [run] = await db.update(heartbeatRuns).set({ invocationSource: "automation", triggerDetail: "system", retryOfRunId, contextSnapshot: { issueId: f.issue.id, wakeReason: reason,
+        ...(historicalSources.length ? { queuedCommentSourceWakeIds: historicalSources } : {}),
+        ...(shape === "interaction_answer" ? { source: "issue.interaction.respond" } : {}),
+        wakeCommentId: comment.id, wakeCommentIds: [comment.id] },
+      }).where(eq(heartbeatRuns.id, f.run.id)).returning();
+      expect(await createHeartbeatQueue(db, deps).claimQueuedRun(run)).toMatchObject({ id: run.id, status: "running" });
+      expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id)))[0]).toMatchObject({ status: "running", errorCode: null });
+      expect((await db.select().from(heartbeatRunEvents).where(eq(heartbeatRunEvents.runId, run.id)))
+        .filter(event => event.message === "Saved input authority could not be verified; continuing under liveness-first"))
+        .toHaveLength(1);
+      expect(deps.executeRun).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps an unknown-receipt carrier queued while agent capacity is full", async () => {
+    const f = await fixture("queued"), deps = callbacks(db), userId = randomUUID();
+    const [capacityAgent] = await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } })
+      .where(eq(agents.id, f.agent.id)).returning();
+    deps.getAgent.mockResolvedValue(capacityAgent);
+    await db.insert(authUsers).values({ id: userId, name: "Owner", email: userId + "@example.test", createdAt: new Date(), updatedAt: new Date() });
+    await db.insert(companyMemberships).values({ companyId: f.company.id, principalType: "user", principalId: userId, status: "active", membershipRole: "owner" });
+    await db.update(companies).set({ defaultResponsibleUserId: userId }).where(eq(companies.id, f.company.id));
+    const [busy] = await db.insert(heartbeatRuns).values({ companyId: f.company.id, agentId: f.agent.id,
+      status: "running", startedAt: new Date() }).returning();
+    const [capacityWake] = await db.update(agentWakeupRequests).set({ status: "queued", runId: f.run.id,
+      payload: { issueId: f.issue.id } }).where(eq(agentWakeupRequests.id, f.wake.id)).returning();
+    const [run] = await db.update(heartbeatRuns).set({ contextSnapshot: { issueId: f.issue.id,
+      wakeReason: "provider_limit_retry", wakeCommentIds: [randomUUID()] },
+    }).where(eq(heartbeatRuns.id, f.run.id)).returning();
+    expect(await createHeartbeatQueue(db, deps).claimQueuedRun(run)).toBeNull();
+    const [capacityAfter] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
+    // Persisting the one unknown-receipt warning advances the event sequence
+    // and updatedAt; every execution/queue field stays unchanged.
+    expect(capacityAfter).toEqual({ ...run, nextEventSeq: run.nextEventSeq + 1, updatedAt: expect.any(Date) });
+    expect(capacityAfter.updatedAt.getTime()).toBeGreaterThanOrEqual(run.updatedAt.getTime());
+    expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.wake.id)))[0]).toEqual(capacityWake);
+    expect((await db.select().from(heartbeatRunEvents).where(eq(heartbeatRunEvents.runId, run.id)))
+      .map(event => ({ level: event.level, message: event.message }))).toEqual([
+        { level: "warn", message: "Saved input authority could not be verified; continuing under liveness-first" },
+      ]);
+    await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, busy.id));
+    expect(await createHeartbeatQueue(db, deps).claimQueuedRun(capacityAfter)).toMatchObject({ id: run.id, status: "running" });
+    expect(deps.executeRun).not.toHaveBeenCalled();
+  });
+
   async function mainWorkerFixture(maxConcurrentWorkers: number | null = 1) {
     const userId = randomUUID();
     await db.insert(authUsers).values({ id: userId, name: "Owner", email: userId + "@example.test", createdAt: new Date(), updatedAt: new Date() });
@@ -1359,22 +1438,25 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
     deps.canStartNewExternalBotWork.mockResolvedValue(true);
     const claimed = await queue.claimQueuedRun(scanned);
     if (scenario === "delete-old" || scenario === "delete-new" || scenario === "system-primary-unreceipted") {
-      expect(claimed).toBeNull();
+      const retainedCarrier = scenario === "system-primary-unreceipted";
+      if (retainedCarrier) expect(claimed).toMatchObject({ id: scanned.id, status: "running" });
+      else expect(claimed).toBeNull();
       expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, scanned.id)))[0])
-        .toMatchObject({ status: "cancelled", errorCode: "queued_input_authority_invalid", startedAt: null });
+        .toMatchObject({ status: retainedCarrier ? "running" : "cancelled",
+          errorCode: retainedCarrier ? null : "queued_input_authority_invalid", startedAt: retainedCarrier ? expect.any(Date) : null });
       const incomingReceipt = accepted.find(row => row.payload?.commentId === newComment.id)!;
       expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, incomingReceipt.id)))[0])
         .toMatchObject({ status: "coalesced", runId: f.run.id });
       expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, f.wake.id)))[0])
-        .toMatchObject({ status: "skipped", runId: f.run.id });
-      const validIds = [scenario === "delete-new" ? oldComment.id : newComment.id];
+        .toMatchObject({ status: retainedCarrier ? "claimed" : "skipped", runId: f.run.id });
+      const validIds = retainedCarrier ? [oldComment.id, newComment.id] : [scenario === "delete-new" ? oldComment.id : newComment.id];
       deps.canStartNewExternalBotWork.mockResolvedValue(false);
       await queue.resumeDeferredExecutionReceipts({ companyId: f.company.id });
       await queue.resumeDeferredExecutionReceipts({ companyId: f.company.id });
       const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.company.id));
-      const successors = runs.filter(run => run.id !== scanned.id);
+      const successors = runs.filter(run => retainedCarrier ? run.id === scanned.id : run.id !== scanned.id);
       expect(successors).toHaveLength(1);
-      expect(successors[0]).toMatchObject({ status: "queued", contextSnapshot: { wakeCommentIds: validIds } });
+      expect(successors[0]).toMatchObject({ status: retainedCarrier ? "running" : "queued", contextSnapshot: { wakeCommentIds: validIds } });
       deps.canStartNewExternalBotWork.mockResolvedValue(true);
       expect(await queue.claimQueuedRun(successors[0])).toMatchObject({ id: successors[0].id,
         status: "running", contextSnapshot: { wakeCommentIds: validIds } });
@@ -1387,7 +1469,7 @@ describe.skipIf(!support.supported)("heartbeat queue database wiring", () => {
       expect(await deliveredQueuedCommentIds(db, { companyId: f.company.id, issueId: f.issue.id,
         agentId: f.agent.id, commentIds: [oldComment.id, newComment.id] })).toEqual(new Set(validIds));
       await queue.resumeDeferredExecutionReceipts({ companyId: f.company.id });
-      expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.company.id))).toHaveLength(2);
+      expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.company.id))).toHaveLength(retainedCarrier ? 1 : 2);
       expect(deps.executeRun).not.toHaveBeenCalled();
       return;
     }

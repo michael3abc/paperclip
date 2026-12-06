@@ -50,6 +50,7 @@ export function createPromoteDueScheduledRetries(deps: {
 
 export function createCancelStaleQueuedRun(deps: { writer: RunDispatchWriter }) {
   return (input: {
+    definiteInputOnly?: boolean;
     runId: string;
     companyId: string;
     expectedStatus: "queued" | "running";

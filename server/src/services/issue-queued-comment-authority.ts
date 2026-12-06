@@ -1,24 +1,13 @@
 import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
-import { agentWakeupRequests, heartbeatRuns, issueComments, issueRecoveryActions, type Db } from "@paperclipai/db";
+import { agentWakeupRequests, heartbeatRuns, issueComments, type Db } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
 import { parseObject } from "../adapters/utils.js";
 import { queuedCommentIdsFromRunContext } from "./issue-queued-comment-queue.js";
 import { noRetainedExecutionPredicate } from "./pre-dispatch-execution-evidence.js";
-import { HttpError } from "../errors.js";
 import { buildExecutionContinuation } from "./execution-continuation.js";
-import { MAIN_BLOCKER_REASON, verifyMainBlockerRun } from "./recovery/main-blocker.js";
-import { verifyWorkspaceRecoveryWake, WORKSPACE_CREATOR_REASON } from "./recovery/workspace-creator.js";
 import { recordedUserStop, runStopPresentationJson, userStopBoundaryAt } from "./run-cancellation.js";
 
 const readNonEmptyString = (value: unknown) => typeof value === "string" && value.trim() ? value : null;
-
-function onlyRecordedComment(context: Record<string, unknown>, commentId: string) {
-  return ["wakeCommentId", "commentId", "latestCommentId"].every(key =>
-    context[key] === undefined || context[key] === commentId) &&
-    ["wakeCommentIds", "commentIds"].every(key => context[key] === undefined ||
-      (Array.isArray(context[key]) && context[key].every(id => id === commentId))) &&
-    (context.wakeCommentId === commentId || context.commentId === commentId);
-}
 
 function runCommentIds(context: Record<string, unknown>) {
   const ids = new Set(queuedCommentIdsFromRunContext(context));
@@ -37,14 +26,14 @@ function runCommentIds(context: Record<string, unknown>) {
  * Page only relevant Stop records; a delayed final save must not hide a newer
  * Stop request. Explicit continuations prove their own later authorization. */
 async function inputPostdatesUserStop(db: Db, run: typeof heartbeatRuns.$inferSelect,
-  issueId: string, context: Record<string, unknown>) {
+  issueId: string, context: Record<string, unknown>, at?: Date) {
   const ids = [...runCommentIds(context)].filter(isUuidLike);
-  if (!ids.length) return false;
+  if (!ids.length) return null;
   const [latest] = await db.select({ createdAt: issueComments.createdAt }).from(issueComments).where(and(
     eq(issueComments.companyId, run.companyId), eq(issueComments.issueId, issueId),
     inArray(issueComments.id, ids), isNull(issueComments.deletedAt),
   )).orderBy(desc(issueComments.createdAt)).limit(1);
-  if (!latest) return false;
+  if (!latest) return null;
   let before: { id: string; finishedAt: Date } | null = null;
   for (;;) {
     const stops: Array<Pick<typeof heartbeatRuns.$inferSelect, "id" | "status" | "finishedAt" | "resultJson">> = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status,
@@ -60,7 +49,8 @@ async function inputPostdatesUserStop(db: Db, run: typeof heartbeatRuns.$inferSe
         and(eq(heartbeatRuns.finishedAt, before.finishedAt), lt(heartbeatRuns.id, before.id))) : undefined,
     )).orderBy(desc(heartbeatRuns.finishedAt), desc(heartbeatRuns.id)).limit(32);
     for (const stopped of stops) {
-      if (recordedUserStop(stopped) && userStopBoundaryAt(stopped)! >= latest.createdAt) return false;
+      const boundary = userStopBoundaryAt(stopped);
+      if (recordedUserStop(stopped) && boundary && (!at || boundary <= at) && boundary >= latest.createdAt) return false;
     }
     if (stops.length < 32) return true;
     const last = stops[stops.length - 1]!;
@@ -68,127 +58,85 @@ async function inputPostdatesUserStop(db: Db, run: typeof heartbeatRuns.$inferSe
   }
 }
 
-/** True when `run` is an automatic transient retry whose comment input is a subset
- * of its source run's comment input for the same company, agent and issue. */
-export async function retryCarriesSourceComments(db: Db, run: typeof heartbeatRuns.$inferSelect, issueId: string,
-  context: Record<string, unknown> = parseObject(run.contextSnapshot)) {
-  if (!run.retryOfRunId || context.wakeReason !== "transient_failure_retry") return false;
-  const [source] = await db.select({ contextSnapshot: heartbeatRuns.contextSnapshot }).from(heartbeatRuns).where(and(
-    eq(heartbeatRuns.companyId, run.companyId), eq(heartbeatRuns.agentId, run.agentId), eq(heartbeatRuns.id, run.retryOfRunId),
-  ));
-  if (!source) return false;
-  const sourceContext = parseObject(source.contextSnapshot);
-  if (sourceContext.issueId !== issueId) return false;
-  const carried = runCommentIds(context), admitted = runCommentIds(sourceContext);
-  return carried.size > 0 && [...carried].every(id => admitted.has(id));
-}
+export type QueuedInputAuthority =
+  | { state: "invalid"; reason: string }
+  | { state: "verified" | "unknown"; reason: string };
 
-/** A scheduler/system label never grants input authority. These server-owned
- * notice lanes and bounded explicit retries need their exact durable receipt;
- * ordinary saved-user recovery remains human-only. Caller holds run/issue. */
-export async function hasQueuedRunInputAuthority(db: Db, run: typeof heartbeatRuns.$inferSelect, issueId: string) {
+/** Missing receipts are unknown under liveness-first. Only persisted scope,
+ * deletion or Owner Stop evidence can prove input invalid. This read-only
+ * classifier is shared by queue admission, dispatch and historical replay.
+ * Only historical replay supplies an `at` cutoff; every persisted Owner Stop
+ * is authoritative at runtime, including when host clocks differ. */
+export async function readQueuedRunInputInvalidity(db: Db, run: typeof heartbeatRuns.$inferSelect,
+  issueId: string, at?: Date): Promise<Extract<QueuedInputAuthority, { state: "invalid" }> | null> {
   const context = parseObject(run.contextSnapshot);
-  const explicit = parseObject(context.explicitUserContinuation);
-  const originalMain = context.mainBlockerActionId !== undefined || context.wakeReason === MAIN_BLOCKER_REASON;
-  const workspaceNotice = context.wakeReason === WORKSPACE_CREATOR_REASON;
-  const explicitRetry = Boolean(context.explicitUserContinuation && run.retryOfRunId &&
-    context.wakeReason === "transient_failure_retry");
-  const hasComment = queuedCommentIdsFromRunContext(context).length > 0 ||
-    Boolean(readNonEmptyString(context.wakeCommentId) ?? readNonEmptyString(context.commentId));
-  if (!originalMain && !workspaceNotice && !explicitRetry) {
-    if (!hasComment) return true;
-    if (!await inputPostdatesUserStop(db, run, issueId, context)) {
-      if (typeof explicit.previousRunId !== "string" || !isUuidLike(explicit.previousRunId)) return false;
-      try {
-        await buildExecutionContinuation({ db, companyId: run.companyId, issueId, agentId: run.agentId,
-          runId: run.id, context, summary: null, exposeLowTrustRaw: false });
-      } catch (error) {
-        if (error instanceof Error && ["continuation_user_authorization_missing", "continuation_source_context_missing",
-          "continuation_task_ownership_changed"].includes(error.message)) return false;
-        throw error;
-      }
-    }
-    if (await readQueuedCommentRunAuthority(db, run, issueId, {
-      requireUnstarted: run.status === "queued",
-      mode: context.explicitUserContinuation ? "saved_user_input" : "ordinary_input",
-    })) return true;
-    // Liveness-first (Owner 2026-11-13): an automatic transient retry is woken by
-    // the system, so its own wake never carries user/agent comment authority. It
-    // may re-carry exactly the comments its source run carried; the source was
-    // admitted with them. Without this, every retry of a comment-triggered run
-    // was refused forever as execution_reconciliation_required.
-    return retryCarriesSourceComments(db, run, issueId, context);
+  const invalid = (reason: string) => ({ state: "invalid" as const, reason });
+  if ([run.issueId, run.nativeIssueId, readNonEmptyString(context.issueId)]
+    .some(id => id !== null && id !== issueId)) return invalid("run_issue_mismatch");
+  const sourceIds = Array.isArray(context.queuedCommentSourceWakeIds)
+    ? context.queuedCommentSourceWakeIds.filter((id): id is string => typeof id === "string" && isUuidLike(id)) : [];
+  const wakeIds = [...new Set([...(run.wakeupRequestId ? [run.wakeupRequestId] : []), ...sourceIds])];
+  const wakes = wakeIds.length ? await db.select({ id: agentWakeupRequests.id, companyId: agentWakeupRequests.companyId,
+    agentId: agentWakeupRequests.agentId, runId: agentWakeupRequests.runId,
+    issueId: sql<string | null>`${agentWakeupRequests.payload}->>'issueId'`,
+  }).from(agentWakeupRequests).where(or(inArray(agentWakeupRequests.id, wakeIds),
+    and(eq(agentWakeupRequests.status, "coalesced"), or(eq(agentWakeupRequests.runId, run.id),
+      inArray(sql<string>`${agentWakeupRequests.payload}->>'coalescedIntoWakeupRequestId'`, wakeIds))),
+  )) : [];
+  for (const wake of wakes) {
+    if (wake.companyId !== run.companyId) return invalid("wake_company_mismatch");
+    if (wake.agentId !== run.agentId) return invalid("wake_agent_mismatch");
+    // Source receipts describe provenance, including earlier retry runs. Only
+    // the primary wake claims to be this carrier's current run binding.
+    if (wake.id === run.wakeupRequestId && wake.runId !== null && wake.runId !== run.id)
+      return invalid("wake_run_mismatch");
+    const wakeIssueId = readNonEmptyString(wake.issueId);
+    if (wakeIssueId && wakeIssueId !== issueId) return invalid("wake_issue_mismatch");
   }
-  if (!run.wakeupRequestId) return false;
-  if (run.status === "queued") {
-    const [unstarted] = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
-      eq(heartbeatRuns.companyId, run.companyId), eq(heartbeatRuns.id, run.id), noRetainedExecutionPredicate(),
-    ));
-    if (!unstarted) return false;
+  const ids = [...runCommentIds(context)].filter(isUuidLike);
+  const comments = ids.length ? await db.select({ companyId: issueComments.companyId,
+    issueId: issueComments.issueId, deletedAt: issueComments.deletedAt }).from(issueComments)
+    .where(inArray(issueComments.id, ids)) : [];
+  for (const comment of comments) {
+    if (comment.companyId !== run.companyId) return invalid("comment_company_mismatch");
+    if (comment.issueId !== issueId) return invalid("comment_issue_mismatch");
+    if (comment.deletedAt) return invalid("comment_deleted");
   }
-  const [wake] = await db.select().from(agentWakeupRequests).where(and(
-    eq(agentWakeupRequests.companyId, run.companyId), eq(agentWakeupRequests.agentId, run.agentId),
-    eq(agentWakeupRequests.id, run.wakeupRequestId), eq(agentWakeupRequests.runId, run.id),
-    eq(agentWakeupRequests.requestedByActorType, "system"), inArray(agentWakeupRequests.status, ["queued", "claimed"]),
-  )).for("update");
-  if (!wake || wake.payload?.issueId !== issueId || wake.reason !== context.wakeReason) return false;
-  try {
-    if (explicitRetry) {
-      if (wake.requestedByActorId !== null || wake.source !== "automation" ||
-          wake.payload.retryOfRunId !== run.retryOfRunId || wake.payload.retryReason !== "transient_failure" ||
-          explicit.previousRunId !== run.retryOfRunId || typeof explicit.commentId !== "string" ||
-          !onlyRecordedComment(context, explicit.commentId)) return false;
-      const [receipt] = await db.select().from(issueRecoveryActions).where(and(
-        eq(issueRecoveryActions.companyId, run.companyId), eq(issueRecoveryActions.sourceIssueId, issueId),
-        eq(issueRecoveryActions.status, "resolved"), eq(issueRecoveryActions.cause, "explicit_user_continuation_retry"),
-        eq(issueRecoveryActions.fingerprint, run.id),
-      ));
-      const authorization = parseObject(receipt?.evidence.explicitUserContinuation);
-      if (authorization.runId !== run.id || authorization.previousRunId !== run.retryOfRunId ||
-          authorization.commentId !== explicit.commentId ||
-          parseObject(authorization.automaticRetry).sourceRunId !== run.retryOfRunId) return false;
-      await buildExecutionContinuation({ db, companyId: run.companyId, issueId, agentId: run.agentId, runId: run.id,
-        context, summary: null, exposeLowTrustRaw: false });
-      return true;
+  if (ids.length && await inputPostdatesUserStop(db, run, issueId, context, at) === false) {
+    const explicit = parseObject(context.explicitUserContinuation);
+    if (typeof explicit.previousRunId !== "string" || !isUuidLike(explicit.previousRunId))
+      return invalid("input_before_owner_stop");
+    try {
+      await buildExecutionContinuation({ db, companyId: run.companyId, issueId, agentId: run.agentId,
+        runId: run.id, context, summary: null, exposeLowTrustRaw: false });
+    } catch (error) {
+      if (error instanceof Error && ["continuation_user_authorization_missing", "continuation_source_context_missing",
+        "continuation_task_ownership_changed"].includes(error.message)) return invalid("input_before_owner_stop");
+      throw error;
     }
-    let commentId: string, generation: number;
-    if (originalMain) {
-      const notice = await verifyMainBlockerRun(db, run);
-      if (!notice) return false;
-      commentId = notice.commentId; generation = notice.conversationGeneration!;
-    } else {
-      const actionId = context.recoveryActionId;
-      if (typeof actionId !== "string" || !isUuidLike(actionId) || wake.payload.recoveryActionId !== actionId) return false;
-      const { state } = await verifyWorkspaceRecoveryWake(db, { companyId: run.companyId, issueId, agentId: run.agentId,
-        actorType: wake.requestedByActorType ?? undefined, actorId: wake.requestedByActorId, reason: wake.reason, revalidateTarget: true,
-        request: { id: wake.id, actionId, phase: "notice", requestedAt: wake.createdAt } });
-      commentId = state.commentId; generation = state.conversationGeneration;
-    }
-    if (wake.payload.commentId !== commentId || !onlyRecordedComment(context, commentId)) return false;
-    const [comment] = await db.select({ id: issueComments.id }).from(issueComments).where(and(
-      eq(issueComments.companyId, run.companyId), eq(issueComments.issueId, issueId), eq(issueComments.id, commentId),
-      eq(issueComments.authorType, "system"), eq(issueComments.origin, "workspace_recovery"),
-      isNull(issueComments.authorUserId), isNull(issueComments.authorAgentId), isNull(issueComments.createdByRunId),
-      isNull(issueComments.deletedAt), eq(issueComments.conversationSessionGeneration, generation),
-      sql`length(trim(${issueComments.body})) > 0`,
-    ));
-    return Boolean(comment);
-  } catch (error) {
-    if ((error instanceof HttpError && [403, 409].includes(error.status)) ||
-        (error instanceof Error && ["continuation_user_authorization_missing", "continuation_source_context_missing",
-          "continuation_task_ownership_changed"].includes(error.message))) return false;
-    throw error;
   }
+  return null;
 }
 
-/** Receipt ownership is independent of whether an old workspace needs cleanup.
- * Recovery needs human input. Ordinary agent comments retain their own actor
- * namespace; neither an agent nor a system receipt can authorize a user comment.
- * Caller holds the issue/run locks; every merged input needs its own receipt. */
+export async function readQueuedRunInputAuthority(db: Db, run: typeof heartbeatRuns.$inferSelect,
+  issueId: string, at?: Date): Promise<QueuedInputAuthority> {
+  const invalid = await readQueuedRunInputInvalidity(db, run, issueId, at);
+  if (invalid) return invalid;
+  if (!runCommentIds(parseObject(run.contextSnapshot)).size) return { state: "verified", reason: "no_comment_input" };
+  const proof = await readQueuedCommentInputReceipts(db, run, issueId,
+    { requireUnstarted: false, mode: "ordinary_input", lockReceipts: false });
+  return proof && proof.commentIds.every(id => proof.receipts.has(id))
+    ? { state: "verified", reason: "matching_saved_receipts" }
+    : { state: "unknown", reason: "matching_saved_receipts_unavailable" };
+}
+
+/** Strict receipt proof for recovery of independently saved human input.
+ * A missing proof is unknown at ordinary admission, not invalid. Recovery
+ * callers hold issue/run locks before moving input to another carrier. */
 export async function readQueuedCommentInputReceipts(tx: Db, run: Pick<typeof heartbeatRuns.$inferSelect,
   "id" | "companyId" | "agentId" | "wakeupRequestId" | "contextSnapshot">, issueId: string,
-  { requireUnstarted = true, mode = "saved_user_input" }: {
-    requireUnstarted?: boolean; mode?: "saved_user_input" | "ordinary_input";
+  { requireUnstarted = true, mode = "saved_user_input", lockReceipts = true }: {
+    requireUnstarted?: boolean; mode?: "saved_user_input" | "ordinary_input"; lockReceipts?: boolean;
   } = {}) {
   if (!run.wakeupRequestId) return null;
   if (requireUnstarted) {
@@ -200,11 +148,12 @@ export async function readQueuedCommentInputReceipts(tx: Db, run: Pick<typeof he
   const context = parseObject(run.contextSnapshot), commentId = readNonEmptyString(context.wakeCommentId) ?? readNonEmptyString(context.commentId);
   const commentIds = queuedCommentIdsFromRunContext(context);
   if (!commentId || !commentIds.includes(commentId) || commentIds.some(id => !isUuidLike(id))) return null;
-  const [wake] = await tx.select().from(agentWakeupRequests).where(and(
+  const wakeQuery = tx.select().from(agentWakeupRequests).where(and(
     eq(agentWakeupRequests.companyId, run.companyId), eq(agentWakeupRequests.agentId, run.agentId),
     eq(agentWakeupRequests.id, run.wakeupRequestId), eq(agentWakeupRequests.runId, run.id),
     inArray(agentWakeupRequests.status, ["queued", "claimed"]),
-  )).for("update");
+  ));
+  const [wake] = await (lockReceipts ? wakeQuery.for("update") : wakeQuery);
   const payload = parseObject(wake?.payload);
   // Interaction answers (question cards) record the answer comment as wakeCommentId.
   const originalCommentId = readNonEmptyString(payload.commentId) ?? readNonEmptyString(payload.wakeCommentId);
@@ -225,15 +174,16 @@ export async function readQueuedCommentInputReceipts(tx: Db, run: Pick<typeof he
   const sourceIds = context.queuedCommentSourceWakeIds;
   if (sourceIds !== undefined && (!Array.isArray(sourceIds) || sourceIds.some(id => typeof id !== "string" || !isUuidLike(id)))) return null;
   const sourceWakeIds = Array.isArray(sourceIds) ? [...new Set(sourceIds as string[])] : [];
-  const adopted = sourceWakeIds.length ? await tx.select().from(agentWakeupRequests).where(and(
+  const adoptedQuery = tx.select().from(agentWakeupRequests).where(and(
     eq(agentWakeupRequests.companyId, run.companyId), eq(agentWakeupRequests.agentId, run.agentId),
     eq(agentWakeupRequests.runId, run.id), eq(agentWakeupRequests.status, "coalesced"),
     inArray(agentWakeupRequests.id, sourceWakeIds),
     sql`${agentWakeupRequests.payload} ->> 'issueId' = ${issueId}`,
-  )).for("update") : [];
+  ));
+  const adopted = sourceWakeIds.length ? await (lockReceipts ? adoptedQuery.for("update") : adoptedQuery) : [];
   if (adopted.length !== sourceWakeIds.length) return null;
   const mergeTargets = [wake.id, ...adopted.map(receipt => receipt.id)];
-  const coalesced = await tx.select().from(agentWakeupRequests).where(and(
+  const coalescedQuery = tx.select().from(agentWakeupRequests).where(and(
     eq(agentWakeupRequests.companyId, run.companyId), eq(agentWakeupRequests.agentId, run.agentId),
     eq(agentWakeupRequests.status, "coalesced"),
     inArray(agentWakeupRequests.requestedByActorType, mode === "ordinary_input" ? ["user", "agent"] : ["user"]),
@@ -241,7 +191,8 @@ export async function readQueuedCommentInputReceipts(tx: Db, run: Pick<typeof he
     or(and(eq(agentWakeupRequests.runId, run.id), eq(agentWakeupRequests.reason, "issue_execution_same_name")),
       and(or(isNull(agentWakeupRequests.runId), eq(agentWakeupRequests.runId, run.id)),
         inArray(sql<string>`${agentWakeupRequests.payload}->>'coalescedIntoWakeupRequestId'`, mergeTargets))),
-  )).for("update");
+  ));
+  const coalesced = await (lockReceipts ? coalescedQuery.for("update") : coalescedQuery);
   const authors = new Map(usableComments.map(comment => [comment.id, author(comment)]));
   const receipts = new Map([wake, ...adopted, ...coalesced].flatMap(receipt => {
     const recordedPayload = parseObject(receipt.payload), actorId = readNonEmptyString(receipt.requestedByActorId);
@@ -252,12 +203,6 @@ export async function readQueuedCommentInputReceipts(tx: Db, run: Pick<typeof he
         ? [[recordedCommentId, receipt] as const] : [];
   }));
   return { wake, payload, context, commentIds, receipts };
-}
-
-/** A carrier can be system-owned; every input still needs its own scoped receipt. */
-export async function readQueuedCommentRunAuthority(...args: Parameters<typeof readQueuedCommentInputReceipts>) {
-  const proof = await readQueuedCommentInputReceipts(...args);
-  return proof && proof.commentIds.every(id => proof.receipts.has(id)) ? proof : null;
 }
 
 /** Preserve only independently authorized human input when cancelling an invalid
