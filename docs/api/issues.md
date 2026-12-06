@@ -784,3 +784,15 @@ the task. Missing/foreign-owner Chats return 404. Invalid slots return 400.
 `removedReferencedIssues` and all other details. Single-issue and company batch
 `chat-bootstrap` responses use these same projections. The full activity endpoint
 (without `view`) and stored activity records retain the complete details.
+
+Chat bootstrap batch reads resolve UUID/identifier aliases and labels together
+within the requested company, apply the existing per-issue read policy, then
+collect recent/live/active run IDs before reading execution projections and
+output-silence facts once for that company. Per-task payload builders preserve
+the individual endpoint shapes and request order. These facts live only for the
+request; grant revocations are checked again on the next request. No run authority,
+file holds, liveness backfill or cross-request cache is introduced.
+
+Queue-line and predecessor-cleanup projection limits still apply to each original
+recent/live/active read group. Only their common facts are shared; a large batch
+must not suppress queue positions that an individual endpoint would show.

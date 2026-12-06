@@ -46,7 +46,7 @@ type Recovery = Pick<
   >;
 
 /** Batched reads; list consumers do not perform per-task polling. */
-export async function executionProjectionsForRuns(
+export async function loadExecutionProjectionFactsForRuns(
   db: Db,
   companyId: string,
   runIds: string[],
@@ -57,8 +57,7 @@ export async function executionProjectionsForRuns(
     timePhase?: <T>(phase: ExecutionProjectionPhase, work: () => Promise<T>) => Promise<T>;
   } = {},
 ) {
-  const projections = new Map<string, ExecutionProjection>();
-  if (!runIds.length) return projections;
+  if (!runIds.length) return null;
   // Opt in only with a pooled Db outside a transaction. Issue enrichment also
   // calls this helper with a transaction, whose failed reads must not replay.
   const read = <T>(query: () => Promise<T>) => options.retryDatabaseReads
@@ -86,7 +85,7 @@ export async function executionProjectionsForRuns(
           inArray(heartbeatRuns.id, uniqueRunIds),
         ),
       ));
-  if (!runs.length) return projections;
+  if (!runs.length) return null;
 
   const issueIdOf = (run: Run) => run.nativeIssueId ?? text(run.contextSnapshot?.issueId);
   const issueIds = [
@@ -310,6 +309,37 @@ export async function executionProjectionsForRuns(
       : Promise.resolve([]),
   ]));
 
+  return { companyId, runs, coordinators, pending, recovery, museOffered, dotOffered,
+    unstartedAgentRows, runningAgentRows, routineHolders, owners, latestSettled, responseWaitIssues };
+}
+
+/** Common facts may be shared, while per-read queue/cleanup bounds stay local. */
+export async function executionProjectionsForRuns(
+  db: Db,
+  companyId: string,
+  runIds: string[],
+  now = new Date(),
+  options: NonNullable<Parameters<typeof loadExecutionProjectionFactsForRuns>[4]> & {
+    facts?: Awaited<ReturnType<typeof loadExecutionProjectionFactsForRuns>>;
+  } = {},
+) {
+  const projections = new Map<string, ExecutionProjection>();
+  if (!runIds.length) return projections;
+  const facts = options.facts !== undefined ? options.facts
+    : await loadExecutionProjectionFactsForRuns(db, companyId, runIds, now, options);
+  if (!facts) return projections;
+  if (facts.companyId !== companyId) throw new Error("Execution projection facts belong to another company");
+  const requested = new Set(runIds);
+  const runs = facts.runs.filter(run => requested.has(run.id));
+  const { coordinators, pending, recovery, museOffered, dotOffered, unstartedAgentRows,
+    runningAgentRows, routineHolders, owners, latestSettled, responseWaitIssues } = facts;
+  const issueIdOf = (run: Run) => run.nativeIssueId ?? text(run.contextSnapshot?.issueId);
+  const queuedRuns = runs.filter(run => run.status === "queued");
+  const unstartedQueuedRuns = queuedRuns.filter(run => !run.startedAt);
+  const read = <T>(query: () => Promise<T>) => options.retryDatabaseReads
+    ? retryIdempotentDatabaseOperation(query) : query();
+  const timePhase = <T>(phase: ExecutionProjectionPhase, work: () => Promise<T>) =>
+    options.timePhase ? options.timePhase(phase, work) : work();
   const waitingByRun = new Map<string, WaitingExternalProvider>();
   for (const row of museOffered) waitingByRun.set(row.runId, "muse");
   for (const row of dotOffered) waitingByRun.set(row.runId, "openai_dot");

@@ -28,8 +28,9 @@ import { parseObject } from "../adapters/utils.js";
 import { findActiveServerAdapter } from "../adapters/index.js";
 import { prepareRestrictedWorkspaceRetry } from "../services/restricted-workspace-retry.js";
 import { ISSUE_SUMMARIES_MAX_IDS, issueChatBootstrapQuerySchema, issueSummariesQuerySchema, type IssueSummary } from "@paperclipai/shared";
-import { readIssueChatBootstrapItems } from "../services/issue-chat-bootstrap.js";
+import { readIssueChatBootstrapItems, mapWithConcurrency, ISSUE_CHAT_BOOTSTRAP_TASK_CONCURRENCY } from "../services/issue-chat-bootstrap.js";
 import { registerIssueDocumentBatchRoute } from "./issue-document-batch.js";
+import { executionProjectionsForRuns, loadExecutionProjectionFactsForRuns } from "../services/execution-projection.js";
 import { issueRunPresenceService } from "../services/issue-run-presence.js";
 import { activityService } from "../services/activity.js";
 import { listIssueNavigationState, listIssueReadAuthzRows, listIssueSummaries } from "../services/issue-summaries.js";
@@ -8948,9 +8949,9 @@ export function issueRoutes(
     const items = await readIssueChatBootstrapItems({
       companyId,
       refs: parsed.data.ids,
-      resolve: (ref) => (isUuidLike(ref) ? svc.getById(ref) : svc.getByIdentifier(ref)),
+      resolve: (refs) => svc.getByReferences(companyId, refs),
       filterReadable: (rows) => filterIssuesForActor(req, rows),
-      read: (issue) => readChatBootstrapPayload(req, issue),
+      read: (issues) => readChatBootstrapPayloads(req, companyId, issues),
     });
     res.setHeader("Cache-Control", "private, no-store");
     res.json({ items });
@@ -8974,7 +8975,7 @@ export function issueRoutes(
     const issue = await getAccessibleResource(req, res, getIssueById(req, ref), "Issue not found", issueNotFoundBody(req));
     if (!issue) return;
     if (!(await assertIssueReadAllowed(req, res, issue, { finalForAgents: true }))) return;
-    const payload = await readChatBootstrapPayload(req, issue);
+    const payload = (await readChatBootstrapPayloads(req, issue.companyId, [issue])).get(issue.id)!;
     res.setHeader("Cache-Control", "private, no-store");
     res.json({ ref, ...payload });
   });
@@ -8984,9 +8985,48 @@ export function issueRoutes(
    * routes. Each field is the payload of the named single endpoint; the caller
    * has already resolved the task and authorized the read.
    */
+  async function readChatBootstrapPayloads(
+    req: Request,
+    companyId: string,
+    issues: NonNullable<Awaited<ReturnType<typeof svc.getById>>>[],
+  ) {
+    const prepared = await mapWithConcurrency(issues, ISSUE_CHAT_BOOTSTRAP_TASK_CONCURRENCY, async issue => {
+      const viewerUserId = req.actor.type === "board" ? getActorInfo(req).actorId : null;
+      const [payload, recent, live, active] = await Promise.all([
+        readChatBootstrapPayload(req, issue),
+        activitySvc.prepareRunsForIssue(companyId, issue.id, viewerUserId, 2, undefined, { skipLivenessBackfill: true }),
+        issueRunPresence.prepareLiveRuns(issue),
+        issueRunPresence.prepareActiveRun(issue),
+      ]);
+      return { issue, payload, recent, live, active };
+    });
+    const runIds = [...new Set(prepared.flatMap(({ recent, live, active }) => [...recent.runIds, ...live.runIds, ...(active?.runIds ?? [])]))];
+    const silenceInputs = [...new Map(prepared.flatMap(({ live, active }) => [...live.silenceInputs, ...(active?.silenceInputs ?? [])]).map(run => [run.id, run])).values()];
+    const now = new Date();
+    const [facts, silences] = await Promise.all([
+      loadExecutionProjectionFactsForRuns(db, companyId, runIds, now),
+      heartbeat.buildRunOutputSilences(silenceInputs),
+    ]);
+    const silenceById = new Map(silenceInputs.map((run, i) => [run.id, silences[i]!]));
+    return new Map(await mapWithConcurrency(prepared, ISSUE_CHAT_BOOTSTRAP_TASK_CONCURRENCY, async ({ issue, payload, recent, live, active }) => {
+      // Queue-line and predecessor-cleanup display limits belong to each original
+      // read group. Sharing facts must not turn three per-task groups into one.
+      const [recentExecution, liveExecution, activeExecution] = await Promise.all([
+        executionProjectionsForRuns(db, companyId, recent.runIds, now, { facts }),
+        executionProjectionsForRuns(db, companyId, live.runIds, now, { facts }),
+        executionProjectionsForRuns(db, companyId, active?.runIds ?? [], now, { facts }),
+      ]);
+      return [issue.id, {
+        ...payload,
+        recentRuns: recent.build(recentExecution),
+        liveRuns: live.build(liveExecution, silenceById),
+        activeRun: active?.build(activeExecution, silenceById) ?? null,
+      }] as const;
+    }));
+  }
+
   async function readChatBootstrapPayload(req: Request, issue: NonNullable<Awaited<ReturnType<typeof svc.getById>>>) {
-    const viewerUserId = req.actor.type === "board" ? getActorInfo(req).actorId : null;
-    const [issueCore, recentCommentsAndFacts, recentActivity, recentRuns, interactions, attachments, liveRuns, activeRun] = await Promise.all([
+    const [issueCore, recentCommentsAndFacts, recentActivity, interactions, attachments] = await Promise.all([
       readIssueCore(req, issue),
       readRecentComments(issue).then(async (recentComments) => ({
         recentComments,
@@ -8998,21 +9038,15 @@ export function issueRoutes(
         ),
       })),
       activitySvc.forIssue(issue.id, 50, issue.companyId).then(rows => activitySvc.withActorNames(rows)),
-      activitySvc.runsForIssue(issue.companyId, issue.id, viewerUserId, 2, undefined, { skipLivenessBackfill: true }),
       issueThreadInteractionService(db).listForIssue(issue.id, issue),
       svc.listAttachments(issue.id).then((rows) => rows.map(withContentPath)),
-      issueRunPresence.liveRuns(issue),
-      issueRunPresence.activeRun(issue),
     ]);
     return {
       issue: issueCore,
       ...recentCommentsAndFacts,
       recentActivity,
-      recentRuns,
       interactions,
       attachments,
-      liveRuns,
-      activeRun,
     };
   }
 

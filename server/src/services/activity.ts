@@ -1,3 +1,4 @@
+import type { ExecutionProjection } from "@paperclipai/shared";
 import { dashboardActivityCondition, dashboardAuditConversationCondition } from "./responsibility-privacy.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 import { skillAccessService } from "./skill-access.js";
@@ -430,6 +431,244 @@ export function activityService(db: Db) {
       });
   }
 
+  async function prepareRunsForIssue(
+    companyId: string,
+    issueId: string,
+    viewerUserId: string | null = null,
+    limit?: number,
+    selectedRunIds?: string[],
+    // Read-only callers (the chat bootstrap) skip the background liveness
+    // backfill: it writes to runs and outlives the request's own limits.
+    // The task page's own `/runs` read still schedules it.
+    options: { skipLivenessBackfill?: boolean } = {},
+  ) {
+    if (selectedRunIds && !selectedRunIds.length) return { runIds: [] as string[], build: (_execution: ReadonlyMap<string, ExecutionProjection>) => [] };
+    if (!options.skipLivenessBackfill) scheduleRunLivenessBackfill(companyId, issueId);
+    const runsQuery = db
+      .select({
+        runId: heartbeatRuns.id,
+        runtimeMode: heartbeatRuns.runtimeMode,
+        wakeupRequestId: heartbeatRuns.wakeupRequestId,
+        status: heartbeatRuns.status,
+        agentId: heartbeatRuns.agentId,
+        adapterType: agents.adapterType,
+        startedAt: heartbeatRuns.startedAt,
+        finishedAt: heartbeatRuns.finishedAt,
+        createdAt: heartbeatRuns.createdAt,
+        invocationSource: heartbeatRuns.invocationSource,
+        responsibleUserId: heartbeatRuns.responsibleUserId,
+        errorCode: heartbeatRuns.errorCode,
+        error: sql<string | null>`case when ${heartbeatRuns.status} = 'failed'
+          and ${heartbeatRuns.errorCode} = 'native_provider_model_rejected'
+          then left(${heartbeatRuns.error}, 2000)
+          when ${heartbeatRuns.status} = 'failed'
+            and ${heartbeatRuns.error} = 'This credential is not shared with the responsible user'
+          then 'This credential is not shared with the responsible user' else null end`,
+        usageJson: summarizedUsageJson,
+        resultJson: summarizedResultJson(viewerUserId),
+        // Bounded cause of a generic failure code; validated below, legacy rows have none.
+        failureCause: sql<string | null>`case when jsonb_typeof(${heartbeatRuns.resultJson} -> 'failureCause') = 'string'
+          then left(${heartbeatRuns.resultJson} ->> 'failureCause', ${RUN_FAILURE_CAUSE_MAX_LENGTH + 1}) end`,
+        logBytes: heartbeatRuns.logBytes,
+        retryOfRunId: heartbeatRuns.retryOfRunId,
+        scheduledRetryAt: heartbeatRuns.scheduledRetryAt,
+        scheduledRetryAttempt: heartbeatRuns.scheduledRetryAttempt,
+        scheduledRetryReason: heartbeatRuns.scheduledRetryReason,
+        livenessState: heartbeatRuns.livenessState,
+        livenessReason: heartbeatRuns.livenessReason,
+        continuationAttempt: heartbeatRuns.continuationAttempt,
+        lastUsefulActionAt: heartbeatRuns.lastUsefulActionAt,
+        nextAction: heartbeatRuns.nextAction,
+        wakeCommentIds: sql<string[] | null>`${heartbeatRuns.contextSnapshot} -> 'wakeCommentIds'`,
+        // Queued messages this run's own accepted first turn took.
+        firstTurnCommentIds: acceptedFirstTurnCommentIdsSql(heartbeatRuns),
+        queuedCommentSourceWakeIds: sql<string[] | null>`${heartbeatRuns.contextSnapshot} -> 'queuedCommentSourceWakeIds'`,
+        triggeringChatInputId: sql<string | null>`case when ${heartbeatRuns.contextSnapshot} ->> 'wakeReason' = 'issue_commented'
+          then coalesce(${heartbeatRuns.contextSnapshot} ->> 'interactionId',
+            ${heartbeatRuns.contextSnapshot} ->> 'wakeCommentId', ${heartbeatRuns.contextSnapshot} ->> 'commentId') end`,
+        wakeCommentId: sql<string | null>`${heartbeatRuns.contextSnapshot} ->> 'wakeCommentId'`,
+        contextCommentId: sql<string | null>`${heartbeatRuns.contextSnapshot} ->> 'commentId'`,
+        contextIssueId: sql<string | null>`${heartbeatRuns.contextSnapshot} ->> 'issueId'`,
+        // A person's Task Retry links its saved request here instead of retryOfRunId.
+        taskRetryRequestId: sql<string | null>`${heartbeatRuns.contextSnapshot} ->> 'taskRetryRequestId'`,
+      })
+      .from(heartbeatRuns)
+      .innerJoin(
+        agents,
+        and(
+          eq(agents.id, heartbeatRuns.agentId),
+          eq(agents.companyId, heartbeatRuns.companyId),
+        ),
+      )
+      .where(
+        and(
+          eq(heartbeatRuns.companyId, companyId),
+          sql`(not exists (select 1 from ${issues} where ${issues.id} = ${issueId}
+            and ${issues.companyId} = ${companyId} and ${issues.conversationAgentId} is not null)
+            or coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.issueId}::text,
+              ${heartbeatRuns.contextSnapshot} ->> 'issueId', ${heartbeatRuns.contextSnapshot} ->> 'taskId') = ${issueId})`,
+          ...(selectedRunIds ? [inArray(heartbeatRuns.id, selectedRunIds)] : []),
+          // The task's runs: linked directly, or through the task's activity.
+          // Collect the candidate ids first, each half by its own index. An
+          // OR with a per-run EXISTS walks every run of the company instead.
+          sql`${heartbeatRuns.id} in (
+            select hr.id from ${heartbeatRuns} hr
+            where hr.company_id = ${companyId} and hr.issue_id = ${issueId}
+            union
+            select al.run_id from ${activityLog} al
+            where al.company_id = ${companyId}
+              and al.entity_type = 'issue'
+              and al.entity_id = ${issueId}
+              and al.run_id is not null
+          )`,
+        ),
+      )
+      .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id));
+    const runs = await (limit === undefined ? runsQuery : runsQuery.limit(limit));
+
+    if (runs.length === 0) return { runIds: [] as string[], build: (_execution: ReadonlyMap<string, ExecutionProjection>) => [] };
+    const runIds = runs.map((run) => run.runId);
+    if (runIds.length === 0) return { runIds: [] as string[], build: (_execution: ReadonlyMap<string, ExecutionProjection>) => [] };
+
+    const exhaustionRowsQuery = db
+      .select({
+        runId: heartbeatRunEvents.runId,
+        message: heartbeatRunEvents.message,
+      })
+      .from(heartbeatRunEvents)
+      .where(
+        and(
+          inArray(heartbeatRunEvents.runId, runIds),
+          eq(heartbeatRunEvents.eventType, "lifecycle"),
+          sql`${heartbeatRunEvents.message} like 'Bounded retry exhausted%'`,
+        ),
+      )
+      .orderBy(asc(heartbeatRunEvents.runId), desc(heartbeatRunEvents.id));
+
+    const leaseRowsQuery = db
+      .select({
+        lease: environmentLeases,
+        environment: {
+          id: environments.id,
+          name: environments.name,
+          driver: environments.driver,
+        },
+      })
+      .from(environmentLeases)
+      .innerJoin(environments, eq(environmentLeases.environmentId, environments.id))
+      .where(
+        and(
+          eq(environmentLeases.companyId, companyId),
+          inArray(environmentLeases.heartbeatRunId, runIds),
+        ),
+      )
+      .orderBy(desc(environmentLeases.lastUsedAt), desc(environmentLeases.createdAt));
+
+    // Only stored, current plan revisions can support a saved-plan link.
+    // Do not trust an adapter's claim that it wrote a document.
+    const savedPlanQuery = runs.some((run) => hasWorkspaceRestoreFailure(run.resultJson))
+      ? db.select({ revisionId: documentRevisions.id, runId: documentRevisions.createdByRunId })
+        .from(issueDocuments)
+        .innerJoin(documents, and(eq(documents.id, issueDocuments.documentId), eq(documents.companyId, companyId)))
+        .innerJoin(documentRevisions, and(eq(documentRevisions.id, documents.latestRevisionId), eq(documentRevisions.documentId, documents.id), eq(documentRevisions.companyId, companyId)))
+        .where(and(eq(issueDocuments.companyId, companyId), eq(issueDocuments.issueId, issueId), eq(issueDocuments.key, "plan")))
+        .limit(1)
+      : Promise.resolve([]);
+    const retryWakeId = (run: (typeof runs)[number]) => run.taskRetryRequestId && UUID_PATTERN.test(run.taskRetryRequestId)
+      ? run.taskRetryRequestId : run.retryOfRunId ? run.wakeupRequestId : null;
+    const retryWakeIds = [...new Set(runs.flatMap(run => { const id = retryWakeId(run); return id ? [id] : []; }))];
+    const retryWakesQuery = retryWakeIds.length
+      ? db.select({
+        id: agentWakeupRequests.id,
+        reason: agentWakeupRequests.reason,
+        requestedByActorType: agentWakeupRequests.requestedByActorType,
+        requestedByActorId: agentWakeupRequests.requestedByActorId,
+      }).from(agentWakeupRequests)
+        .where(and(eq(agentWakeupRequests.companyId, companyId), inArray(agentWakeupRequests.id, retryWakeIds)))
+      : Promise.resolve([]);
+    const [exhaustionRows, leaseRows, [savedPlan], retryWakes] = await Promise.all([
+      exhaustionRowsQuery,
+      leaseRowsQuery,
+      savedPlanQuery,
+      retryWakesQuery,
+    ]);
+    const retryWakeById = new Map(retryWakes.map(wake => [wake.id, wake]));
+    const retryPersonIds = [...new Set(retryWakes.flatMap(wake =>
+      wake.requestedByActorType === "user" && wake.requestedByActorId && wake.requestedByActorId !== "local-board" ? [wake.requestedByActorId] : []))];
+    const retryPersonNames = new Map((retryPersonIds.length
+      ? await db.select({ id: authUsers.id, name: authUsers.name }).from(authUsers).where(inArray(authUsers.id, retryPersonIds))
+      : []).filter(row => row.name?.trim()).map(row => [row.id, row.name!.trim()]));
+    const retriedBy = (run: (typeof runs)[number]) => {
+      const wakeId = retryWakeId(run);
+      const wake = wakeId ? retryWakeById.get(wakeId) ?? null : null;
+      const actorId = wake?.requestedByActorId ?? null;
+      const personName = wake?.requestedByActorType === "user" && actorId
+        ? retryPersonNames.get(actorId) ?? activityActorFallbackName("user", actorId) : null;
+      return describeRunRetry(run, wake, personName);
+    };
+    const retryExhaustedReasonByRunId = new Map<string, string>();
+    for (const row of exhaustionRows) {
+      if (!row.message || retryExhaustedReasonByRunId.has(row.runId)) continue;
+      retryExhaustedReasonByRunId.set(row.runId, row.message);
+    }
+
+    const leaseByRunId = new Map<string, (typeof leaseRows)[number]>();
+    for (const row of leaseRows) {
+      if (row.lease.heartbeatRunId && !leaseByRunId.has(row.lease.heartbeatRunId)) {
+        leaseByRunId.set(row.lease.heartbeatRunId, row);
+      }
+    }
+
+    return { runIds, build: (executionByRunId: ReadonlyMap<string, ExecutionProjection>) => runs.map((run) => {
+      const leaseRow = leaseByRunId.get(run.runId);
+      const leaseMetadata = leaseRow?.lease.metadata ?? null;
+      const workspacePath =
+        typeof leaseMetadata?.remoteCwd === "string" && leaseMetadata.remoteCwd.trim().length > 0
+          ? leaseMetadata.remoteCwd
+          : typeof leaseMetadata?.remoteWorkspacePath === "string" && leaseMetadata.remoteWorkspacePath.trim().length > 0
+            ? leaseMetadata.remoteWorkspacePath
+            : null;
+      return {
+        ...run,
+        failureCause: normalizeRunFailureCause(run.failureCause),
+        resultJson: run.resultJson ? {
+          ...run.resultJson,
+          ...(Object.hasOwn(run.resultJson, "workspaceRestorePath") ? {
+            workspaceRestorePath: safeWorkspaceRestorePath(run.resultJson.workspaceRestorePath),
+          } : {}),
+          ...(hasWorkspaceRestoreFailure(run.resultJson) ? {
+            ...(savedPlan?.runId === run.runId ? { savedPlanRevisionId: savedPlan.revisionId } : {}),
+          } : {}),
+        } : null,
+        execution: executionByRunId.get(run.runId) ?? null,
+        environment: leaseRow
+          ? {
+              id: leaseRow.environment.id,
+              name: leaseRow.environment.name,
+              driver: leaseRow.environment.driver,
+            }
+          : null,
+        environmentLease: leaseRow
+          ? {
+              id: leaseRow.lease.id,
+              status: leaseRow.lease.status,
+              leasePolicy: leaseRow.lease.leasePolicy,
+              provider: leaseRow.lease.provider,
+              providerLeaseId: leaseRow.lease.providerLeaseId,
+              executionWorkspaceId: leaseRow.lease.executionWorkspaceId,
+              workspacePath,
+              failureReason: leaseRow.lease.failureReason,
+              cleanupStatus: leaseRow.lease.cleanupStatus,
+              acquiredAt: leaseRow.lease.acquiredAt,
+              releasedAt: leaseRow.lease.releasedAt,
+            }
+          : null,
+        retryExhaustedReason: retryExhaustedReasonByRunId.get(run.runId) ?? null,
+        retriedBy: retriedBy(run),
+      };
+    }) };
+  }
+
   return {
     list: async (filters: ActivityFilters) => {
       const conditions = [eq(activityLog.companyId, filters.companyId), await skillAccessService(db).activityCondition(filters.companyId),
@@ -534,243 +773,10 @@ export function activityService(db: Db) {
       return limit === undefined ? query : query.limit(limit);
     },
 
-    runsForIssue: async (
-      companyId: string,
-      issueId: string,
-      viewerUserId: string | null = null,
-      limit?: number,
-      selectedRunIds?: string[],
-      // Read-only callers (the chat bootstrap) skip the background liveness
-      // backfill: it writes to runs and outlives the request's own limits.
-      // The task page's own `/runs` read still schedules it.
-      options: { skipLivenessBackfill?: boolean } = {},
-    ) => {
-      if (selectedRunIds && !selectedRunIds.length) return [];
-      if (!options.skipLivenessBackfill) scheduleRunLivenessBackfill(companyId, issueId);
-      const runsQuery = db
-        .select({
-          runId: heartbeatRuns.id,
-          runtimeMode: heartbeatRuns.runtimeMode,
-          wakeupRequestId: heartbeatRuns.wakeupRequestId,
-          status: heartbeatRuns.status,
-          agentId: heartbeatRuns.agentId,
-          adapterType: agents.adapterType,
-          startedAt: heartbeatRuns.startedAt,
-          finishedAt: heartbeatRuns.finishedAt,
-          createdAt: heartbeatRuns.createdAt,
-          invocationSource: heartbeatRuns.invocationSource,
-          responsibleUserId: heartbeatRuns.responsibleUserId,
-          errorCode: heartbeatRuns.errorCode,
-          error: sql<string | null>`case when ${heartbeatRuns.status} = 'failed'
-            and ${heartbeatRuns.errorCode} = 'native_provider_model_rejected'
-            then left(${heartbeatRuns.error}, 2000)
-            when ${heartbeatRuns.status} = 'failed'
-              and ${heartbeatRuns.error} = 'This credential is not shared with the responsible user'
-            then 'This credential is not shared with the responsible user' else null end`,
-          usageJson: summarizedUsageJson,
-          resultJson: summarizedResultJson(viewerUserId),
-          // Bounded cause of a generic failure code; validated below, legacy rows have none.
-          failureCause: sql<string | null>`case when jsonb_typeof(${heartbeatRuns.resultJson} -> 'failureCause') = 'string'
-            then left(${heartbeatRuns.resultJson} ->> 'failureCause', ${RUN_FAILURE_CAUSE_MAX_LENGTH + 1}) end`,
-          logBytes: heartbeatRuns.logBytes,
-          retryOfRunId: heartbeatRuns.retryOfRunId,
-          scheduledRetryAt: heartbeatRuns.scheduledRetryAt,
-          scheduledRetryAttempt: heartbeatRuns.scheduledRetryAttempt,
-          scheduledRetryReason: heartbeatRuns.scheduledRetryReason,
-          livenessState: heartbeatRuns.livenessState,
-          livenessReason: heartbeatRuns.livenessReason,
-          continuationAttempt: heartbeatRuns.continuationAttempt,
-          lastUsefulActionAt: heartbeatRuns.lastUsefulActionAt,
-          nextAction: heartbeatRuns.nextAction,
-          wakeCommentIds: sql<string[] | null>`${heartbeatRuns.contextSnapshot} -> 'wakeCommentIds'`,
-          // Queued messages this run's own accepted first turn took.
-          firstTurnCommentIds: acceptedFirstTurnCommentIdsSql(heartbeatRuns),
-          queuedCommentSourceWakeIds: sql<string[] | null>`${heartbeatRuns.contextSnapshot} -> 'queuedCommentSourceWakeIds'`,
-          triggeringChatInputId: sql<string | null>`case when ${heartbeatRuns.contextSnapshot} ->> 'wakeReason' = 'issue_commented'
-            then coalesce(${heartbeatRuns.contextSnapshot} ->> 'interactionId',
-              ${heartbeatRuns.contextSnapshot} ->> 'wakeCommentId', ${heartbeatRuns.contextSnapshot} ->> 'commentId') end`,
-          wakeCommentId: sql<string | null>`${heartbeatRuns.contextSnapshot} ->> 'wakeCommentId'`,
-          contextCommentId: sql<string | null>`${heartbeatRuns.contextSnapshot} ->> 'commentId'`,
-          contextIssueId: sql<string | null>`${heartbeatRuns.contextSnapshot} ->> 'issueId'`,
-          // A person's Task Retry links its saved request here instead of retryOfRunId.
-          taskRetryRequestId: sql<string | null>`${heartbeatRuns.contextSnapshot} ->> 'taskRetryRequestId'`,
-        })
-        .from(heartbeatRuns)
-        .innerJoin(
-          agents,
-          and(
-            eq(agents.id, heartbeatRuns.agentId),
-            eq(agents.companyId, heartbeatRuns.companyId),
-          ),
-        )
-        .where(
-          and(
-            eq(heartbeatRuns.companyId, companyId),
-            sql`(not exists (select 1 from ${issues} where ${issues.id} = ${issueId}
-              and ${issues.companyId} = ${companyId} and ${issues.conversationAgentId} is not null)
-              or coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.issueId}::text,
-                ${heartbeatRuns.contextSnapshot} ->> 'issueId', ${heartbeatRuns.contextSnapshot} ->> 'taskId') = ${issueId})`,
-            ...(selectedRunIds ? [inArray(heartbeatRuns.id, selectedRunIds)] : []),
-            // The task's runs: linked directly, or through the task's activity.
-            // Collect the candidate ids first, each half by its own index. An
-            // OR with a per-run EXISTS walks every run of the company instead.
-            sql`${heartbeatRuns.id} in (
-              select hr.id from ${heartbeatRuns} hr
-              where hr.company_id = ${companyId} and hr.issue_id = ${issueId}
-              union
-              select al.run_id from ${activityLog} al
-              where al.company_id = ${companyId}
-                and al.entity_type = 'issue'
-                and al.entity_id = ${issueId}
-                and al.run_id is not null
-            )`,
-          ),
-        )
-        .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id));
-      const runs = await (limit === undefined ? runsQuery : runsQuery.limit(limit));
-
-      if (runs.length === 0) return [];
-      const runIds = runs.map((run) => run.runId);
-      if (runIds.length === 0) return [];
-
-      const exhaustionRowsQuery = db
-        .select({
-          runId: heartbeatRunEvents.runId,
-          message: heartbeatRunEvents.message,
-        })
-        .from(heartbeatRunEvents)
-        .where(
-          and(
-            inArray(heartbeatRunEvents.runId, runIds),
-            eq(heartbeatRunEvents.eventType, "lifecycle"),
-            sql`${heartbeatRunEvents.message} like 'Bounded retry exhausted%'`,
-          ),
-        )
-        .orderBy(asc(heartbeatRunEvents.runId), desc(heartbeatRunEvents.id));
-
-      const leaseRowsQuery = db
-        .select({
-          lease: environmentLeases,
-          environment: {
-            id: environments.id,
-            name: environments.name,
-            driver: environments.driver,
-          },
-        })
-        .from(environmentLeases)
-        .innerJoin(environments, eq(environmentLeases.environmentId, environments.id))
-        .where(
-          and(
-            eq(environmentLeases.companyId, companyId),
-            inArray(environmentLeases.heartbeatRunId, runIds),
-          ),
-        )
-        .orderBy(desc(environmentLeases.lastUsedAt), desc(environmentLeases.createdAt));
-
-      // Only stored, current plan revisions can support a saved-plan link.
-      // Do not trust an adapter's claim that it wrote a document.
-      const savedPlanQuery = runs.some((run) => hasWorkspaceRestoreFailure(run.resultJson))
-        ? db.select({ revisionId: documentRevisions.id, runId: documentRevisions.createdByRunId })
-          .from(issueDocuments)
-          .innerJoin(documents, and(eq(documents.id, issueDocuments.documentId), eq(documents.companyId, companyId)))
-          .innerJoin(documentRevisions, and(eq(documentRevisions.id, documents.latestRevisionId), eq(documentRevisions.documentId, documents.id), eq(documentRevisions.companyId, companyId)))
-          .where(and(eq(issueDocuments.companyId, companyId), eq(issueDocuments.issueId, issueId), eq(issueDocuments.key, "plan")))
-          .limit(1)
-        : Promise.resolve([]);
-      const retryWakeId = (run: (typeof runs)[number]) => run.taskRetryRequestId && UUID_PATTERN.test(run.taskRetryRequestId)
-        ? run.taskRetryRequestId : run.retryOfRunId ? run.wakeupRequestId : null;
-      const retryWakeIds = [...new Set(runs.flatMap(run => { const id = retryWakeId(run); return id ? [id] : []; }))];
-      const retryWakesQuery = retryWakeIds.length
-        ? db.select({
-          id: agentWakeupRequests.id,
-          reason: agentWakeupRequests.reason,
-          requestedByActorType: agentWakeupRequests.requestedByActorType,
-          requestedByActorId: agentWakeupRequests.requestedByActorId,
-        }).from(agentWakeupRequests)
-          .where(and(eq(agentWakeupRequests.companyId, companyId), inArray(agentWakeupRequests.id, retryWakeIds)))
-        : Promise.resolve([]);
-      const [exhaustionRows, leaseRows, executionByRunId, [savedPlan], retryWakes] = await Promise.all([
-        exhaustionRowsQuery,
-        leaseRowsQuery,
-        executionProjectionsForRuns(db, companyId, runIds, new Date(), { retryDatabaseReads: true }),
-        savedPlanQuery,
-        retryWakesQuery,
-      ]);
-      const retryWakeById = new Map(retryWakes.map(wake => [wake.id, wake]));
-      const retryPersonIds = [...new Set(retryWakes.flatMap(wake =>
-        wake.requestedByActorType === "user" && wake.requestedByActorId && wake.requestedByActorId !== "local-board" ? [wake.requestedByActorId] : []))];
-      const retryPersonNames = new Map((retryPersonIds.length
-        ? await db.select({ id: authUsers.id, name: authUsers.name }).from(authUsers).where(inArray(authUsers.id, retryPersonIds))
-        : []).filter(row => row.name?.trim()).map(row => [row.id, row.name!.trim()]));
-      const retriedBy = (run: (typeof runs)[number]) => {
-        const wakeId = retryWakeId(run);
-        const wake = wakeId ? retryWakeById.get(wakeId) ?? null : null;
-        const actorId = wake?.requestedByActorId ?? null;
-        const personName = wake?.requestedByActorType === "user" && actorId
-          ? retryPersonNames.get(actorId) ?? activityActorFallbackName("user", actorId) : null;
-        return describeRunRetry(run, wake, personName);
-      };
-      const retryExhaustedReasonByRunId = new Map<string, string>();
-      for (const row of exhaustionRows) {
-        if (!row.message || retryExhaustedReasonByRunId.has(row.runId)) continue;
-        retryExhaustedReasonByRunId.set(row.runId, row.message);
-      }
-
-      const leaseByRunId = new Map<string, (typeof leaseRows)[number]>();
-      for (const row of leaseRows) {
-        if (row.lease.heartbeatRunId && !leaseByRunId.has(row.lease.heartbeatRunId)) {
-          leaseByRunId.set(row.lease.heartbeatRunId, row);
-        }
-      }
-
-      return runs.map((run) => {
-        const leaseRow = leaseByRunId.get(run.runId);
-        const leaseMetadata = leaseRow?.lease.metadata ?? null;
-        const workspacePath =
-          typeof leaseMetadata?.remoteCwd === "string" && leaseMetadata.remoteCwd.trim().length > 0
-            ? leaseMetadata.remoteCwd
-            : typeof leaseMetadata?.remoteWorkspacePath === "string" && leaseMetadata.remoteWorkspacePath.trim().length > 0
-              ? leaseMetadata.remoteWorkspacePath
-              : null;
-        return {
-          ...run,
-          failureCause: normalizeRunFailureCause(run.failureCause),
-          resultJson: run.resultJson ? {
-            ...run.resultJson,
-            ...(Object.hasOwn(run.resultJson, "workspaceRestorePath") ? {
-              workspaceRestorePath: safeWorkspaceRestorePath(run.resultJson.workspaceRestorePath),
-            } : {}),
-            ...(hasWorkspaceRestoreFailure(run.resultJson) ? {
-              ...(savedPlan?.runId === run.runId ? { savedPlanRevisionId: savedPlan.revisionId } : {}),
-            } : {}),
-          } : null,
-          execution: executionByRunId.get(run.runId) ?? null,
-          environment: leaseRow
-            ? {
-                id: leaseRow.environment.id,
-                name: leaseRow.environment.name,
-                driver: leaseRow.environment.driver,
-              }
-            : null,
-          environmentLease: leaseRow
-            ? {
-                id: leaseRow.lease.id,
-                status: leaseRow.lease.status,
-                leasePolicy: leaseRow.lease.leasePolicy,
-                provider: leaseRow.lease.provider,
-                providerLeaseId: leaseRow.lease.providerLeaseId,
-                executionWorkspaceId: leaseRow.lease.executionWorkspaceId,
-                workspacePath,
-                failureReason: leaseRow.lease.failureReason,
-                cleanupStatus: leaseRow.lease.cleanupStatus,
-                acquiredAt: leaseRow.lease.acquiredAt,
-                releasedAt: leaseRow.lease.releasedAt,
-              }
-            : null,
-          retryExhaustedReason: retryExhaustedReasonByRunId.get(run.runId) ?? null,
-          retriedBy: retriedBy(run),
-        };
-      });
+    prepareRunsForIssue,
+    runsForIssue: async (...args: Parameters<typeof prepareRunsForIssue>) => {
+      const prepared = await prepareRunsForIssue(...args);
+      return prepared.build(await executionProjectionsForRuns(db, args[0], prepared.runIds, new Date(), { retryDatabaseReads: true }));
     },
 
     issuesForRun: async (runId: string, readCondition: SQL<boolean>) => {
