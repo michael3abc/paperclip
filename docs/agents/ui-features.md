@@ -289,6 +289,21 @@ most once; expiry while mounted leaves refreshes to the owning queries. Unsaved 
 keep their existing paths. Conversation-only reads (comment-associated runs,
 earlier pages, documents and other metadata) remain separate when required.
 
+The browser's saved query cache keeps at most 50 recent comments. For standing
+Chats with `hasMore`, saved interactions, attachments and work products follow
+the oldest saved comment's causal anchor (creation time when unanchored). Keep
+pending or recently resolved interactions, same-run resources, and transitive
+references from saved comments, plan, activity, runs and retained resource rows.
+Unknown dates or an incomplete boundary retain full collections. Ordinary tasks
+and Chats with no earlier comment page also retain full collections. These are
+disk-only projections: memory stays complete and invalidated restored reads are
+replaced by normal network reads. The existing comment `hasMore` remains the
+history affordance. The per-task cap is 512 Ki UTF-16 code units of projected
+JSON, including query state and UUID/identifier aliases; the per-user total stays
+1 Mi code units across companies, newest tasks first. Larger records still open
+through the bootstrap, and localStorage quota failures retain the existing
+non-chat cache path.
+
 Task and Agent Chat first paint uses core/bootstrap without waiting for full
 detail, execution blocker or interruption projection. Recovery banners and Retry
 appear only when their authoritative projection arrives; failures keep the saved
