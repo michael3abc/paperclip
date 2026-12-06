@@ -2032,16 +2032,15 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
             () => undefined,
           );
         }
-        if (livenessRun.errorCode !== PROJECT_ACCESS_DENIED && remoteWorkspaceRestoreFailure?.retryable !== false) {
+        if (livenessRun.errorCode !== PROJECT_ACCESS_DENIED) {
           const retry = await (async () => {
             const interactionOwnsRetry = isInteractionOwnedTransientSetupCode(livenessRun.errorCode)
               && isResolvedInteractionContinuationWakeContext(livenessRun.contextSnapshot);
             if (isTransientWorkspacePreparationCode(livenessRun.errorCode) && !interactionOwnsRetry) {
-              const options = livenessRun.errorCode === RUNNER_REVISION_MISMATCH_CODE ? RUNNER_REVISION_MISMATCH_RETRY
+              return scheduleBoundedRetryForRun(livenessRun, failedAgent,
+                livenessRun.errorCode === RUNNER_REVISION_MISMATCH_CODE ? RUNNER_REVISION_MISMATCH_RETRY
                   : livenessRun.errorCode === STORAGE_UNAVAILABLE_CODE ? STORAGE_UNAVAILABLE_RETRY
-                  : livenessRun.errorCode === WORKSPACE_RUNTIME_UPDATING_CODE ? WORKSPACE_RUNTIME_UPDATING_RETRY : null;
-              return options ? scheduleBoundedRetryForRun(livenessRun, failedAgent, options)
-                : scheduleBoundedRetryForRun(livenessRun, failedAgent);
+                  : livenessRun.errorCode === WORKSPACE_RUNTIME_UPDATING_CODE ? WORKSPACE_RUNTIME_UPDATING_RETRY : undefined);
             }
             const nativeRetry = await scheduleNativePreDispatchRetry(livenessRun, failedAgent);
             if (nativeRetry) return nativeRetry;

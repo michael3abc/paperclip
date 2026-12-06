@@ -37,7 +37,6 @@ import {
 import {
   canContinueCancelledRun,
   readRunCancellation,
-  recordedUserStop,
   requestedRunCancellation,
   userStopBoundaryAt,
 } from "../run-cancellation.js";
@@ -63,7 +62,6 @@ import { isCancelledNativeStartup, isInterruptedNativePreparation } from "../can
 import { settleInterruptedNativeBootstrap, recordInterruptedPreparationContinuation } from "../legacy-execution-recovery.js";
 import {
   executionBlockerPredicate,
-  stoppedBeforeProviderTurnCondition,
   getExecutionBlocker,
 } from "../execution-blocker.js";
 import {
@@ -699,20 +697,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
       ["terminal_failure", "applied"].includes(coordinator?.phase ?? "") &&
       await acknowledgedNativeStopExecutionHasStopped(db, currentRun);
     if (stoppedNativeExecution) await observeStoppedWorkspaceRecovery(db, { companyId: run.companyId, issueId, runId: run.id });
-    const nativeBlocker = currentRun ? await getExecutionBlocker(db, run.companyId, issueId) : null;
-    // This coordinator may relay saved input behind its own retained-file hold
-    // only after its Stop/finalization proof is current. Gate release elsewhere
-    // does not transfer the stopped execution's maintenance authority here.
-    if (currentRun && recordedUserStop(run) && !stoppedNativeExecution &&
-        nativeBlocker?.runId === run.id && nativeBlocker.workspaceRepairRequired) return;
-    // A scoped startup-owner receipt can prove that no provider turn ever ran;
-    // saved files then need no later physical cleanup receipt to admit input.
-    const [beforeProviderTurn] = currentRun && !nativeBlocker && !activeRunExecutions.has(run.id) &&
-      !coordinator?.leaseOwner && ["terminal_failure", "applied"].includes(coordinator?.phase ?? "")
-      ? await db.select({ id: sql<string>`stopped.id` }).from(sql`${heartbeatRuns} stopped`).where(sql`
-          stopped.company_id = ${run.companyId} and stopped.id = ${run.id}
-          and ${stoppedBeforeProviderTurnCondition()}`).limit(1) : [];
-    const stoppedNativeContinuation = (stoppedNativeExecution || Boolean(beforeProviderTurn)) && !nativeBlocker;
+    const stoppedNativeContinuation = stoppedNativeExecution && !(await getExecutionBlocker(db, run.companyId, issueId));
     const legacyContinuation = run.runtimeMode === "legacy" &&
       hasConversationContinuationPolicy((await getRunExecutionWait(run.companyId, run.id))?.resultJson) &&
       !(await getExecutionBlocker(db, run.companyId, issueId));

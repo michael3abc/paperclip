@@ -485,7 +485,7 @@ describePostgres("already available connection requests", () => {
     expect((await db.select().from(connectionIntentDeliveries))[0].deliveredAt).not.toBeNull();
     await db.insert(heartbeatRunEvents).values({ companyId: f.companyId, runId: run.id, agentId: f.agentId,
       seq: 2, eventType: "adapter.invoke" });
-    expect(await legacyExecutionNeedsReconciliationWithEvidence(db, cancelled)).toBe(false);
+    expect(await legacyExecutionNeedsReconciliationWithEvidence(db, cancelled)).toBe(true);
   });
 
   it("does not let an old delivery complete after cancellation rearms its continuation", async () => {
@@ -676,8 +676,7 @@ describePostgres("already available connection requests", () => {
     const dispatch = createPostgresRunDispatchAdapter(db);
     await dispatch.promoteOrCancelDueRetry({ companyId: f.companyId, runId: run.id, now: new Date() });
     const outcome = await dispatch.cancelStaleQueuedRun({ companyId: f.companyId, runId: run.id, expectedStatus: "queued", now: new Date() });
-    expect(outcome).toMatchObject({ outcome: "not_stale" });
-    expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id)))[0])
-      .toMatchObject({ status: "queued", startedAt: null });
+    expect(outcome).toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
+    expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id)))[0].status).toBe("cancelled");
   });
 });

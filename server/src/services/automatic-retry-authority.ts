@@ -86,11 +86,10 @@ export function cancelledRunRejectsAutomaticRetry(run: {
 }, _retryReason?: string | null): boolean {
   if (run.status !== "cancelled") return false;
   if (isDeliberateRunCancellation(run)) return true;
-  if (typeof run.errorCode === "string" && GATE_SUPPRESSED_CODES.has(run.errorCode)) return true;
   if (isSystemRunCancellation(run)) return false;
   const result = run.resultJson ?? {};
   if (result.executionCancellation || result.startupCancellation) return true;
-  return false;
+  return typeof run.errorCode === "string" && GATE_SUPPRESSED_CODES.has(run.errorCode);
 }
 
 /** Codes only the system produces when it abandons or interrupts a run. */
@@ -99,7 +98,7 @@ const SYSTEM_CANCELLATION_CODES = new Set([INACTIVITY_TIMEOUT_ERROR_CODE, ABANDO
 /** A gate decided this run must not proceed (or its chain/input was superseded);
  * retrying it automatically would bypass that decision. */
 const GATE_SUPPRESSED_CODES = new Set(["legacy_disposition_repair_suppressed", "issue_disposition_repair_superseded",
-  "retry_source_cancelled", "retry_input_superseded", "queued_input_authority_invalid"]);
+  "retry_source_cancelled", "retry_input_superseded"]);
 
 /** Explicit system markers: a liveness-first system code, or a server-written
  * cancellation receipt whose initiator is the system or the provider. */

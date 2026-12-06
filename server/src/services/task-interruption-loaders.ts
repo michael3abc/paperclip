@@ -10,7 +10,7 @@ import {
 } from "@paperclipai/db";
 import { EXECUTION_RECONCILIATION_CAUSES } from "@paperclipai/shared";
 import { authorizationService } from "./authorization.js";
-import { isRestoreHoldCandidateRecoveryAction, scopedWorkspaceFileHoldPredicate } from "./execution-blocker.js";
+import { isRestoreHoldCandidateRecoveryAction } from "./execution-blocker.js";
 import { NATIVE_AGENT_BLOCKER_HANDOFF_CODE } from "./native-runtime/native-agent-blocker.js";
 import { taskWorkspaceProjectRequirements } from "./task-workspace-access.js";
 
@@ -49,7 +49,6 @@ export type BatchedRecoveryActionRow = {
   workspaceOwnerRecoveryState: string | null;
   workspaceRestoreFailure: string | null;
   workspaceRestoreRecoverySchema: string | null;
-  hasScopedFileHold?: boolean;
 };
 
 const RECONCILIATION_CAUSE_SET: ReadonlySet<string> = new Set<string>(EXECUTION_RECONCILIATION_CAUSES);
@@ -93,7 +92,6 @@ export async function loadBatchedRecoveryActions(
     workspaceOwnerRecoveryState: sql<string | null>`${issueRecoveryActions.evidence}#>>'{workspaceOwnerRecovery,state}'`,
     workspaceRestoreFailure: sql<string | null>`${issueRecoveryActions.evidence}->>'workspaceRestoreFailure'`,
     workspaceRestoreRecoverySchema: sql<string | null>`${issueRecoveryActions.evidence}->'workspaceRestoreRecovery'->>'schema'`,
-    hasScopedFileHold: sql<boolean>`coalesce(${scopedWorkspaceFileHoldPredicate()}, false)`,
   })
     .from(issueRecoveryActions)
     .where(and(eq(issueRecoveryActions.companyId, companyId), inArray(issueRecoveryActions.sourceIssueId, [...issueIds])))

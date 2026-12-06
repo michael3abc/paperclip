@@ -24,7 +24,7 @@ import { requestSandboxAbsenceProof } from "./sandbox-absence-proof.js";
 import { persistActivity, publishActivity } from "./activity-log.js";
 import { hasRequiredWorkspaceRecovery, LEGACY_WORKSPACE_RECOVERY_SCHEMA } from "./workspace-restore-recovery-state.js";
 import { TRANSIENT_WORKSPACE_PREPARATION_CODES } from "./failed-preparation-retry.js";
-import { hasRetainedWorkspaceRepairHold, hasVerifiedWorkspaceRepair, readWorkspaceRecovery, type WorkspaceRecovery } from "./workspace-recovery-receipt.js";
+import { hasVerifiedWorkspaceRepair, readWorkspaceRecovery, type WorkspaceRecovery } from "./workspace-recovery-receipt.js";
 import { withNativeWorkspaceFinalizationOwnership } from "./native-runtime/native-workspace-finalization-ownership.js";
 import { readNativeWorkspaceSyncReference, readNativeWorkspaceSyncLocalCwd, resumeNativeWorkspaceSync } from "./native-runtime/native-workspace-sync.js";
 import { classifyNativeWorkspaceFailure, workspaceSaveRestCause } from "./native-runtime/native-workspace-failure.js";
@@ -413,16 +413,7 @@ export async function recoverRetainedWorkspace(input: Source & { db: Db; environ
               } }).returning({ id: workspaceOperations.id }))[0]!;
             operationId = operation.id;
           } else if (reference) {
-            const copied = await resumeNativeWorkspaceSync({ db, runId: input.runId, target, assertOwnership: ownership.assertHeld,
-              ...(await hasRetainedWorkspaceRepairHold(db, input) ? { assertRecoveryWriteAuthority: async () => {
-                await ownership.assertHeld();
-                if (!await hasRetainedWorkspaceRepairHold(db, input))
-                  throw Object.assign(new Error("Retained workspace copyback authority changed"), { code: "WORKSPACE_EXPORT_ONLY" });
-                // Recheck source allocation, old copyback owner and current writers
-                // at the actual host-write boundary, while the file hold is live.
-                await inspectWorkspaceRecoverySource(db, input);
-              } } : {}),
-            });
+            const copied = await resumeNativeWorkspaceSync({ db, runId: input.runId, target, assertOwnership: ownership.assertHeld });
             if (!copied) throw new SystemRecoveryFailure("snapshot_verification_failed", "service_required");
             const after = await inspectWorkspaceRecoverySource(db, input);
             const finalized = after.sources.find(item => item.lease.id === lease.id)?.reference;

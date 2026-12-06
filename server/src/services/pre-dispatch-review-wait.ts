@@ -13,7 +13,6 @@ type DispatchFields = "startedAt" | "runtimeModeResolvedAt" | "processPid" | "pr
 
 const staleDispatchReconciliationExemptions = {
   // Cancellation at queued dispatch is not permission to replay its parent.
-  queued_input_authority_invalid: true,
   retry_source_cancelled: true,
   retry_input_superseded: true,
   issue_not_found: true,

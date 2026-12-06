@@ -39,7 +39,7 @@ describe("cancelled automatic retry authority (liveness-first)", () => {
     expect(cancelledRunRejectsAutomaticRetry({ status: "cancelled", errorCode: "codex_transient_upstream", resultJson }, "transient_failure")).toBe(true);
   });
 
-  it.each(["legacy_disposition_repair_suppressed", "issue_disposition_repair_superseded", "retry_source_cancelled", "retry_input_superseded", "queued_input_authority_invalid"])(
+  it.each(["legacy_disposition_repair_suppressed", "issue_disposition_repair_superseded", "retry_source_cancelled", "retry_input_superseded"])(
     "keeps a gate's suppression decision for %s", errorCode => {
       expect(cancelledRunRejectsAutomaticRetry({ status: "cancelled", errorCode, resultJson: {} }, "transient_failure")).toBe(true);
     });
@@ -68,12 +68,6 @@ describe("cancelled automatic retry authority (liveness-first)", () => {
 
   it.each(["operator_interrupted", "issue_reassigned", "issue_cancelled"])("treats %s as a deliberate stop", errorCode => {
     expect(cancelledRunRejectsAutomaticRetry({ status: "cancelled", errorCode, resultJson: {} }, "transient_failure")).toBe(true);
-  });
-
-  it("does not lend a prior system cancellation receipt to rejected input", () => {
-    expect(cancelledRunRejectsAutomaticRetry({ status: "cancelled", errorCode: "queued_input_authority_invalid",
-      resultJson: { cancellation: { source: "control_plane", expected: true, initiator: { type: "system" } } },
-    }, "transient_failure")).toBe(true);
   });
 
   it("does not treat a system actor attribution as deliberate", () => {

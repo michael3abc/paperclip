@@ -113,7 +113,6 @@ export type ScheduledRetryFacts = {
 };
 
 export type QueuedRunStalenessErrorCode =
-  | "queued_input_authority_invalid"
   | "retry_input_superseded"
   | "retry_source_cancelled"
   | "issue_waiting_for_response"

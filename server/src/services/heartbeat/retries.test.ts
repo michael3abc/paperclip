@@ -68,18 +68,6 @@ function deferral() {
 }
 
 describe("heartbeat retry module callbacks", () => {
-  it("does not schedule a typed nonretryable workspace restore through the general retry lane", async () => {
-    const database = guardedDatabase(), deps = callbacks();
-    const run = { ...unitRun(), errorCode: "remote_workspace_restore_failed", resultJson: {
-      executionRecovery: { kind: "bootstrap", providerWorkStarted: false },
-      remoteWorkspaceRestore: { step: "sandbox_restore", retryable: false },
-    } } as Run;
-    expect(await extracted.createHeartbeatRetries(database.db, deps).scheduleBoundedRetryForRun(
-      run, { adapterType: "codex_local" } as Agent,
-    )).toMatchObject({ outcome: "not_scheduled" });
-    expect(database.access).not.toHaveBeenCalled();
-  });
-
   it("preserves legacy helper and error-class identity", () => {
     expect(legacy.computeBoundedTransientHeartbeatRetrySchedule).toBe(extracted.computeBoundedTransientHeartbeatRetrySchedule);
     expect(legacy.computeWorkspaceBusyRetryDelayMs).toBe(extracted.computeWorkspaceBusyRetryDelayMs);

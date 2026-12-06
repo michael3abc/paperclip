@@ -2,7 +2,6 @@ import { notifyAttentionRetentionWork, notifyIssueAttentionRetentionWork } from 
 import { isDeliberateRunCancellation, cancelledRunRejectsAutomaticRetry, findRetrySupersedingInput, findCancelledRetryAncestor } from "../automatic-retry-authority.js";
 import { isOriginalMainBlockerRetry } from "../recovery/main-blocker-run.js";
 import { hasPendingRunCleanup } from "../execution-blocker.js";
-import { REMOTE_WORKSPACE_RESTORE_FAILED_CODE } from "../remote-workspace-transport.js";
 import { failedRunWorkspaceHoldRefusesStart, REMOTE_WORKSPACE_WRITER_PENDING_CODE, REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE,
   runOwnerFenceHeldSql } from "../remote-workspace-writer-hold.js";
 import { AGENT_DIRECTORY_BUSY_ERROR_CODE, AGENT_DIRECTORY_BUSY_MAX_DEFERRALS, AGENT_DIRECTORY_BUSY_RETRY_REASON, AGENT_DIRECTORY_BUSY_RETRY_WAKE_REASON, agentDirectoryBusyRetryDelayMs, type AgentDirectoryPreparationDeferral } from "./agent-directory-busy.js";
@@ -521,12 +520,6 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
     if (cancelledRunRejectsAutomaticRetry(run, opts?.retryReason ?? "transient_failure")) return {
       outcome: "not_scheduled" as const, errorCode: "retry_source_cancelled" as const,
       reason: "Cancelled execution cannot acquire an automatic retry; new input requires its own admission.",
-      issueId: run.issueId ?? null,
-    };
-    if (run.errorCode === REMOTE_WORKSPACE_RESTORE_FAILED_CODE
-      && parseObject(run.resultJson?.remoteWorkspaceRestore).retryable === false) return {
-      outcome: "not_scheduled" as const,
-      reason: "The saved workspace restore was refused as nonretryable; automatic retry cannot change its input.",
       issueId: run.issueId ?? null,
     };
     if (blocksAutomaticSshReplay(run, agent)) {

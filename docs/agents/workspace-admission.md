@@ -54,9 +54,6 @@ Explicit selections and existing bound directories retain their fork behavior.
 Project moves bypass cooperative assignment derivation and use the project-move
 reconciler directly. Saving the same assignee does not derive a new workspace;
 review/status transitions preserve their current binding and revision.
-Assigning a configured execution-policy reviewer, advancing its stage or returning
-the task to its worker preserves that binding too. A policy handoff alone is not
-a workspace selection, even when the assignee changes.
 `sessionOnly` excludes project-default derivation. Automatic project-move binding
 patches do not use the direct-edit holder gate; explicit workspace edits still do.
 An active run never rejects the project move: its unchanged binding is reconciled

@@ -38,67 +38,13 @@ and owe one durable continuation; the later cleanup/released-writer pass does no
 owe another. Explicit Owner decisions, pauses/cancellation, task dependencies,
 newer runs and board-owned export recovery for accepted unsaved files retain
 their independent controls. Gate release never deletes the retained dirty root.
-An unsafe archive (`restore_unsafe_archive`) is a file-integrity failure, not
-unconfirmed stop evidence. Its action/source-run pair must match company and
-task; it remains a workspace repair obligation until scoped verified repair,
-completed workspace recovery or a saved fresh-workspace readiness receipt is
-present. Resolved action history alone
-does not certify these files as safe. Board-owned unsaved native export recovery
-retains its existing separate protection.
-Failed restores with a bound retained source also preserve their unsaved files.
-The predicate checks company, task, stopped run, native descriptor, lease and
-remote path together; a cleanup receipt alone cannot create this hold. A board
-action retains that protection when the existing system-recovery service adopts
-it. Agent-owned retrying exports do not acquire it. Verified copyback, completed
-recovery, the Owner's saved fresh-workspace choice, or the existing automatic
-fresh-isolation exit for saved input releases it automatically. The fresh exit
-must retain its scoped readiness receipt and source IDs; it never writes into
-the retained source.
-`resumeNativeWorkspaceSync` leaves ordinary cancelled exports rescue-only. The
-recovery service supplies its separate `assertRecoveryWriteAuthority` capability
-only for this exact retained-file hold, and rechecks maintenance ownership,
-source allocation and current writers at the host-write boundary. No saved
-descriptor or session format changes; prior-release references keep their
-existing validation and refusal behavior.
-A reconciliation cause alone is not a file-recovery candidate: batched reads
-must also prove the scoped unsafe archive or retained real files. A Stop
-coordinator with an outstanding file hold must not enqueue saved input while
-its executor or finalization owner is unverified; the input remains saved for
-the authorized coordinator. This does not restore a global Stop-evidence
-admission gate. After the files are saved, the startup owner's scoped
-before-provider-turn cancellation receipt plus the absence of provider events
-or results can prove that no turn ran. With no active executor or finalization
-owner, ordinary saved-input admission does not need a later physical cleanup
-receipt for that source.
-
-Queue claims return null for an already terminal row without changing the row
-or its wake; the existing running-row path is unchanged.
-
 Saved-message recovery follows the same rule: a terminal native source does not
 need a committed finalization record. Preserve missing or failed finalization
 evidence while the next authorized input passes normal admission.
-Gate release does not authorize saved input. Queue claim and provider dispatch
-verify each comment's company, agent, issue, actor namespace and durable receipt,
-including coalesced inputs. Invalid input is cancelled with
-`queued_input_authority_invalid`, without a reconciliation hold or an automatic
-retry. A system-owned carrier can carry human input only when each comment has
-its own saved human receipt; the carrier and comment-ID arrays grant no input
-authority. Cancelling an invalid unstarted carrier atomically saves its valid
-human inputs with their source-receipt provenance. The deferred worker admits
-those inputs normally, independently of the invalid/deleted input, exactly once.
-A fresh authorized message retains normal admission; uncertainty about
-the outcome of an authorized prior turn retains the liveness-first resend policy.
-Ordinary queued comments must include a message after the user's recorded Stop
-request, even after cleanup holds have disappeared. Compare the request time,
-not delayed workspace-finalization time; an explicit continuation retains its
-separate later authorization. Stop evidence reads are company/agent/issue scoped
-and paged with only the cancellation projection, rather than full run results.
 A fresh task Retry retains its exact terminal source as `interruptedRunId` in
 its continuation envelope, including a refused pre-dispatch admission. This
 renders the inspect-existing-work / never-replay-tool-history notice in both fresh
 and resumed prompts; the marker grants no preparation continuation authority.
-An automatic `transient_failure_retry` also retains this notice for its exact,
-task-scoped terminal parent, including a parent with an unknown result body.
 After that Retry is queued, lift only its ancestry's system failure block, using
 the existing status-version, human attribution and dependency checks. A human,
 declared, dependency or newer block stays in place.
@@ -115,9 +61,6 @@ These codes stay deterministic in the general classifier to prevent a second
 retry lane; only the legacy bootstrap proof with `providerWorkStarted: false`
 selects the preparation exception. Permanent scan failures and configuration
 errors do not acquire retries from caller-supplied budgets or retry metadata.
-Typed workspace restore failures with `remoteWorkspaceRestore.retryable=false`
-retain that refusal at setup settlement and at the general retry scheduler.
-They cannot enter a retry lane through the broader preparation error code.
 
 ## Failure classes
 

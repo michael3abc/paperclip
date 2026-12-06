@@ -862,7 +862,6 @@ async function finalizePreparedRuntime(input: {
   runtime: PreparedAdapterExecutionTargetRuntime;
   descriptor: NativeWorkspaceSyncDescriptor;
   assertOwnership?: () => Promise<void>;
-  assertRecoveryWriteAuthority?: () => Promise<void>;
   onPhase?: RuntimeSpanRunner;
   onCheckpoint?: (metrics: WorkspaceCheckpointMetrics) => Promise<void>;
 }): Promise<NativeWorkspaceSyncReference> {
@@ -870,12 +869,11 @@ async function finalizePreparedRuntime(input: {
     await input.assertOwnership?.();
     const [run] = await input.db.select({ status: heartbeatRuns.status }).from(heartbeatRuns)
       .where(eq(heartbeatRuns.id, input.runId));
-    if (!run || (run.status === "cancelled" && !input.assertRecoveryWriteAuthority)) {
+    if (!run || run.status === "cancelled") {
       // The runtime has already exported into private rescue staging. Refusing
       // this callback preserves that export without touching the shared tree.
       throw Object.assign(new Error("Cancelled workspace export retained for reconciliation"), { code: "WORKSPACE_EXPORT_ONLY" });
     }
-    await input.assertRecoveryWriteAuthority?.();
   };
   if (input.onPhase) await input.onPhase("workspace.restore", () => input.runtime.restoreWorkspace(undefined, assertWriteAuthority));
   else await input.runtime.restoreWorkspace(undefined, assertWriteAuthority);
@@ -1200,8 +1198,6 @@ export async function resumeNativeWorkspaceSync(input: {
   runId: string;
   target: AdapterExecutionTarget;
   assertOwnership?: () => Promise<void>;
-  /** Exact retained-file recovery capability; ordinary cancelled exports remain rescue-only. */
-  assertRecoveryWriteAuthority?: () => Promise<void>;
   onPhase?: RuntimeSpanRunner;
   onCheckpoint?: (metrics: WorkspaceCheckpointMetrics) => Promise<void>;
 }): Promise<boolean> {
@@ -1269,7 +1265,6 @@ export async function resumeNativeWorkspaceSync(input: {
     runtime,
     descriptor: existing.descriptor,
     assertOwnership: input.assertOwnership,
-    assertRecoveryWriteAuthority: input.assertRecoveryWriteAuthority,
     onPhase: input.onPhase,
     onCheckpoint: input.onCheckpoint,
   });
