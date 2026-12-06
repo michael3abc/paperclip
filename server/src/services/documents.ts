@@ -128,20 +128,14 @@ export function documentService(db: Db) {
       issue: { id: string; description: string | null },
       options: { includeSystem?: boolean } = {},
     ) => {
-      const [planDocument, documentSummaries] = await Promise.all([
-        db
-          .select(issueDocumentSelect)
-          .from(issueDocuments)
-          .innerJoin(documents, eq(issueDocuments.documentId, documents.id))
-          .where(and(eq(issueDocuments.issueId, issue.id), eq(issueDocuments.key, "plan")))
-          .then((rows) => rows[0] ?? null),
-        db
-          .select({ ...issueDocumentSelect, latestBody: sql<string>`''` })
-          .from(issueDocuments)
-          .innerJoin(documents, eq(issueDocuments.documentId, documents.id))
-          .where(eq(issueDocuments.issueId, issue.id))
-          .orderBy(asc(issueDocuments.key), desc(documents.updatedAt)),
-      ]);
+      // Read metadata once; only the plan body is part of this payload.
+      const documentSummaries = await db
+        .select({ ...issueDocumentSelect, latestBody: sql<string>`case when ${issueDocuments.key} = 'plan' then ${documents.latestBody} else '' end` })
+        .from(issueDocuments)
+        .innerJoin(documents, eq(issueDocuments.documentId, documents.id))
+        .where(eq(issueDocuments.issueId, issue.id))
+        .orderBy(asc(issueDocuments.key), desc(documents.updatedAt));
+      const planDocument = documentSummaries.find(document => document.key === "plan");
 
       const legacyPlanBody = planDocument ? null : extractLegacyPlanBody(issue.description);
 

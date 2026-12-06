@@ -772,7 +772,7 @@ export function projectService(db: Db, options: { captureWorkspaceUpdates?: bool
       return attachListMetrics(db, companyId, withWorkspaces);
     },
 
-    listByIds: async (companyId: string, ids: string[]): Promise<ProjectWithGoals[]> => {
+    listByIds: async (companyId: string, ids: string[], options: { workspaceProvider?: boolean } = {}): Promise<ProjectWithGoals[]> => {
       const dedupedIds = [...new Set(ids)];
       if (dedupedIds.length === 0) return [];
       const rows = await db
@@ -780,7 +780,7 @@ export function projectService(db: Db, options: { captureWorkspaceUpdates?: bool
         .from(projects)
         .where(and(eq(projects.companyId, companyId), inArray(projects.id, dedupedIds)));
       const withGoals = await attachGoals(db, rows);
-      const withWorkspaces = await attachWorkspaces(db, withGoals);
+      const withWorkspaces = await attachWorkspaces(db, withGoals, options);
       const byId = new Map(withWorkspaces.map((project) => [project.id, project]));
       return dedupedIds.map((id) => byId.get(id)).filter((project): project is ProjectWithGoals => Boolean(project));
     },

@@ -129,12 +129,89 @@ describe("saved first chat frame of a recently opened task", () => {
   });
 
   describe("bounds", () => {
+    it("restores a large paged Chat with both aliases, preserving its visible resources and pending cards", async () => {
+      const storage = new MemoryStorage();
+      const first = page(storage);
+      signIn(first.client);
+      const issue = openTask(first.client, 1, { comments: { ...recentComments(1, 20), hasMore: true } });
+      const refs = [issue.id, issue.identifier];
+      const oldAt = "2026-11-01T00:00:00Z";
+      const visibleAt = "2026-11-14T00:00:00Z";
+      // HOM-332 shape: 55 interactions, 242 attachments, 168 work products;
+      // HOM-281 also has a 36K plan. Keep synthetic content only.
+      const old = (prefix: string, count: number, bytes: number) => Array.from({ length: count }, (_, n) => ({
+        id: `${prefix}-${n}`, createdAt: oldAt, summary: "x".repeat(bytes),
+      }));
+      const attachment = { id: "visible-file", createdAt: visibleAt, originalFilename: "visible.png", contentPath: "/api/attachments/visible-file/content" };
+      const referenced = { id: "referenced-file", createdAt: oldAt, contentPath: "/api/attachments/referenced-file/content" };
+      const product = { id: "visible-product", createdAt: visibleAt, metadata: { attachmentId: "product-file" } };
+      const productFile = { id: "product-file", createdAt: oldAt };
+      const pending = { id: "pending", status: "pending", createdAt: oldAt, payload: { prompt: "Keep this question" } };
+      const resolved = { id: "resolved", status: "answered", createdAt: oldAt, resolvedAt: visibleAt, payload: { questions: [] } };
+      for (const ref of refs) {
+        first.client.setQueryData(coreKey(ref), { ...issue, conversationAgentId: "main-agent" });
+        first.client.setQueryData(commentsKey(ref), { ...recentComments(1, 20), hasMore: true,
+          comments: recentComments(1, 20).comments.map(c => ({ ...c, body: `${c.body} [file](${referenced.contentPath})` })) });
+        first.client.setQueryData(queryKeys.issues.interactions(ref), [...old("interaction", 53, 6_000), pending, resolved]);
+        first.client.setQueryData(queryKeys.issues.attachments(ref), [...old("attachment", 239, 900), attachment, referenced, productFile]);
+        first.client.setQueryData(queryKeys.issues.workProducts(ref), [...old("product", 167, 900), product]);
+        first.client.setQueryData(recentIssueActivityQueryKey(ref), [{ id: "activity", details: { resultSummary: "a".repeat(80_000) } }]);
+        first.client.setQueryData([...queryKeys.issues.documents(ref), "plan"], { key: "plan", body: "p".repeat(36_000) });
+      }
+      first.handle.flush();
+      const restored = page(storage).client;
+      for (const ref of refs) {
+        expect(restored.getQueryData(commentsKey(ref))).toMatchObject({ hasMore: true, latestCommentId: "comment-1-19" });
+        expect(restored.getQueryData(queryKeys.issues.interactions(ref))).toEqual([pending, resolved]);
+        expect(restored.getQueryData(queryKeys.issues.attachments(ref))).toEqual([attachment, referenced, productFile]);
+        expect(restored.getQueryData(queryKeys.issues.workProducts(ref))).toEqual([product]);
+        expect(restored.getQueryData([...queryKeys.issues.documents(ref), "plan"])).toEqual({ key: "plan", body: "p".repeat(36_000) });
+      }
+      // Persistence never changes the live cache. Revalidation restores the full collection.
+      const key = queryKeys.issues.attachments(issue.id);
+      const full = first.client.getQueryData<unknown[]>(key)!;
+      expect(full).toHaveLength(242);
+      expect(isRestoredSavedRead(restored, key)).toBe(true);
+      await restored.fetchQuery({ queryKey: key, queryFn: async () => full });
+      expect(restored.getQueryData(key)).toEqual(full);
+      expect(isRestoredSavedRead(restored, key)).toBe(false);
+    });
+
     it("keeps only the newest comments of a long window and says more exist", () => {
       const storage = savedPage((client) => { openTask(client, 1, { comments: recentComments(1, SAVED_TASK_CHAT_MAX_COMMENTS + 10) }); });
       const restored = page(storage).client.getQueryData<IssueRecentComments>(commentsKey("ABC-1"))!;
       expect(restored.comments).toHaveLength(SAVED_TASK_CHAT_MAX_COMMENTS);
       expect(restored.comments.at(-1)).toMatchObject({ id: `comment-1-${SAVED_TASK_CHAT_MAX_COMMENTS + 9}` });
       expect(restored).toMatchObject({ hasMore: true, oldestCommentId: "comment-1-10" });
+    });
+
+    it.each(["ordinary task", "complete Chat", "missing date"])("keeps resources without a reliable paged Chat boundary: %s", (mode) => {
+      const resource = { id: "older-file", createdAt: "2026-10-01T00:00:00Z" };
+      const storage = savedPage(client => {
+        const issue = openTask(client, 1);
+        client.setQueryData(coreKey(issue.id), { ...issue, conversationAgentId: mode === "ordinary task" ? null : "main-agent" });
+        const recent = { ...recentComments(1), hasMore: mode !== "complete Chat" };
+        if (mode === "missing date") recent.comments = recent.comments.map(comment => ({ ...comment, createdAt: new Date(NaN) }));
+        client.setQueryData(commentsKey(issue.identifier), recent);
+        client.setQueryData(queryKeys.issues.attachments(issue.identifier), [resource]);
+      });
+      expect(page(storage).client.getQueryData(queryKeys.issues.attachments("ABC-1"))).toEqual([resource]);
+    });
+
+    it("keeps same-run resources and uses causal comment anchors for the saved window", () => {
+      const at = "2026-11-12T00:00:00Z";
+      const sameRun = { id: "run-file", originatingRunId: "visible-run", createdAt: "2026-10-01T00:00:00Z" };
+      const anchored = { id: "anchor-file", createdAt: at };
+      const storage = savedPage(client => {
+        const issue = openTask(client, 1);
+        client.setQueryData(coreKey(issue.id), { ...issue, conversationAgentId: "main-agent" });
+        const recent = recentComments(1);
+        client.setQueryData(commentsKey(issue.identifier), { ...recent, hasMore: true,
+          comments: recent.comments.map(comment => ({ ...comment, createdByRunId: "visible-run", conversationAnchorAt: at })) });
+        client.setQueryData(queryKeys.issues.attachments(issue.identifier), [sameRun, anchored,
+          { id: "offscreen-file", createdAt: "2026-10-01T00:00:00Z" }]);
+      });
+      expect(page(storage).client.getQueryData(queryKeys.issues.attachments("ABC-1"))).toEqual([sameRun, anchored]);
     });
 
     it("saves chat only for the twenty most recently opened tasks", () => {

@@ -16,6 +16,7 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { documentService } from "../services/documents.js";
+import { createStatementCensus } from "./helpers/statement-census.js";
 
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
@@ -115,6 +116,27 @@ describeEmbeddedPostgres("documentService system issue documents", () => {
     expect(await svc.getIssueDocumentRevision(issueId, "other-document", original!.latestRevisionId!)).toBeNull();
     expect(await svc.getIssueDocumentRevision(randomUUID(), "plan", original!.latestRevisionId!)).toBeNull();
     expect(await svc.getIssueDocumentRevision(issueId, "plan", randomUUID())).toBeNull();
+  });
+
+  it("reads the plan body and ordered summaries in one statement without returning other bodies", async () => {
+    const { issueId } = await createIssueWithDocuments();
+    await svc.upsertIssueDocument({ issueId, key: "notes", format: "markdown", body: "Notes body", createdByUserId: "board-user" });
+    const expected = await svc.listIssueDocuments(issueId, { includeSystem: true });
+    const census = createStatementCensus(db);
+    try {
+      let payload!: Awaited<ReturnType<typeof svc.getIssueDocumentPayload>>;
+      const measured = await census.measure(async () => {
+        payload = await svc.getIssueDocumentPayload({ id: issueId, description: "<plan>Legacy</plan>" }, { includeSystem: true });
+      });
+      expect(payload.planDocument).toEqual(expected.find(document => document.key === "plan"));
+      expect(payload.documentSummaries).toEqual(expected.map(({ body: _body, ...summary }) => summary));
+      expect(payload.legacyPlanDocument).toBeNull();
+      expect(measured.statements).toBe(1);
+      const legacy = await svc.getIssueDocumentPayload({ id: randomUUID(), description: "<plan>Legacy</plan>" });
+      expect(legacy).toEqual({ planDocument: null, documentSummaries: [], legacyPlanDocument: { key: "plan", body: "Legacy", source: "issue_description" } });
+    } finally {
+      census.uninstall();
+    }
   });
 
   it("keeps system documents available for includeSystem and direct fetch callers", async () => {

@@ -290,6 +290,10 @@ five recent saved Chat slots. Warmup never creates issues; draft/onboarding cold
 opens keep their existing paths. Recent/comment-input activity projections omit the full current
 reference list; full activity and writes retain it. See `docs/agents/ui-features.md`
 and `docs/api/issues.md`.
+Persisted paged Chat resources follow the saved comment window; preserve pending
+and recently resolved interactions, same-run output and transitive file references.
+The per-task cap is 512 Ki UTF-16 code units including aliases/query state, with
+the existing 1 Mi per-user total. Network reads replace these saved projections.
 Task and Agent Chat first paint uses core/bootstrap without execution projections.
 Full detail and task-sidebar reads start after paint/idle (bounded by five seconds);
 saved completed Chat transcripts follow the same deferral. Live or missing-answer

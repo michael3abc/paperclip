@@ -36,6 +36,19 @@ describe.skipIf(!support.supported)("installed project workspace defaults", () =
     return f;
   }
 
+  it("keeps batched project hydration equivalent to individual reads with and without provider enrichment", async () => {
+    const f = await fixture();
+    const foreign = await createPluginWorkspaceFixture(db);
+    const svc = projectService(db);
+    const second = await svc.create(f.companyId, { name: "Second project" });
+    for (const options of [{}, { workspaceProvider: false }]) {
+      const expected = await Promise.all([second.id, f.input.projectId].map(id => svc.getById(id, options)));
+      const batch = await svc.listByIds(f.companyId, [second.id, f.input.projectId, second.id, foreign.input.projectId, randomUUID()], options);
+      expect(batch).toEqual(expected);
+      expect(batch).toHaveLength(2);
+    }
+  });
+
   it("keeps a new project on core storage when no environment selects the installed plugin", async () => {
     const f = await fixture();
     await db.update(projects).set({ executionWorkspacePolicy: null }).where(eq(projects.id, f.input.projectId));

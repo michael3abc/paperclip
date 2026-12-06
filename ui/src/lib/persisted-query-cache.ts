@@ -61,9 +61,9 @@ function queryDisplayData(key: readonly unknown[], data: unknown, denied: Readon
 
 /** Saved recent comments per task: the latest ones, enough for the first frame. */
 export const SAVED_TASK_CHAT_MAX_COMMENTS = 50;
-/** Saved chat bytes per task; a larger task opens through the bootstrap as before. */
-export const SAVED_TASK_CHAT_MAX_TASK_BYTES = 192 * 1024;
-/** Saved chat bytes per user across companies, newest tasks first. Keeps room for the rest of the cache. */
+/** Projected JSON UTF-16 code units per task, including query state and aliases. */
+export const SAVED_TASK_CHAT_MAX_TASK_BYTES = 512 * 1024;
+/** Projected JSON UTF-16 code units per user across companies, newest tasks first. */
 export const SAVED_TASK_CHAT_MAX_BYTES = 1024 * 1024;
 
 /**
@@ -93,6 +93,81 @@ function boundedChatData(key: readonly unknown[], data: unknown): unknown {
   // The window is chronological; keep its newest comments and say more exist.
   const comments = recent.comments.slice(-SAVED_TASK_CHAT_MAX_COMMENTS);
   return { ...recent, comments, hasMore: true, oldestCommentId: object(comments[0])?.id ?? null };
+}
+
+type ChatQuery = { queryKey: readonly unknown[]; state: { data: unknown } };
+const chatResourceKinds = new Set(["interactions", "attachments", "work-products"]);
+const timeOf = (value: unknown) => typeof value === "string" || value instanceof Date ? new Date(value).getTime() : NaN;
+
+/**
+ * Only paged standing Chats have a known offscreen history boundary. Save their
+ * resource rows with the recent comments, preserving pending/resolved decisions,
+ * same-run output and transitive file references. Other tasks keep full reads.
+ * This projects disk data only; restored reads remain invalidated and replaced
+ * by the existing network queries. `comments.hasMore` retains the history marker.
+ */
+function chatResourceWindows(queries: ChatQuery[], taskIdentity: ReadonlyMap<string, string>) {
+  const chats = new Set(queries.filter(query => query.queryKey[0] === "issues" && query.queryKey[1] === "detail" && object(query.state.data)?.conversationAgentId)
+    .map(issueIdentity));
+  const grouped = new Map<string, ChatQuery[]>();
+  for (const query of queries) {
+    const ref = taskChatFirstFrameRef(query.queryKey);
+    const task = ref && taskIdentity.get(ref.toLowerCase());
+    if (!task || !chats.has(task)) continue;
+    const group = grouped.get(task) ?? [];
+    group.push(query);
+    grouped.set(task, group);
+  }
+  const result = new Map<ChatQuery, unknown[]>();
+  for (const group of grouped.values()) {
+    const comments = group.filter(query => query.queryKey[1] === "comments").map(query => object(boundedChatData(query.queryKey, query.state.data)));
+    if (!comments.length || comments.some(recent => recent?.hasMore !== true || !Array.isArray(recent.comments) || !recent.comments.length)) continue;
+    const times = comments.flatMap(recent => (recent!.comments as unknown[]).map(comment => {
+      const row = object(comment);
+      return timeOf(row?.conversationAnchorAt ?? row?.createdAt);
+    }));
+    if (times.some(time => !Number.isFinite(time))) continue;
+    const since = Math.min(...times);
+    const refs = new Set<string>();
+    const collectRefs = (value: unknown, onRef?: (id: string) => void): void => {
+      if (typeof value === "string") {
+        for (const token of value.match(/[\w-]+/g) ?? []) if (!refs.has(token)) {
+          refs.add(token);
+          onRef?.(token);
+        }
+      } else if (Array.isArray(value)) value.forEach(item => collectRefs(item, onRef));
+      else if (value && typeof value === "object") Object.values(value).forEach(item => collectRefs(item, onRef));
+    };
+    for (const query of group) if (!chatResourceKinds.has(String(query.queryKey[1]))) collectRefs(boundedChatData(query.queryKey, query.state.data));
+    const rows = group.filter(query => chatResourceKinds.has(String(query.queryKey[1])) && Array.isArray(query.state.data));
+    const pending = new Map<string, unknown[]>();
+    const keep = new Set<unknown>();
+    const queue: unknown[] = [];
+    const retain = (value: unknown) => { if (!keep.has(value)) { keep.add(value); queue.push(value); } };
+    for (const query of rows) for (const value of query.state.data as unknown[]) {
+      const row = object(value);
+      const createdAt = timeOf(row?.createdAt);
+      const dependencies = [row?.id, row?.assetId, row?.issueCommentId, row?.sourceCommentId,
+        row?.sourceRunId, row?.originatingRunId, row?.createdByRunId].filter((id): id is string => typeof id === "string" && !!id);
+      if (!row || !Number.isFinite(createdAt) || createdAt >= since || timeOf(row.resolvedAt) >= since
+        || row.status === "pending" || dependencies.some(id => refs.has(id))) retain(value);
+      else for (const id of dependencies) {
+        const dependents = pending.get(id) ?? [];
+        dependents.push(value);
+        pending.set(id, dependents);
+      }
+    }
+    // Each retained row is visited once, including rows reached through another
+    // resource (for example an old attachment linked by a recent work product).
+    for (let index = 0; index < queue.length; index += 1) {
+      collectRefs(queue[index], id => {
+        for (const value of pending.get(id) ?? []) retain(value);
+        pending.delete(id);
+      });
+    }
+    for (const query of rows) result.set(query, (query.state.data as unknown[]).filter(value => keep.has(value)));
+  }
+  return result;
 }
 
 /** Task ref (lowercase) → company, from saved or cached task records. */
@@ -478,10 +553,14 @@ export function startPersistedQueryCache(client: QueryClient, options: {
     const taskCompanies = taskCompaniesOf(keptTasks);
     const taskIdentity = new Map<string, string>();
     for (const query of keptTasks) for (const ref of issueRefs(query)) taskIdentity.set(ref, issueIdentity(query));
-    const projected = [...merged.values()].filter(query => allowedIssue(query)
+    const candidates = [...merged.values()].filter(query => allowedIssue(query)
       && (query.queryKey[0] !== "link-preview" || previews.has(hashKey(query.queryKey)))
-      && !(query.queryKey[0] === "issues" && query.queryKey[1] === "detail" && !issueIds.has(issueIdentity(query))))
-      .map(query => projectQuery(query, userId)).filter(query => query.state.data !== undefined);
+      && !(query.queryKey[0] === "issues" && query.queryKey[1] === "detail" && !issueIds.has(issueIdentity(query))));
+    const windows = chatResourceWindows(candidates, taskIdentity);
+    const projected = candidates.map(query => {
+      const data = windows.get(query);
+      return projectQuery(data ? { ...query, state: { ...query.state, data } } : query, userId);
+    }).filter(query => query.state.data !== undefined);
     const chatTaskOf = (query: SavedQuery) => {
       const ref = taskChatFirstFrameRef(query.queryKey);
       return ref === null ? null : taskIdentity.get(ref.toLowerCase()) ?? "";
