@@ -22,8 +22,10 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded-postgres.js";
 import { captureClientQueries } from "../__tests__/helpers/query-plan.js";
-import { EXECUTION_BLOCKER_PERSON_RETRY_ACTION, getExecutionBlocker, listExecutionBlockersForIssues } from "./execution-blocker.js";
+import { EXECUTION_BLOCKER_PERSON_RETRY_ACTION, getExecutionBlocker, isRestoreHoldCandidateRecoveryAction, listExecutionBlockersForIssues } from "./execution-blocker.js";
 import { listConversationOwnershipBlockers } from "./conversation-continuation.js";
+import { loadBatchedRecoveryActions } from "./task-interruption-loaders.js";
+import { createStatementCensus } from "../__tests__/helpers/statement-census.js";
 import { EXECUTION_FINALIZATION_DEADLINE_MESSAGE } from "./execution-control-deadline.js";
 import { LEGACY_WORKSPACE_RECOVERY_MIGRATION } from "./legacy-workspace-recovery-migration.js";
 import { REMOTE_WORKSPACE_ABANDONED_EPOCH_SCHEMA } from "./remote-workspace-epoch-abandonment.js";
@@ -158,12 +160,16 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
       const f = await fixture(kind === "cause_only" ? {} : {
         resultJson: { workspaceRestoreFailure: "restore_unsafe_archive" },
       });
+      let evidenceRunId = f.run.id;
       if (kind === "foreign_unsafe_source") {
         const other = await fixture({ resultJson: { workspaceRestoreFailure: "restore_unsafe_archive" } });
+        evidenceRunId = other.run.id;
         await db.update(issueRecoveryActions).set({ evidence: { runId: other.run.id } })
           .where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
       }
-      const [row] = await loadBatchedRecoveryActions(db, f.companyId, [f.issueId]);
+      const [row] = await loadBatchedRecoveryActions(db, f.companyId, {
+        issueIds: [f.issueId], runIds: [evidenceRunId], unfinishedRunIds: [], queuedContinuationIds: [],
+      });
       expect(row.hasScopedFileHold).toBe(kind === "own_unsafe_source");
       expect(isRestoreHoldCandidateRecoveryAction(row)).toBe(kind === "own_unsafe_source");
     },
@@ -436,7 +442,7 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
     const [savedComment] = await db.insert(issueComments).values({ companyId, issueId: abandonedHold!.id, authorUserId: "u1", authorType: "user", body: "Please continue" }).returning();
     await db.insert(agentWakeupRequests).values({ companyId, agentId, source: "on_demand", reason: "issue_commented", status: "deferred_issue_execution", requestedByActorType: "user", payload: { issueId: abandonedHold!.id, commentId: savedComment!.id } });
 
-    // 4. Snapshot-only preservation hold on reassigned owner -> MUST STAY HELD (not released by copyback-only predicate)
+    // 4. Snapshot-only completed preservation on a reassigned owner -> fork releases it (HOM-1003 completed-recovery exit)
     const [snapshotOnlyHold] = await db.insert(issues).values({ companyId, title: "Snapshot only", status: "in_progress", assigneeAgentId: otherAgentId }).returning();
     const sRunId = randomUUID(), sActionId = randomUUID();
     await db.insert(heartbeatRuns).values({ id: sRunId, companyId, agentId, issueId: snapshotOnlyHold!.id, scopeKind: "issue", status: "failed", runtimeMode: "native", finishedAt: new Date(now - 200_000) });
@@ -563,7 +569,8 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
         });
       }
       await db.insert(issueRecoveryActions).values({
-        id: migActionId, companyId, sourceIssueId: migIssue!.id, kind: "active_run_watchdog", status: "resolved", outcome: "blocked",
+        // The real legacy recovery producer writes a board owner; fork file holds are owner-scoped (HOM-1003).
+        id: migActionId, companyId, sourceIssueId: migIssue!.id, kind: "active_run_watchdog", ownerType: "board", status: "resolved", outcome: "blocked",
         cause: "legacy_execution_requires_reconciliation", fingerprint: `mig-${i}`, nextAction: "Migrated hold.",
         evidence: {
           runId: migRunId, automaticRecovery: { replay: "blocked" }, workspaceRestoreFailure: "restore_failed",
@@ -613,20 +620,12 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
       canReconstructWorkspace: true, workspaceRepairRequired: true, canRecordWorkspaceRepair: false,
       canRetry: false, canContinue: false, savedMessageCount: 0,
     });
-    expect(batchedAll.get(restoredHold!.id)).toMatchObject({
-      recoveryActionId: rActionId, runId: rSourceId, agentId, cause: "legacy_execution_requires_reconciliation",
-      workspaceRepairRequired: false, canRecordWorkspaceRepair: false, canRetry: true, canContinue: false,
-      savedMessageCount: 0, workspaceRecovery: { status: "recovered", stage: "saving_receipts" },
-    });
-    expect(batchedAll.get(abandonedHold!.id)).toMatchObject({
-      recoveryActionId: aActionId, runId: aRunId, agentId, cause: "legacy_execution_requires_reconciliation",
-      workspaceRepairRequired: false, canRecordWorkspaceRepair: false, canRetry: true, canContinue: false,
-      savedMessageCount: 1, workspaceRecovery: { status: "blocked", canRetry: true },
-    });
-    expect(batchedAll.get(snapshotOnlyHold!.id)).toMatchObject({
-      recoveryActionId: sActionId, runId: sRunId, agentId, cause: "legacy_execution_requires_reconciliation",
-      workspaceRepairRequired: true, canRecordWorkspaceRepair: false, canRetry: false, canContinue: false,
-    });
+    // Fork: resolved bookkeeping with recovered files is history, not an admission hold.
+    expect(batchedAll.get(restoredHold!.id)).toBeNull();
+    // Fork: a resolved abandoned-preparation record without an independent file hold is history.
+    expect(batchedAll.get(abandonedHold!.id)).toBeNull();
+    // Fork: completed snapshot preservation releases this historical action for the new owner.
+    expect(batchedAll.get(snapshotOnlyHold!.id)).toBeNull();
     expect(batchedAll.get(releasedHold!.id)).toBeNull();
     expect(batchedAll.get(refusalIssue!.id)).toMatchObject({
       runId: refRunId, agentId, cause: "native_restart_recovery_blocked", canRetry: false, canContinue: false,
