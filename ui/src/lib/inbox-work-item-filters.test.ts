@@ -8,6 +8,7 @@ const now = new Date("2099-06-15T12:00:00Z");
 const approval = (id: string, updatedAt = now): Approval => ({
   id, companyId: "company-1", type: "hire_agent", status: "pending", payload: { name: id },
   requestedByAgentId: "agent-1", requestedByUserId: null, decidedByUserId: null,
+  decidedByAgentId: null, delegation: null,
   decidedAt: null, decisionNote: null, createdAt: updatedAt, updatedAt,
 });
 const items = () => getInboxWorkItems({

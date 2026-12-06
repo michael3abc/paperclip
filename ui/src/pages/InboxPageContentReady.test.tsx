@@ -433,6 +433,7 @@ describe("Issues / Inbox page-load content readiness gates", () => {
     const decision = (id: string, name: string, updatedAt: Date): Approval => ({
       id, companyId: "company-1", type: "hire_agent", status: "pending", payload: { name },
       requestedByAgentId: null, requestedByUserId: null, decidedByUserId: null,
+      decidedByAgentId: null, delegation: null,
       decidedAt: null, decisionNote: null, createdAt: updatedAt, updatedAt,
     });
     await renderEverything([
@@ -447,6 +448,7 @@ describe("Issues / Inbox page-load content readiness gates", () => {
     const decision = (id: string, name: string, status: Approval["status"]): Approval => ({
       id, companyId: "company-1", type: "hire_agent", status, payload: { name },
       requestedByAgentId: null, requestedByUserId: "user-1", decidedByUserId: "user-1",
+      decidedByAgentId: null, delegation: null,
       decidedAt: null, decisionNote: null, createdAt: now, updatedAt: now,
     });
     const dismissals = ["handled", "dismissed"].map((id): InboxDismissal => ({
