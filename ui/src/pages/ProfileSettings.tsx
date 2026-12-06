@@ -26,7 +26,7 @@ function deriveInitials(name: string) {
 
 export function ProfileSettings() {
   const { setBreadcrumbs } = useBreadcrumbs();
-  const { selectedCompanyId, selectedCompany } = useCompany();
+  const { selectedCompanyId, selectedCompany, companies } = useCompany();
   const queryClient = useQueryClient();
   const avatarInputId = useId();
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
@@ -290,7 +290,7 @@ export function ProfileSettings() {
         </form>
 
         <InboxAgentPolicyControl companyId={selectedCompanyId} />
-        <PushNotificationSettings userId={sessionQuery.data.user.id} companyId={selectedCompanyId} />
+        <PushNotificationSettings userId={sessionQuery.data.user.id} companyId={selectedCompanyId} companies={companies} />
 
       </section>
     </div>

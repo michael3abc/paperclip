@@ -34,7 +34,7 @@ import {
 import { Router } from "express";
 import { subscriptionPriceSchema, mergeSubscriptionsSchema, CLOUD_TRIAL_INFERENCE_STATUSES, cloudTrialTelemetryEventSchema, migrateCloudTrialAgentsSchema, onboardingTelemetryEventSchema } from "@paperclipai/shared";
 import { z } from "zod";
-import { pushRequestContextSchema, pushPreferencesRequestSchema, pushSubscribeRequestSchema, savePmWorkerPolicySchema } from "@paperclipai/shared";
+import { pushMuteRequestSchema, pushMutesQuerySchema, pushRequestContextSchema, pushPreferencesRequestSchema, pushSubscribeRequestSchema, savePmWorkerPolicySchema } from "@paperclipai/shared";
 import { getHiddenSettings } from "../services/settings-visibility.js";
 import {
   gitHubRepositoryPageQuerySchema,
@@ -7854,6 +7854,8 @@ registerCurrentRoute({
 
 for (const [method, routePath, summary, body, success] of [
   ["get", "/api/push", "Read your account push settings, safe device list and recent delivery receipts", undefined, 200],
+  ["get", "/api/push/mutes", "Read your company and agent mutes (requires companyId query parameter)", undefined, 200],
+  ["put", "/api/push/mutes", "Set your company or agent mute and permanently skip matching unsent pushes", pushMuteRequestSchema, 200],
   ["put", "/api/push/preferences", "Update account categories and cancel matching unsent notifications", pushPreferencesRequestSchema, 200],
   ["post", "/api/push/subscriptions", "Enroll this browser for the authenticated account (maximum 20 active devices)", pushSubscribeRequestSchema, 201],
   ["delete", "/api/push/subscriptions/{id}", "Revoke your own device, including after company membership loss", pushRequestContextSchema, 204],
@@ -7861,6 +7863,7 @@ for (const [method, routePath, summary, body, success] of [
 ] as const) {
   registerCurrentRoute({
     method, path: routePath, tags: ["push"], summary, body,
+    ...(routePath === "/api/push/mutes" && method === "get" ? { query: pushMutesQuerySchema } : {}),
     description: "Authenticated human session or cloud tenant only; board keys, agent keys and local implicit identities are denied. Mutations must match expectedUserId to the current account. Company access is required except for revoking your own device. No endpoint or subscription encryption keys are returned. Submitted means accepted by the push service, not confirmed receipt on a phone.",
     responses: { [success]: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
   });

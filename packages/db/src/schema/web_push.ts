@@ -1,7 +1,8 @@
-import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, foreignKey, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { PushCategory } from "@paperclipai/shared";
 import { authUsers } from "./auth.js";
+import { agents } from "./agents.js";
 import { companies } from "./companies.js";
 
 export const pushPreferences = pgTable("push_preferences", {
@@ -10,6 +11,19 @@ export const pushPreferences = pgTable("push_preferences", {
   categories: jsonb("categories").$type<Record<PushCategory, boolean>>().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+/** Null agent means the whole company; deleting an agent removes its mute. */
+export const pushMutes = pgTable("push_mutes", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  companyId: uuid("company_id").notNull().references(() => companies.id, { onDelete: "cascade" }),
+  userId: text("user_id").notNull().references(() => authUsers.id, { onDelete: "cascade" }),
+  agentId: uuid("agent_id"),
+}, t => ({
+  companyUq: uniqueIndex("push_mutes_company_uq").on(t.companyId, t.userId).where(sql`${t.agentId} is null`),
+  agentUq: uniqueIndex("push_mutes_agent_uq").on(t.companyId, t.userId, t.agentId).where(sql`${t.agentId} is not null`),
+  agentFk: foreignKey({ columns: [t.companyId, t.agentId], foreignColumns: [agents.companyId, agents.id],
+    name: "push_mutes_company_agent_fk" }).onDelete("cascade"),
+}));
+
 export const pushSubscriptions = pgTable("push_subscriptions", {
   id: uuid("id").primaryKey().defaultRandom(),
   userId: text("user_id").notNull().references(() => authUsers.id, { onDelete: "cascade" }),
@@ -33,6 +47,7 @@ export const pushDeliveries = pgTable("push_deliveries", {
   sourceKind: text("source_kind").notNull(), sourceId: uuid("source_id").notNull(),
   category: text("category").$type<PushCategory | "test">().notNull(),
   actorUserId: text("actor_user_id"),
+  agentIds: uuid("agent_ids").array().notNull().default(sql`'{}'::uuid[]`),
   status: text("status").notNull().default("queued"),
   attempts: integer("attempts").notNull().default(0),
   lastError: text("last_error"),

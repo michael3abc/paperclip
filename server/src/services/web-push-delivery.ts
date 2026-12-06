@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray, lte, sql } from "drizzle-orm";
 import { pushDeliveries, pushPreferences, pushSubscriptions, type Db } from "@paperclipai/db";
 import type { PushPayload } from "@paperclipai/shared";
+import { isPushSourceMuted } from "./web-push-mutes.js";
 import { resolvePushAudience, pushActor } from "./web-push-audience.js";
 import type { PushSource } from "./web-push-events.js";
 import type { PushSender, PushSendResult } from "./web-push-transport.js";
@@ -58,6 +59,11 @@ export function webPushDeliveryService(db: Db, send: PushSender, clock: () => nu
       const payloads: { row: typeof first; payload: PushPayload }[] = [];
       for (const row of group) {
         let payload: PushPayload | null = null;
+        if (row.category !== "test" && await isPushSourceMuted(db, row as PushSource, row.userId)) {
+          await db.update(pushDeliveries).set({ status: "skipped", leaseId: null, lastError: "muted" })
+            .where(and(eq(pushDeliveries.id, row.id), eq(pushDeliveries.leaseId, lease), eq(pushDeliveries.status, "sending")));
+          continue;
+        }
         if (row.attempts >= 4) {
           await db.update(pushDeliveries).set({ status: "failed", leaseId: null, lastError: "attempt_limit_reached" })
             .where(and(eq(pushDeliveries.id, row.id), eq(pushDeliveries.leaseId, lease), eq(pushDeliveries.status, "sending")));

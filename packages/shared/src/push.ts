@@ -30,3 +30,11 @@ export interface PushSettings {
   devices: PushDevice[]; recent: PushDeliveryStatus[];
 }
 export interface PushPayload { title: string; body: string; url: string; tag: string; subscriptionId?: string; }
+
+export const pushMutesQuerySchema = z.object({ companyId: z.string().uuid() }).strict();
+export const pushMuteRequestSchema = pushRequestContextSchema.extend({
+  agentId: z.string().uuid().nullable(), muted: z.boolean(),
+}).strict();
+export interface PushMuteSettings {
+  userId: string; companyId: string; companyMuted: boolean; agentIds: string[];
+}

@@ -163,6 +163,11 @@ policy must not require a Core code change. See
 Apply Telemetry, Observability and run-log review by file path, not word matches;
 see `rules/data-paths.mdc` and `docs/agents/platform-notes.md` for paths and review levels.
 
+Web Push company/agent mutes are personal and company-scoped. Preserve event-author
+plus task conversation/assignee/creator attribution, enqueue and delivery checks,
+permanent skipped receipts, and the dedicated test-push bypass. Mutes never hide
+Inbox, task or Chat content. See `doc/DEVELOPING.md` (Web Push).
+
 Antigravity Runner uses upstream `agy acp` 1.5.19 without an
 `ANTIGRAVITY_HARNESS_PATH` helper declaration (HOM-904 main decision).
 Keep the generic verified helper mechanism and its tests; `agy_local` shared

@@ -2031,6 +2031,16 @@ audit details or database-query error logs. Database backups require the same
 protection as other application secrets. Notification bodies are derived from
 current stored visible source records and are not copied into the delivery ledger.
 
+HOM-1011 additive migration `0533_strong_zuras.sql` adds company-scoped
+`push_mutes` with user and optional agent. Partial unique indexes enforce one company mute for `(company_id,user_id)` when agent is
+null and one agent mute for `(company_id,user_id,agent_id)` otherwise. A composite
+company/agent foreign key prevents cross-company agents; deleting an agent cascades
+its mute instead of turning it into a company mute. User/company deletion cascades.
+`push_deliveries.agent_ids` preserves event/task attribution without notification
+content. Both enqueue and mute writes lock the user's existing preference row
+(shared/exclusive) so an opt-out cannot miss newly committed pending receipts.
+Muted receipts settle as `skipped` and never return to the pending queue.
+
 Producers insert receipts and notify the existing database work protocol inside
 the source transaction. Outer rollback produces neither deliveries nor dispatch.
 A unique `(subscription_id,event_key)` prevents duplicate enrollment of one event.
