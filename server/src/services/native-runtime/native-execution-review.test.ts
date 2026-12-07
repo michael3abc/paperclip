@@ -14,6 +14,7 @@ import { reconcileNativeFinalizations } from "./native-finalization-reconciler.j
 import { appendHeartbeatRunEvent } from "../heartbeat-run-events.js";
 import { PROCESS_IDENTITY_RECORDED } from "../native-local-process-stop.js";
 import { prepareNativeExecutionReview } from "./native-execution-review.js";
+import { deriveNativeAcceptedOutcome } from "./native-accepted-outcome.js";
 import type { PrpStructuredRunResult } from "../../vendor/paperclip-runner/index.js";
 
 const done: PrpStructuredRunResult = { schema: "paperclip.run_result.v1", reportedWorkDisposition: "done",
@@ -57,16 +58,23 @@ describe("native execution policy reviews", () => {
     const read = async () => (await db.select().from(issues).where(eq(issues.id, issueId)))[0]!;
     const resolve = (decision: "accept" | "reject", reason = "Reviewed document:research; evidence requires the recorded decision.") =>
       authority.execute({ tool: "resolve_review", callId: randomUUID(), arguments: { decision, reason } });
-    async function finish(workspaceFinalizeStatus: "succeeded" | "failed" = "succeeded") {
+    async function finish(workspaceFinalizeStatus: "succeeded" | "failed" = "succeeded", acceptedRefusal = false) {
       const contractId = randomUUID(), resultId = randomUUID();
       await db.insert(completionContracts).values({ id: contractId, companyId, issueId, revision: 1,
         schemaVersion: "paperclip.completion-contract.v1", policyVersion: "test", risk: "standard", completionAuthority: "server_arbiter",
         incompleteCriteriaPolicy: "preserve_non_terminal", contractJson: { revision: "test", criteria: [] }, canonicalSha256: randomUUID(),
         createdByActorType: "system", createdByActorId: "test" });
       await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date(), completionContractId: contractId }).where(eq(heartbeatRuns.id, runId));
+      const terminal = { schema: "paperclip.prp.terminal.v1" as const,
+        runTerminalState: acceptedRefusal ? "failed" as const : "succeeded" as const,
+        turnTerminalState: acceptedRefusal ? "failed" as const : "completed" as const, reportedWorkDisposition: "done" as const };
+      const acceptedOutcome = acceptedRefusal ? deriveNativeAcceptedOutcome({ terminal, providerFailure: null,
+        providerExplanation: { schema: "paperclip.provider-failure.v1", provider: "codex", phase: "turn",
+          category: "overloaded", message: "busy", retryability: "transient" } }) : null;
+      if (acceptedRefusal) expect(acceptedOutcome).not.toBeNull();
       await db.insert(nativeRunResults).values({ id: resultId, companyId, issueId, runId, completionContractId: contractId,
         serverFingerprint: randomUUID(), canonicalSha256: randomUUID(), schemaStatus: "accepted", resultJson: { result: done,
-          terminal: { schema: "paperclip.prp.terminal.v1", runTerminalState: "succeeded", turnTerminalState: "completed", reportedWorkDisposition: "done" } } });
+          terminal, ...(acceptedOutcome ? { acceptedOutcome } : {}) } });
       await db.insert(nativeRunFinalizations).values({ companyId, issueId, runId, phase: "received", resultId });
       return finalizeNativeRun({ db, runId, workspaceFinalizeStatus, projectRunStatus: true });
     }
@@ -113,6 +121,20 @@ describe("native execution policy reviews", () => {
       executionState: { status: "pending", currentStageType: "approval" } } : { status: "done", executionState: { status: "completed" } });
   });
 
+  it.each(["accept", "reject", "human-gate"] as const)("settles %s from the accepted outcome after a transient refusal", async kind => {
+    const f = await fixture(kind === "human-gate");
+    await f.resolve(kind === "reject" ? "reject" : "accept");
+    await f.finish("succeeded", true);
+    expect(await f.read()).toMatchObject(kind === "reject"
+      ? { status: "in_progress", assigneeAgentId: f.workerId, executionState: { status: "changes_requested" } }
+      : kind === "human-gate"
+        ? { status: "in_review", assigneeUserId: "reserved-owner", executionState: { currentStageType: "approval" } }
+        : { status: "done", executionState: { status: "completed" } });
+    expect(await db.select().from(issueExecutionDecisions).where(eq(issueExecutionDecisions.issueId, f.issueId))).toHaveLength(1);
+    const [saved] = await db.select().from(nativeRunResults).where(eq(nativeRunResults.runId, f.runId));
+    expect(saved?.resultJson.terminal).toMatchObject({ runTerminalState: "failed", turnTerminalState: "failed" });
+  });
+
   it("replays only the exact recorded choice and rejects changed decisions", async () => {
     const f = await fixture();
     expect(await f.resolve("reject")).toEqual(await f.resolve("reject"));
@@ -143,10 +165,10 @@ describe("native execution policy reviews", () => {
     expect(await db.select().from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, f.companyId), eq(agentWakeupRequests.agentId, f.workerId)))).toHaveLength(0);
   });
 
-  async function releasedReview(decision: "accept" | "reject" = "accept", humanGate = false) {
+  async function releasedReview(decision: "accept" | "reject" = "accept", humanGate = false, acceptedRefusal = false) {
     const f = await fixture(humanGate);
     await f.resolve(decision);
-    await f.finish("failed");
+    await f.finish("failed", acceptedRefusal);
     // Heartbeat failure cleanup releases the issue; workspace finalization alone
     // intentionally does not. Repair must reconcile the original accepted result.
     const processStartedAt = new Date();
@@ -184,6 +206,20 @@ describe("native execution policy reviews", () => {
     expect(await f.read()).toMatchObject(kind === "reject"
       ? { status: "in_progress", assigneeAgentId: f.workerId, executionState: { status: "changes_requested" } }
       : { status: "in_review", assigneeUserId: "reserved-owner", executionState: { currentStageType: "approval" } });
+    const wakes = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
+    expect(wakes).toHaveLength(kind === "reject" ? 1 : 0);
+  });
+
+  it.each(["accept", "reject", "human-gate"] as const)("recovers released %s from the accepted outcome after a transient refusal", async kind => {
+    const f = await releasedReview(kind === "reject" ? "reject" : "accept", kind === "human-gate", true);
+    await reconcileNativeFinalizations(db, [f.runId]);
+    await reconcileNativeFinalizations(db, [f.runId]);
+    expect(await f.read()).toMatchObject(kind === "reject"
+      ? { status: "in_progress", assigneeAgentId: f.workerId, executionState: { status: "changes_requested" } }
+      : kind === "human-gate"
+        ? { status: "in_review", assigneeUserId: "reserved-owner", executionState: { currentStageType: "approval" } }
+        : { status: "done", executionState: { status: "completed" } });
+    expect(await db.select().from(issueExecutionDecisions).where(eq(issueExecutionDecisions.issueId, f.issueId))).toHaveLength(1);
     const wakes = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.companyId));
     expect(wakes).toHaveLength(kind === "reject" ? 1 : 0);
   });
