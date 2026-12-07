@@ -87,7 +87,7 @@ export function workspaceFileRecoveryReleasedCondition(runId: string | AnyColumn
         and repaired.heartbeat_run_id = repaired_run.id
       join ${issueRecoveryActions} repair_action on repair_action.company_id = repaired.company_id
         and repair_action.source_issue_id = repaired.issue_id
-        and repair_action.id::text = repaired.metadata->>'recoveryActionId'
+        and repair_action.id = ${canonicalExecutionUuid(sql`repaired.metadata->>'recoveryActionId'`)}
       where repaired_run.company_id = ${issueRecoveryActions.companyId} and repaired_run.id = ${runId}
         and repaired.issue_id = ${issueRecoveryActions.sourceIssueId}
         and repaired_run.runner_profile_json#>>'{nativeWorkspaceSync,state}' = 'finalized'

@@ -175,6 +175,45 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
     },
   );
 
+  it("fork merges source-only unsafe holds with literal holds by newest row", async () => {
+    const f = await fixture({ resultJson: { workspaceRestoreFailure: "restore_unsafe_archive" } });
+    const [sourceHold] = await db.update(issueRecoveryActions).set({ status: "resolved", ownerType: "board",
+      updatedAt: new Date("2030-01-01") }).where(eq(issueRecoveryActions.sourceIssueId, f.issueId)).returning();
+    const seed = async (title: string, sourceMarker: boolean, literalMarker: boolean) => {
+      const [issue] = await db.insert(issues).values({ companyId: f.companyId, title, status: "blocked", assigneeAgentId: f.agentId }).returning();
+      const [run] = await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.agentId,
+        issueId: issue.id, runtimeMode: "legacy", status: "failed", errorCode: "adapter_failed",
+        startedAt: new Date("2020-01-01"), finishedAt: new Date("2020-01-02"), contextSnapshot: { issueId: issue.id },
+        resultJson: sourceMarker ? { workspaceRestoreFailure: "restore_unsafe_archive" } : {},
+      }).returning();
+      const [hold] = await db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: issue.id,
+        kind: "active_run_watchdog", status: "resolved", ownerType: "board", cause: "legacy_execution_requires_reconciliation",
+        fingerprint: randomUUID(), nextAction: "Repair saved files.", updatedAt: new Date("2030-01-01"),
+        evidence: { runId: run.id, ...(literalMarker ? { workspaceRestoreFailure: "restore_unsafe_archive" } : {}) },
+      }).returning();
+      return { issue, run, hold };
+    };
+    const literal = await seed("Literal hold", false, true);
+    const both = await seed("Both hold sources", true, false);
+    const [olderLiteral] = await db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: both.issue.id,
+      kind: "active_run_watchdog", status: "resolved", ownerType: "board", cause: "legacy_execution_requires_reconciliation",
+      fingerprint: randomUUID(), nextAction: "Older literal hold.", updatedAt: new Date("2029-01-01"),
+      evidence: { runId: both.run.id, workspaceRestoreFailure: "restore_unsafe_archive" },
+    }).returning();
+    const ids = [f.issueId, literal.issue.id, both.issue.id];
+    const read = () => listExecutionBlockersForIssues(db, f.companyId, ids, { restoreHoldsOnly: true });
+    const batched = await read();
+    expect(batched.get(f.issueId)).toMatchObject({ recoveryActionId: sourceHold.id, workspaceRepairRequired: true });
+    expect(batched.get(literal.issue.id)).toMatchObject({ recoveryActionId: literal.hold.id, workspaceRepairRequired: true });
+    expect(batched.get(both.issue.id)).toMatchObject({ recoveryActionId: both.hold.id });
+    for (const id of ids) expect(batched.get(id)).toEqual(await getExecutionBlocker(db, f.companyId, id));
+    await db.update(issueRecoveryActions).set({ updatedAt: new Date("2031-01-01") }).where(eq(issueRecoveryActions.id, olderLiteral.id));
+    expect((await read()).get(both.issue.id)).toMatchObject({ recoveryActionId: olderLiteral.id });
+    await db.update(issueRecoveryActions).set({ updatedAt: new Date("2030-01-01") }).where(eq(issueRecoveryActions.id, olderLiteral.id));
+    const highestId = [olderLiteral.id, both.hold.id].sort().at(-1);
+    expect((await read()).get(both.issue.id)).toMatchObject({ recoveryActionId: highestId });
+  });
+
   it("starts independent hold and issue reads together", async () => {
     const f = await fixture();
     let release!: () => void, issueStarted!: () => void;

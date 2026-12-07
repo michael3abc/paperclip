@@ -8,6 +8,7 @@ import {
   companies,
   createDb,
   applyPendingMigrations,
+  environmentLeases,
   executionWorkspaces,
   executionWorkspaceSnapshots,
   heartbeatRuns,
@@ -416,19 +417,40 @@ describe.skipIf(!support.supported)("task interruption query plans and sub-phase
 
     // 1. Active blocked saved-work hold -> restore_holds clears canRetry and sets workspace_repair_required
     const [blockedHold] = await db.insert(issues).values({ companyId, title: "Blocked restore hold", status: "in_progress", assigneeAgentId: agentId }).returning();
-    const blockedRunId = randomUUID();
+    const blockedRunId = randomUUID(), blockedLeaseId = randomUUID(), blockedWsId = randomUUID();
+    const blockedProviderLeaseId = "sbx-blocked", blockedCwd = "/home/daytona/blocked";
+    // Fork HOM-1003: a board-owned retained-file hold needs a bound native source.
+    await db.insert(executionWorkspaces).values({
+      id: blockedWsId, companyId, sourceIssueId: blockedHold!.id, mode: "isolated_workspace",
+      strategyType: "git_worktree", name: "Blocked retained source", providerType: "cloud_sandbox",
+    });
     await db.insert(heartbeatRuns).values({
       id: blockedRunId, companyId, agentId, nativeIssueId: blockedHold!.id, issueId: blockedHold!.id,
       scopeKind: "issue", runtimeMode: "native", status: "failed", errorCode: "adapter_failed",
       createdAt: new Date(now - 60_000), finishedAt: new Date(now - 50_000), contextSnapshot: { issueId: blockedHold!.id },
-      runnerProfileJson: { nativeWorkspaceSync: { state: "prepared" } },
+      runnerProfileJson: { nativeWorkspaceSync: {
+        schema: "paperclip.native-workspace-sync/v3", workspaceId: blockedWsId, leaseId: blockedLeaseId,
+        providerLeaseId: blockedProviderLeaseId, remoteCwd: blockedCwd, state: "prepared",
+        descriptorSha256: "a".repeat(64), baselineSha256: "b".repeat(64), finalHostSha256: null,
+        resourceDisposition: null,
+      } },
+    });
+    await db.insert(environmentLeases).values({
+      id: blockedLeaseId, companyId, issueId: blockedHold!.id, heartbeatRunId: blockedRunId,
+      executionWorkspaceId: blockedWsId, provider: "daytona", providerLeaseId: blockedProviderLeaseId,
+      leasePolicy: "retain_on_failure", status: "released", cleanupStatus: "success", releasedAt: new Date(now - 40_000),
+      metadata: { remoteCwd: blockedCwd, pendingCleanupInFlight: false, remoteExecutionTermination: {
+        schema: "paperclip.remote-termination.v1", companyId, runId: blockedRunId, leaseId: blockedLeaseId,
+        provider: "daytona", providerLeaseId: blockedProviderLeaseId, state: "destroyed",
+        confirmedAt: new Date(now - 40_000).toISOString(),
+      } },
     });
     await db.insert(issueRecoveryActions).values({
-      companyId, sourceIssueId: blockedHold!.id, kind: "active_run_watchdog", status: "resolved", outcome: "blocked",
+      companyId, sourceIssueId: blockedHold!.id, kind: "active_run_watchdog", status: "resolved", outcome: "blocked", ownerType: "board",
       cause: "legacy_execution_requires_reconciliation", fingerprint: `blocked-${blockedRunId}`, nextAction: "Repair workspace.",
       evidence: {
         runId: blockedRunId, automaticRecovery: { replay: "blocked" }, workspaceRestoreFailure: "restore_failed",
-        workspaceRestoreRecovery: { schema: "paperclip.workspace-restore-recovery.v1", leaseIds: [] },
+        workspaceRestoreRecovery: { schema: "paperclip.workspace-restore-recovery.v1", leaseIds: [blockedLeaseId] },
         workspaceRecovery: { schema: "paperclip.workspace-recovery.v1", runId: blockedRunId, stage: "verifying_stop", status: "blocked", attempt: 1, requestIds: [] },
       },
     });
@@ -625,7 +647,8 @@ describe.skipIf(!support.supported)("task interruption query plans and sub-phase
       expect(ownershipNodes.some((n) => n.type === "Seq Scan" && n.relation === "heartbeat_run_events")).toBe(false);
       expect(ownershipNodes.some((n) => n.type === "Seq Scan" && n.relation === "environment_leases")).toBe(false);
 
-      const wakeupsQ = restoreHoldQueries.find((q) => q.query.includes('from "agent_wakeup_requests"'));
+      const wakeupsQ = restoreHoldQueries.find((q) => q.query.includes('from "agent_wakeup_requests"')
+        && !q.query.includes('from "issue_recovery_actions"') && !q.query.includes("union all"));
       expect(wakeupsQ).toBeDefined();
       const wakeupsNodes = await explainGenericPlan(planDb, wakeupsQ!);
       expect(wakeupsNodes.some((n) => n.index === "agent_wakeup_requests_company_active_issue_idx"), `wakeupsNodes: ${JSON.stringify(wakeupsNodes)}`).toBe(true);

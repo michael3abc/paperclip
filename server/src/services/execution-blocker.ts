@@ -410,13 +410,16 @@ export function scopedWorkspaceFileHoldPredicate() {
  * recovery-action queries filter out unrelated historical rows without
  * drifting from `restoreHoldPredicate()`.
  */
-export function restoreHoldCandidateSql() {
+export function literalRestoreHoldCandidateSql() {
   return or(
-    scopedWorkspaceFileHoldPredicate(),
     sql`${issueRecoveryActions.cause} in (${restoreHoldCausesSql})`,
     sql`${issueRecoveryActions.evidence}->>'workspaceRestoreFailure' = 'restore_unsafe_archive'`,
     sql`${issueRecoveryActions.evidence}->'workspaceRestoreRecovery'->>'schema' = ${legacyWorkspaceRecoverySchemaSql}`,
   )!;
+}
+
+export function restoreHoldCandidateSql() {
+  return or(literalRestoreHoldCandidateSql(), scopedWorkspaceFileHoldPredicate())!;
 }
 
 export function restoreHoldPredicate() {
@@ -586,19 +589,40 @@ export async function listExecutionBlockersForIssues(
   if (!uniqueIds.length) return result;
 
   const wakeIssue = sql<string>`${agentWakeupRequests.payload}->>'issueId'`;
-  const loadRestoreHolds = () => {
-    const where = and(
+  const loadRestoreHolds = async () => {
+    const gates = and(
       eq(issueRecoveryActions.companyId, companyId),
       uniqueIds.length === 1
         ? eq(issueRecoveryActions.sourceIssueId, uniqueIds[0]!)
         : inArray(issueRecoveryActions.sourceIssueId, uniqueIds),
-      restoreHoldCandidateSql(), executionBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()), restoreHoldPredicate(),
+      executionBlockerPredicate(), not(restoreHoldReleasedForCurrentOwnerPredicate()), restoreHoldPredicate(),
     );
-    return uniqueIds.length === 1
-      ? db.select().from(issueRecoveryActions).where(where)
+    const read = (candidate: SQL) => uniqueIds.length === 1
+      ? db.select().from(issueRecoveryActions).where(and(gates, candidate))
         .orderBy(desc(issueRecoveryActions.updatedAt), desc(issueRecoveryActions.id)).limit(1)
-      : db.selectDistinctOn([issueRecoveryActions.sourceIssueId]).from(issueRecoveryActions).where(where)
+      : db.selectDistinctOn([issueRecoveryActions.sourceIssueId]).from(issueRecoveryActions).where(and(gates, candidate))
         .orderBy(issueRecoveryActions.sourceIssueId, desc(issueRecoveryActions.updatedAt), desc(issueRecoveryActions.id));
+    // Keep the inline literal predicate visible to the generic-plan partial index.
+    const literalRows = await read(literalRestoreHoldCandidateSql());
+    // A source run can carry the unsafe marker without a marker on the action.
+    const sourceOnlyRows = await db.select().from(issueRecoveryActions).where(and(
+      gates,
+      inArray(issueRecoveryActions.cause, [...EXECUTION_RECONCILIATION_CAUSES]),
+      sql`not coalesce(${literalRestoreHoldCandidateSql()}, false)`,
+      // Keep this EXISTS a correlated primary-key lookup; a top-level EXISTS becomes a join that can scan all company runs.
+      sql`coalesce(${unsafeWorkspaceRestorePredicate()}, false)`,
+    ));
+    const latest = new Map<string, (typeof literalRows)[number]>();
+    for (const row of [...literalRows, ...sourceOnlyRows]) {
+      const previous = latest.get(row.sourceIssueId);
+      // PostgreSQL DESC places NULL timestamps first; UUID text is canonical lowercase.
+      const updatedAt = row.updatedAt?.getTime() ?? Infinity;
+      const previousUpdatedAt = previous?.updatedAt?.getTime() ?? Infinity;
+      if (!previous || updatedAt > previousUpdatedAt || updatedAt === previousUpdatedAt && row.id > previous.id) {
+        latest.set(row.sourceIssueId, row);
+      }
+    }
+    return [...latest.values()];
   };
   const loadIssues = (ids: readonly string[]) => {
     const missing = ids.filter((id) => { const l = options?.lockedIssues?.get(id); return !(l && l.id === id && l.companyId === companyId); });
