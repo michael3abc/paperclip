@@ -332,7 +332,7 @@ describe("automatic retained workspace recovery", () => {
 
   });
 
-  it("unblocks a pending workspace selection only after a superseded retry's real files are preserved", async () => {
+  it("fork: applies a pending directory selection while preserving a superseded retry's original files", async () => {
     const f = await seed();
     await db.delete(issueRecoveryActions).where(eq(issueRecoveryActions.id, f.actionId));
     const source = await run(f.runId);
@@ -349,18 +349,23 @@ describe("automatic retained workspace recovery", () => {
       name: "Shared files", mode: "shared_workspace", strategyType: "project_primary", cwd: f.host });
     const actor = { type: "board" as const, source: "local_implicit" as const, isInstanceAdmin: true };
     const workspaces = executionWorkspaceService(db);
+    // Fork: terminal finalization never gates directory selection; historical
+    // recovery keeps its original binding (docs/agents/workspace-admission.md).
+    expect(await claimNativeSessionResumptions({ db, runnerInstanceId: "recovery", runIds: [f.runId] })).toEqual([]);
     await workspaces.selectTaskWorkspace({ companyId: f.companyId, issueId: f.issueId, actor,
       selection: { kind: "existing", workspaceId: f.issueId }, expectedBindingRevision: 0, requestKey: randomUUID() });
     const admission = { companyId: f.companyId, issueId: f.issueId, actor, runId: randomUUID() };
-    await expect(workspaces.applyPendingTaskWorkspaceSelection(admission)).rejects.toThrow("Previous task run still owns workspace recovery");
+    expect(await workspaces.applyPendingTaskWorkspaceSelection(admission)).toBe(true);
     expect(await claimNativeSessionResumptions({ db, runnerInstanceId: "recovery", runIds: [f.runId] })).toEqual([]);
-    await expect(workspaces.applyPendingTaskWorkspaceSelection(admission)).rejects.toThrow("Previous task run still owns workspace recovery");
+    expect(await workspaces.applyPendingTaskWorkspaceSelection(admission)).toBe(false);
     const [preservation] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
+    expect(preservation.evidence).toMatchObject({ runId: f.runId });
+    expect((await run(f.runId)).runnerProfileJson?.nativeWorkspaceSync).toEqual(source.runnerProfileJson?.nativeWorkspaceSync);
     await recoverRetainedWorkspace({ ...f.input, actionId: preservation.id });
     expect(readSystemRecovery((await action(preservation.id)).evidence)?.state).toBe("complete");
     expect(await readFile(path.join(f.host, "saved.txt"), "utf8")).toBe("finished work\n");
     expect(await readFile(path.join(f.host, "newer.txt"), "utf8")).toBe("newer local work\n");
-    expect(await workspaces.applyPendingTaskWorkspaceSelection(admission)).toBe(true);
+    expect(await workspaces.applyPendingTaskWorkspaceSelection(admission)).toBe(false);
     const [task] = await db.select().from(issues).where(eq(issues.id, f.issueId));
     expect(task).toMatchObject({ status: "blocked", assigneeAgentId: source.agentId, executionWorkspaceId: f.issueId,
       workspacePendingSelection: null, executionWorkspaceSettings: { mode: "shared_workspace" } });
@@ -368,15 +373,20 @@ describe("automatic retained workspace recovery", () => {
     expect(await db.select().from(nativeRunResults).where(eq(nativeRunResults.companyId, f.companyId))).toHaveLength(0);
   }, 30_000);
 
-  it.each(["HTTP Retry", "manual admission Retry", "new comment", "automatic cleanup"] as const)("repairs a retained failure through %s without admitting work before verified stop", async entry => {
+  it.each(["HTTP Retry", "manual admission Retry", "new comment", "automatic cleanup"] as const)("fork: preserves retained files through %s with receipt-bound continuation", async entry => {
     const f = await seed("native", true, "keep_running");
     const source = await run(f.runId);
     const manual = entry === "manual admission Retry";
-    await db.update(heartbeatRuns).set({ resultJson: null,
+    // Fork: Stop cleanup alone is not an admission gate. Non-manual entries
+    // exercise a real board-owned retained-file hold, with its saved markers
+    // (docs/agents/execution-semantics.md, Terminal releases everything).
+    const heldAction = await action(f.actionId);
+    await db.update(heartbeatRuns).set({ resultJson: manual ? null : source.resultJson,
       errorCode: manual ? "native_restart_recovery_blocked" : "execution_finalization_deadline_exceeded",
       ...(manual ? { processPid: 1386, nativePhase: "terminal_failure" } : {}) })
       .where(eq(heartbeatRuns.id, f.runId));
-    await db.update(environmentLeases).set({ status: "active", leasePolicy: "reuse_by_environment",
+    await db.update(environmentLeases).set({ status: "active",
+      leasePolicy: manual ? "reuse_by_environment" : "retain_on_failure",
       releasedAt: null, cleanupStatus: null, metadata: f.lease.metadata }).where(eq(environmentLeases.id, f.lease.id));
     if (manual) {
       const systemRecovery = failSystemRecovery(reserveSystemRecoveryAttempt(createSystemRecovery(f.runId))!,
@@ -393,7 +403,8 @@ describe("automatic retained workspace recovery", () => {
         .where(eq(issueRecoveryActions.id, f.actionId));
     } else {
       await db.update(issueRecoveryActions).set({ status: "resolved", outcome: "blocked",
-        cause: "execution_finalization_deadline_exceeded", evidence: { runId: f.runId, providerOwnership: "unverified",
+        cause: "execution_finalization_deadline_exceeded", evidence: { ...heldAction.evidence,
+          runId: f.runId, providerOwnership: "unverified",
           automaticRecovery: { replay: "blocked", actionOutcome: "unknown" } } }).where(eq(issueRecoveryActions.id, f.actionId));
     }
     // Leave admission observable without substituting a fake model turn.
@@ -406,10 +417,9 @@ describe("automatic retained workspace recovery", () => {
     });
     const errors = vi.fn(), heartbeat = heartbeatService(db, { environmentRuntime: f.environmentRuntime });
     const coordinator = createDeliveryWorkCoordinator({ owner: db, canRun: () => true, canReconcile: () => true, onError: errors });
-    const worker = registerWorkspaceRecoveryWork(db, coordinator, f.environmentRuntime, heartbeat.resumeRemoteStopComments);
+    let worker: ReturnType<typeof registerWorkspaceRecoveryWork> | undefined;
     const successors = () => db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId), eq(heartbeatRuns.status, "queued")));
     try {
-      await worker.ready;
       const app = express();
       app.use(express.json());
       app.use((req, _res, next) => { req.actor = { type: "board", source: "local_implicit", userId: "board" }; next(); });
@@ -447,12 +457,30 @@ describe("automatic retained workspace recovery", () => {
         expect(await successors()).toHaveLength(0);
         if (entry === "automatic cleanup") await heartbeat.sweepOrphanedActiveLeases({ backoffMs: 0 });
       }
+      // Register after saving the input, so startup reconciliation cannot race
+      // the request's recovery generation while the synthetic Stop is held.
+      worker = registerWorkspaceRecoveryWork(db, coordinator, f.environmentRuntime, heartbeat.resumeRemoteStopComments);
+      await worker.ready;
       await expect.poll(() => f.runtime.retryPendingSandboxTeardown.mock.calls.length, { timeout: 20_000 }).toBe(1);
       if (!manual) {
         if (requestId) await heartbeat.resumeTaskRetry(f.companyId, requestId);
         else await heartbeat.resumeQueuedRuns();
       }
-      expect(await successors()).toHaveLength(0);
+      // Fork: explicit saved input may take the fresh-workspace exit while
+      // source recovery continues (execution-semantics.md, retained-file hold).
+      // The readiness receipt, not terminal Stop cleanup, releases that hold.
+      // New comments instead keep the original unstarted carrier behind the
+      // file hold until repair (HOM-1031).
+      const freshExit = entry === "HTTP Retry";
+      const earlyCarrier = freshExit || entry === "new comment";
+      const earlySuccessors = await successors();
+      expect(earlySuccessors).toHaveLength(earlyCarrier ? 1 : 0);
+      if (freshExit) {
+        expect(await readFreshWorkspaceReadiness(db, earlySuccessors[0])).toMatchObject({
+          mode: "fresh_isolated_workspace", sourceRunId: f.runId, retainedSourceIds: expect.arrayContaining([f.lease.id]),
+        });
+        expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
+      } else expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ runId: f.runId });
       expect(await hasVerifiedWorkspaceRepair(db, await run(f.runId))).toBe(false);
       expect((await db.select().from(environmentLeases).where(eq(environmentLeases.id, f.lease.id)))[0].metadata)
         .not.toHaveProperty("remoteExecutionTermination");
@@ -460,14 +488,25 @@ describe("automatic retained workspace recovery", () => {
         .toMatchObject({ executionRunId: f.runId, checkoutRunId: f.runId });
       await expect(readFile(path.join(f.host, "saved.txt"), "utf8")).rejects.toMatchObject({ code: "ENOENT" });
       releaseStop();
+      await expect.poll(async () => hasVerifiedWorkspaceRepair(db, await run(f.runId)), { timeout: 20_000 }).toBe(true);
       await expect.poll(async () => (await successors()).length, { timeout: 20_000 }).toBe(1);
       const [successor] = await successors();
+      if (earlySuccessors.length) expect(successor.id).toBe(earlySuccessors[0].id);
       if (commentId) expect(successor.contextSnapshot?.wakeCommentIds).toContain(commentId);
       expect(await hasVerifiedWorkspaceRepair(db, await run(f.runId))).toBe(true);
       expect(await readFile(path.join(f.host, "saved.txt"), "utf8")).toBe("finished work\n");
       expect(await readFile(path.join(f.host, "newer.txt"), "utf8")).toBe("newer local work\n");
-      if (requestId) expect(await readFreshWorkspaceReadiness(db, successor)).toMatchObject({ mode: "resume_preserved_workspace" });
-      else expect(successor.contextSnapshot?.previousRunId).toBe(f.runId);
+      if (freshExit) expect(await readFreshWorkspaceReadiness(db, successor)).toMatchObject({ mode: "fresh_isolated_workspace" });
+      else if (requestId) expect(await readFreshWorkspaceReadiness(db, successor)).toMatchObject({ mode: "resume_preserved_workspace" });
+      else if (entry === "new comment") {
+        // The pre-repair carrier keeps its existing continuation provenance.
+        expect(successor.contextSnapshot?.previousRunId).toBe(f.runId);
+      } else {
+        // HOM-1003: completed recovery with no special continuation source
+        // returns saved comments to ordinary admission (execution-semantics.md).
+        expect(successor.contextSnapshot?.previousRunId).toBeUndefined();
+        expect(successor.contextSnapshot?.wakeCommentIds).toContain(commentId);
+      }
       await Promise.all([requestId ? heartbeat.resumeTaskRetry(f.companyId, requestId) : heartbeat.resumeQueuedRuns(),
         heartbeat.resumeRemoteStopComments(await run(f.runId))]);
       expect(await successors()).toHaveLength(1);
@@ -478,7 +517,7 @@ describe("automatic retained workspace recovery", () => {
       const records = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
       expect(records.some(record => readSystemRecovery(record.evidence)?.state === "complete")).toBe(true);
       expect(errors).not.toHaveBeenCalled();
-    } finally { releaseStop(); await coordinator.stop(); await worker.stop(); }
+    } finally { releaseStop(); await coordinator.stop(); await worker?.stop(); }
   }, 40_000);
 
   it("wakes physical preservation from HTTP Retry before passive history without replaying the provider", async () => {

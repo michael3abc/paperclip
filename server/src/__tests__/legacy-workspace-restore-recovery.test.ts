@@ -168,7 +168,7 @@ const support = externalTestDatabaseUrl ? { supported: true } : await getEmbedde
     expect(publish.mock.calls.filter(([event]) => event.payload.runId === f.runId)).toHaveLength(2);
   });
   it.each(["confirmed", "requested", "forced", "missing_token", "ordinary_cancel", "remote"])(
-    "keeps the recovery hold unless an intentional reassignment is confirmed (%s)", async kind => {
+    "fork: only a remote file failure retains a hold after terminal cancellation (%s)", async kind => {
       const f = await seed({ local: kind !== "remote" });
       const resultJson = {
         reassignmentStopConfirmed: true,
@@ -181,8 +181,10 @@ const support = externalTestDatabaseUrl ? { supported: true } : await getEmbedde
       });
       expect(stopped?.status).toBe("cancelled");
       const actions = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId));
-      expect(actions.length).toBe(kind === "confirmed" ? 0 : 1);
-      expect(await legacyExecutionNeedsReconciliationWithEvidence(db, stopped!)).toBe(kind !== "confirmed");
+      // Fork: docs/agents/execution-semantics.md, Terminal releases everything.
+      // Missing Stop proof alone cannot hold a local terminal run.
+      expect(actions).toHaveLength(kind === "remote" ? 1 : 0);
+      expect(await legacyExecutionNeedsReconciliationWithEvidence(db, stopped!)).toBe(kind === "remote");
     },
   );
 
@@ -568,8 +570,20 @@ const support = externalTestDatabaseUrl ? { supported: true } : await getEmbedde
     expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.runId)))[0].status).toBe("running");
     expect(await readLease(f.lease.id)).toMatchObject({ status: "active", leasePolicy: "ephemeral" });
     expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId))).toEqual([]);
-  });  it.each(["conversation_reset", "new_owner"])("late restore remains repair-blocked after %s", async scenario => {
+  });
+
+  it.each(["conversation_reset", "new_owner"].flatMap(scenario => [false, true].map(bound => ({ scenario, bound }))))(
+    "fork: late restore after $scenario retains a file blocker only with a bound source ($bound)", async ({ scenario, bound }) => {
     const f = await seed();
+    // Fork retained-file protection requires the exact descriptor/lease/path binding
+    // (docs/agents/execution-semantics.md, Terminal releases everything).
+    if (bound) await db.update(heartbeatRuns).set({ runnerProfileJson: { nativeWorkspaceSync: {
+      schema: "paperclip.native-workspace-sync/v3", state: "prepared",
+      workspaceId: f.lease.executionWorkspaceId, leaseId: f.lease.id,
+      providerLeaseId: f.lease.providerLeaseId, remoteCwd: f.lease.metadata!.remoteCwd,
+      descriptorSha256: "a".repeat(64), baselineSha256: "b".repeat(64), finalHostSha256: null,
+      resourceDisposition: "stop_and_retain",
+    } } }).where(eq(heartbeatRuns.id, f.runId));
     await db.update(heartbeatRuns).set({ status: "cancelled", finishedAt: new Date(),
       contextSnapshot: { issueId: f.issueId, conversationSessionGeneration: 0 },
       resultJson: { executionCancellation: { state: "acknowledged" }, conversationContinuation: "continue_conversation_v1" },
@@ -590,9 +604,11 @@ const support = externalTestDatabaseUrl ? { supported: true } : await getEmbedde
     await settleStopOnlyCleanup(db, lease, { attemptId: String(lease.metadata?.pendingCleanupAttemptId),
       receipt: { providerLeaseId: lease.providerLeaseId, state: "stopped" } });
     const { getExecutionBlocker } = await import("../services/execution-blocker.js");
-    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({
+    const blocker = await getExecutionBlocker(db, f.companyId, f.issueId);
+    if (bound) expect(blocker).toMatchObject({
       recoveryActionId: expect.any(String), canRetry: false, canContinue: false,
     });
+    else expect(blocker).toBeNull();
     expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issueId)))
       .toHaveLength(1);
   });

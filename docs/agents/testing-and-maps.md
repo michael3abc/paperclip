@@ -45,6 +45,25 @@ as a selector fallback. Keep related-test scope explicit.
 Use owned disposable databases and dedicated test notifications; do not wake real
 agents. Non-Git workspace tests require a clean owned temporary root with no
 ancestor Git metadata. Chromium injection tests do not qualify APNs or physical iPhone delivery.
+On Linux, the close-readiness plain-directory fixtures use `/var/tmp` and check
+every ancestor with `lstat`, including dangling `.git` markers. Do not remove
+host-owned Git metadata to make a fixture pass (HOM-1051).
+
+Recovery fixtures must distinguish terminal Stop cleanup from scoped file holds
+(`execution-semantics.md`, Terminal releases everything). A retained-file case
+needs its saved recovery markers and exact descriptor/lease/path binding; a
+normal warm predecessor completes before copyback, while cancelled exports stay
+rescue-only. Unsafe archives keep their file hold after isolation. Completed
+recovery without a special continuation source returns comments to ordinary
+admission (HOM-1003/1031); it need not synthesize `previousRunId`. A queued
+carrier can predate repair and must keep its identity. Check the scoped blocker
+and repair receipt instead of treating queue presence as provider dispatch.
+An authorized fresh-isolation exit may release the hold before repair; assert its
+saved readiness mode, source run and retained lease IDs. An abandoned prepared
+epoch can still offer explicit Retry while the unsafe-archive action remains;
+check that action's scoped blocker separately from its UI Retry flags.
+Terminal historical cleanup retains its source binding while a pending directory
+selection applies (`workspace-admission.md`).
 
 ### Local verification workflow
 
