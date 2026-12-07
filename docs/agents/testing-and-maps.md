@@ -45,6 +45,10 @@ as a selector fallback. Keep related-test scope explicit.
 Use owned disposable databases and dedicated test notifications; do not wake real
 agents. Non-Git workspace tests require a clean owned temporary root with no
 ancestor Git metadata. Chromium injection tests do not qualify APNs or physical iPhone delivery.
+Client-mirror fixtures clear their module state as well as browser storage;
+Recents consumers use `resetRecentTasksForTests()` around each mounted fixture.
+Test titles include the provider or distinguishing parameter values so raw
+exact-case identities stay unique without filtering or deleting coverage.
 On Linux, the close-readiness plain-directory fixtures use `/var/tmp` and check
 every ancestor with `lstat`, including dangling `.git` markers. Do not remove
 host-owned Git metadata to make a fixture pass (HOM-1051).

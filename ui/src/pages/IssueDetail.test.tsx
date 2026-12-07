@@ -54,7 +54,7 @@ import {
   readIssueDetailBreadcrumb,
   rememberIssueDetailLocationState,
 } from "../lib/issueDetailBreadcrumb";
-import { getRecentTasksStorageKey, readRecentTasks, recordRecentTask } from "../lib/recent-tasks";
+import { getRecentTasksStorageKey, readRecentTasks, recordRecentTask, resetRecentTasksForTests } from "../lib/recent-tasks";
 import { getLastProjectId, trackRecentProject } from "../lib/recent-projects";
 import { ApiError } from "../api/client";
 import type { issuesApi } from "../api/issues";
@@ -1366,6 +1366,7 @@ describe("IssueDetail", () => {
     mockTaskPluginPanels.panels = []; mockTaskPluginPanels.isLoading = false;
     localStorage.clear();
     sessionStorage.clear();
+    resetRecentTasksForTests();
     mockPanelState.panelVisible = true;
     mockSidebarState.isMobile = false;
     container = document.createElement("div");
@@ -1551,6 +1552,7 @@ describe("IssueDetail", () => {
     document.body.innerHTML = "";
     localStorage.clear();
     sessionStorage.clear();
+    resetRecentTasksForTests();
     vi.restoreAllMocks();
   });
 
@@ -2505,7 +2507,7 @@ describe("IssueDetail", () => {
     { status: "succeeded", answered: false, disclosed: true },
     { status: "failed", answered: true, disclosed: true },
     { status: "succeeded", answered: true, disclosed: true, body: LEGACY_WITHHELD_RUN_COMMENT },
-  ])("discloses an omitted $status run only when its answer is not visible (answered: $answered)", async ({ status, answered, disclosed, body = "Earlier answer" }) => {
+  ])("discloses an omitted $status run only when its answer is not visible (answered: $answered, disclosed: $disclosed)", async ({ status, answered, disclosed, body = "Earlier answer" }) => {
     queryClient.setQueryData(["issues", "history-expanded", "PAP-1"], false);
     mockIssuesApi.get.mockResolvedValue(createIssue());
     const latest = { runId: "latest", status: "succeeded", agentId: "agent-1", createdAt: new Date().toISOString() };

@@ -3718,7 +3718,7 @@ describe("AgentConfigForm environment selector", () => {
     expect(onStored).toHaveBeenCalledWith("stored-session-1");
   });
 
-  it("offers no Cancel in the onboarding chrome", async () => {
+  it("offers no Cancel for Claude setup-token onboarding", async () => {
     // The card carried a Cancel beside its instruction, directly above the
     // step's own Back. Two ways out of one screen is one too many, so the
     // button went — and with it the only explicit release, since unmounting
@@ -4003,7 +4003,7 @@ describe("AgentConfigForm environment selector", () => {
     expect(result.container.textContent).not.toContain("Could not cancel the login.");
   });
 
-  it("does not cancel an active login session when the panel unmounts", async () => {
+  it("leaves a Claude setup-token login active when the panel unmounts", async () => {
     // The owner-scoped active-session read and the manual Cancel button now
     // take over the purpose the unmount cancel used to serve, so an unmount
     // must leave the session reachable by a later mount's resume read.

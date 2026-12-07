@@ -59,6 +59,9 @@ tickets and cross-task denial; all test resources were stopped. HOM-1065 owns
 the main merge and release, including previously unpublished main changes
 (worker-save explanations, accepted native review outcomes, recovery fixtures,
 stale Chat working state and completed-progress confirmation state).
+Release qualification also resets the Recents test mirror between IssueDetail
+fixtures and distinguishes provider/parameter-specific test titles. The previous
+release reproduced the Recents failures; original failing receipts stay on HOM-1065.
 
 ## 2026-12-06 upstream merge (HOM-998; not deployed)
 

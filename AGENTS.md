@@ -242,6 +242,8 @@ Run the smallest relevant checks first; keep behavior with its owning module
 (`rules/module-boundaries.mdc`). Use owned disposable DBs/test notifications;
 never wake real agents. See `docs/agents/testing-and-maps.md` before changing
 test fixtures, verification, maps, stories or recipes.
+Client-mirror fixtures reset their in-memory modules as well as browser storage.
+Parameterized test titles identify distinct rows for exact-case release receipts.
 Recovery fixtures must name the fork rule they exercise and retain its actual
 file-hold evidence; terminal Stop cleanup alone is not a hold. Plain-directory
 fixtures verify no ancestor `.git` without altering host metadata (HOM-1051).
