@@ -1,5 +1,34 @@
 # ui-features
 
+## Task browser (HOM-1057)
+
+`IssueDetail` shows **查看瀏覽器** for an active task-browser session, with
+**Agent 請你接手** and the agent's reason when takeover is requested. Only signed-in
+human instance administrators who are active members of the task company can
+use the viewer. Agent credentials, board keys and implicit local-board identity
+are rejected. Session company/task IDs must match the authorized task.
+
+The companion has no Paperclip event stream: this visible task polls status every
+five seconds, stops when hidden, disabled or failed, and exposes explicit refresh
+on failure. Opening the dialog loads `/api/task-browser/novnc/core/rfb.js` dynamically
+and mints a fresh single-use, 60-second ticket. WS upgrade repeats cookie, Origin,
+membership and current ready-session checks. A replaced or closed session cannot
+reuse an old ticket. Both binary WS peers close together; 30-second ping/pong
+keeps idle viewers alive and detects lost peers.
+
+The viewer declares `aria-modal="true"`, so task archive/navigation shortcuts
+remain blocked while the dialog owns the keyboard, including view-only mode.
+noVNC starts view-only. **接手** enables input only after the returned status says
+this user controls the session; **交回** restores agent control. Status failures
+disable input. The companion independently filters keyboard, pointer and clipboard
+input by controller user ID. **關閉瀏覽器** closes the session and all viewers;
+closing only the dialog disconnects the viewer and preserves control ownership.
+Mobile viewers can fit the screen or view original size and scroll. Connection
+failure is visible and **重新連線** gets a new ticket without replaying controls.
+Takeover, release and session close write task activity records containing only
+session ID, never browser content. See `docs/api/issues.md` and
+`doc/instance-configuration.md` for endpoints and configuration.
+
 Moved verbatim from `AGENTS.md` on 2026-11-13. These rules and records stay binding; read this file before acting on the topic. Sidebar status, coordinator sidebar, PDF preview, live work cards, worker-card collapse UI
 
 Worker-card collapse is presentation only. The session-bridge proof endpoint

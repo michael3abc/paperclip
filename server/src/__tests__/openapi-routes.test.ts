@@ -61,6 +61,7 @@ const apiPrefixes: Record<string, string> = {
   "costs.ts": "/api",
   "dashboard.ts": "/api",
   "host-terminals.ts": "/api",
+  "task-browser.ts": "/api",
   "dot-runner.ts": "/api",
   "muse.ts": "/api",
   "muse-qualification.ts": "/api",
@@ -1472,6 +1473,26 @@ describe("openapi routes", () => {
     ]));
     expect(operation.responses["413"]).toBeDefined();
     expect(operation.description).toContain("save_api_response");
+  });
+
+  it("documents task browser cookie-only identity and task membership", () => {
+    const { spec } = loadSpecRoutes();
+    for (const [path, method] of [
+      ["/api/issues/{id}/browser-session", "get"],
+      ["/api/issues/{id}/browser-session", "delete"],
+      ["/api/issues/{id}/browser-session/viewer-ticket", "post"],
+      ["/api/issues/{id}/browser-session/control", "post"],
+      ["/api/issues/{id}/browser-session/vnc", "get"],
+      ["/api/task-browser/novnc/{path}", "get"],
+    ]) {
+      const operation = spec.paths[path][method];
+      expect(operation.security).toEqual([{ BoardSessionAuth: [] }]);
+      expect(operation["x-paperclip-authorization"]).toMatchObject({ actor: "board", instanceAdmin: true, humanOnly: true });
+      if (path.startsWith("/api/issues/")) expect(operation["x-paperclip-authorization"].activeCompanyMember).toBe(true);
+    }
+    const body = spec.paths["/api/issues/{id}/browser-session/control"].post.requestBody.content["application/json"].schema;
+    expect(body.additionalProperties).toBe(false);
+    expect(Object.keys(body.properties)).toEqual(["mode"]);
   });
 
   it("covers the mounted server routes exactly", () => {

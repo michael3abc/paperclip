@@ -2,6 +2,27 @@
 
 Environment switches and startup configuration that are not part of everyday local development.
 
+## Task browser companion
+
+Set both `PAPERCLIP_TASK_BROWSER_URL` (an HTTP(S) origin, without path, credentials,
+query or fragment) and `PAPERCLIP_TASK_BROWSER_TOKEN_FILE` (a server-readable file
+containing the companion's Paperclip-role bearer token). No host, port or token
+path is assumed. Neither set disables the feature; setting just one is a startup
+configuration error. The token file supports the existing home-aware path syntax,
+is read asynchronously once on first use (maximum 4096 bytes), and stays private
+to the server. Replace the server process to load a rotated token. Invalid or
+unreadable files produce 503; upstream failures/invalid payloads produce 502.
+Requests and upstream WS handshakes have a ten-second deadline and never follow
+redirects or retry mutations.
+
+The companion implements HOM-1057's `/v1/sessions`, session control/delete/VNC,
+and `/v1/novnc/` APIs. Session list reads return a JSON array. Paperclip creates
+no browser sessions: the agent MCP owns creation and the companion owns input
+filtering, browser processes and session cleanup. Existing Paperclip HTTPS/WSS
+carries viewing and input; no separate public viewer endpoint is required.
+See `docs/api/issues.md` and `docs/agents/ui-features.md` for the human-only API
+and viewer behavior. This fork change does not configure or restart the companion.
+
 ## Internal Connection Token Brokers
 
 Paperclip Cloud connector identities support `development`, `test`, `staging`,

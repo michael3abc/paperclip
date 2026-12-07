@@ -1,4 +1,5 @@
 import { completeIssueExternalWaitSchema, registerIssueExternalWaitSchema } from "@paperclipai/shared";
+import { taskBrowserControlSchema, taskBrowserStatusSchema, taskBrowserViewerTicketSchema } from "@paperclipai/shared";
 import { delegateWorkerSecretSchema } from "../services/worker-secret-delegation.js";
 import { managedWorktreeOperationSchema, managedWorktreeRecheckSchema, catalogTeamInstallSchema, catalogTeamPreviewSchema, updateWorkspacePreferenceSchema, issueDocumentBatchQuerySchema } from "@paperclipai/shared";
 import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
@@ -1799,6 +1800,7 @@ function resolveOperationAuthLevel(
   path: string,
 ): OpenApiAuthLevel {
   const key = operationKey(method, path);
+  if (path.startsWith("/api/issues/{id}/browser-session") || path.startsWith("/api/task-browser/novnc")) return "instance_admin";
   if (path.startsWith("/api/companies/{companyId}/host-terminals")) return "instance_admin";
   if (path.startsWith("/api/companies/{companyId}/dashboard/host-claude") || path.startsWith("/api/companies/{companyId}/dashboard/host-codex")) return "instance_admin";
   if (key === "GET /api/mcp/requests/{id}" || key === "GET /api/mcp/device"
@@ -1911,10 +1913,14 @@ function applyDocumentFixups(document: any): any {
       } else {
         operation.security = BOARD_SECURITY;
       }
+      const taskBrowserOperation = path.startsWith("/api/issues/{id}/browser-session")
+        || path.startsWith("/api/task-browser/novnc");
+      if (taskBrowserOperation) operation.security = [securityRequirement(BOARD_SESSION_AUTH_SCHEME)];
 
       operation["x-paperclip-authorization"] =
         authLevel === "instance_admin"
-          ? { actor: "board", instanceAdmin: true }
+          ? { actor: "board", instanceAdmin: true, ...(taskBrowserOperation
+            ? { humanOnly: true, ...(path.startsWith("/api/issues/") ? { activeCompanyMember: true } : {}) } : {}) }
           : authLevel === "board"
             ? { actor: "board" }
             : authLevel === "agent_run"
@@ -6968,6 +6974,55 @@ registry.registerPath({
 });
 
 // ─── Dashboard ───────────────────────────────────────────────────────────────
+
+registry.registerPath({
+  method: "get", path: "/api/issues/{id}/browser-session", tags: ["issues"],
+  summary: "Read the task browser session",
+  description: "Human cookie session, instance_admin and active membership in the task company required. Agents always receive 403. No-store; disabled configuration returns configured:false. Mismatched issue/company sessions are absent. No CDP endpoint, user IDs or credentials are exposed.",
+  "x-paperclip-transport": "protocol",
+  request: { params: z.object({ id: z.string().uuid() }) },
+  responses: { 200: r.ok(taskBrowserStatusSchema), 403: r.forbidden, 404: r.notFound },
+});
+registry.registerPath({
+  method: "post", path: "/api/issues/{id}/browser-session/viewer-ticket", tags: ["issues"],
+  summary: "Mint a task browser viewer ticket",
+  description: "Human instance_admin with active company membership only. Memory-only ticket expires after 60 seconds, is single-use and binds task, current ready session and human user. WS upgrade repeats cookie, Origin, membership and session checks.",
+  "x-paperclip-transport": "protocol",
+  request: { params: z.object({ id: z.string().uuid() }) },
+  responses: { 200: r.ok(taskBrowserViewerTicketSchema), 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+registry.registerPath({
+  method: "post", path: "/api/issues/{id}/browser-session/control", tags: ["issues"],
+  summary: "Take or return task browser control",
+  description: "Human cookie instance_admin with active company membership only. The server supplies the controller user ID. Takeover and release write activity events. The companion enforces RFB input ownership.",
+  "x-paperclip-transport": "protocol",
+  request: { params: z.object({ id: z.string().uuid() }), body: { content: { "application/json": { schema: taskBrowserControlSchema } } } },
+  responses: { 200: r.ok(), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+});
+registry.registerPath({
+  method: "delete", path: "/api/issues/{id}/browser-session", tags: ["issues"],
+  summary: "Close the task browser",
+  description: "Human cookie instance_admin with active company membership only. Closes all companion viewers, invalidates outstanding task tickets and writes an activity event.",
+  "x-paperclip-transport": "protocol",
+  request: { params: z.object({ id: z.string().uuid() }) },
+  responses: { 200: r.ok(), 403: r.forbidden, 404: r.notFound },
+});
+registry.registerPath({
+  method: "get", path: "/api/task-browser/novnc/{path}", tags: ["issues"],
+  summary: "Read noVNC client modules",
+  description: "Human cookie instance_admin only. Proxies core/vendor JS and CSS from the configured companion; rejects traversal and arbitrary upstream paths. Disabled configuration returns 404.",
+  "x-paperclip-transport": "protocol",
+  request: { params: z.object({ path: z.string() }) },
+  responses: { 200: { description: "noVNC JavaScript or CSS" }, 403: r.forbidden, 404: r.notFound },
+});
+registry.registerPath({
+  method: "get", path: "/api/issues/{id}/browser-session/vnc", tags: ["issues"],
+  summary: "Upgrade a task browser binary WebSocket",
+  description: "Same-origin human cookie session, instance_admin and active company member only. Consumes the user/task/session-bound ticket and verifies the session is still ready and unchanged. Binary RFB proxy with 30-second ping; either disconnect closes both ends. Never accepts agent bearer credentials.",
+  "x-paperclip-transport": "protocol",
+  request: { params: z.object({ id: z.string().uuid() }), query: z.object({ ticket: z.string() }) },
+  responses: { 101: { description: "WebSocket upgrade" }, 403: r.forbidden, 426: { description: "WebSocket upgrade required" } },
+});
 
 registry.registerPath({
   method: "get",
