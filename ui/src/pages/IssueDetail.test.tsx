@@ -55,6 +55,12 @@ import {
   rememberIssueDetailLocationState,
 } from "../lib/issueDetailBreadcrumb";
 import { getRecentTasksStorageKey, readRecentTasks, recordRecentTask, resetRecentTasksForTests } from "../lib/recent-tasks";
+
+// These page fixtures have no external browser companion. Enabled behavior is
+// exercised by TaskBrowser's own tests and the real candidate acceptance.
+vi.mock("../api/task-browser", () => ({
+  taskBrowserApi: { status: vi.fn().mockResolvedValue({ configured: false, session: null }) },
+}));
 import { getLastProjectId, trackRecentProject } from "../lib/recent-projects";
 import { ApiError } from "../api/client";
 import type { issuesApi } from "../api/issues";

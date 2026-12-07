@@ -49,6 +49,8 @@ Client-mirror fixtures clear their module state as well as browser storage;
 Recents consumers use `resetRecentTasksForTests()` around each mounted fixture.
 Test titles include the provider or distinguishing parameter values so raw
 exact-case identities stay unique without filtering or deleting coverage.
+Page fixtures explicitly model optional companion status; enabled companion
+behavior belongs in its component tests and candidate acceptance.
 On Linux, the close-readiness plain-directory fixtures use `/var/tmp` and check
 every ancestor with `lstat`, including dangling `.git` markers. Do not remove
 host-owned Git metadata to make a fixture pass (HOM-1051).
