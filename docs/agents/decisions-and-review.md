@@ -27,6 +27,13 @@ saved decision. Require the original failed assessment, unchanged
 stage/version/assignment, a terminal original run (stop evidence is not required),
 no successor run and no Owner task/agent pause. Recheck in the commit transaction;
 never grant lock-free tool authority or rerun the provider to recover a saved decision.
+Execution-review commits and released-lock finalization read the saved accepted
+outcome through `nativeEffectiveTerminal`. A transient provider refusal after a
+done report must not reject that accepted completion; preserve the raw terminal
+for integrity verification and retain subsequent human approval stages.
+An assigned execution-review decision advances its current stage through the
+saved decision, not through the worker-completion check that starts a new review.
+The committer first revalidates that decision under locks before applying it.
 Completion-review interactions keep their existing route. Formal delegated approval
 POSTs require a current assigned request revision, an evidence-linked decision note
 and the independent Owner grant; generic API access never bypasses those checks.

@@ -1828,7 +1828,7 @@ export async function finalizeNativeRun(input: {
     const qualityReview = await readRequiredQualityReview(input.db, authoritativeIssue);
     // The configured review stage a completion would start, decided as the
     // issue route decides `status: "done"`. Review runs keep their own path.
-    const reviewStage = isConversation(authoritativeIssue) || reviewContext
+    const reviewStage = isConversation(authoritativeIssue) || reviewContext || executionReviewDecision
       ? { kind: "none" as const } : completionReviewStageEntry(authoritativeIssue, run.agentId);
     await cancelStoppedRunContinuation(input.db, { companyId: run.companyId, resultJson: savedStop }, toolCallLoopContinuationKey(run.id));
     const statusInput: Parameters<typeof resolveNativeFinalizerStatus>[0] = {

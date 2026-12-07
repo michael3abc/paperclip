@@ -185,6 +185,8 @@ import { agentCommentaryRoutes } from "./routes/agent-commentary.js";
 import { agentChatMessageRoutes } from "./routes/agent-chat-messages.js";
 import { activityRoutes } from "./routes/activity.js";
 import { hostTerminalRoutes } from "./routes/host-terminals.js";
+import { taskBrowserRoutes } from "./routes/task-browser.js";
+import { TaskBrowser, type TaskBrowserConfig } from "./services/task-browser.js";
 import { HostTerminalSessions } from "./services/host-terminal-sessions.js";
 import { logActivity } from "./services/activity-log.js";
 import { dashboardRoutes } from "./routes/dashboard.js";
@@ -541,6 +543,7 @@ export async function createApp(
     /** Test override for the bundled plugin catalog root. */
     bundledPluginCatalogRoot?: string;
     serverMetricsEnabled?: boolean;
+    taskBrowser?: TaskBrowserConfig;
   },
 ) {
   const app = express();
@@ -550,6 +553,8 @@ export async function createApp(
       action: `host_terminal.${phase}`, entityType: "host_terminal", entityId: sessionId, details });
   }, { onError: sessionId => logger.error({ sessionId }, "Host terminal audit failed") });
   app.locals.hostTerminals = hostTerminals;
+  const taskBrowser = new TaskBrowser(opts.taskBrowser ?? {});
+  app.locals.taskBrowser = taskBrowser;
   const serverMetrics = (opts.serverMetricsEnabled ?? serverMetricsEnabledFromEnv(process.env)) ? startServerMetrics(() => dedicatedDbConnectionStats(db)) : null;
   if (serverMetrics) app.use("/api", serverMetricsArrival());
   // First, so the reported server time includes admission and database waits.
@@ -985,6 +990,7 @@ export async function createApp(
   api.use(activityRoutes(db));
   api.use(dashboardRoutes(db));
   api.use(hostTerminalRoutes(db, hostTerminals));
+  api.use(taskBrowserRoutes(db, taskBrowser));
   api.use(attentionRoutes(db, {
     pluginWorkerManager: workerManager,
     decisionServiceOptions: opts.decisionServiceOptions,

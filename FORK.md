@@ -51,6 +51,29 @@ Monday sync branch only, no main merge, deployment, production clone or services
 changes. Decisions, migration hashes and verification:
 [sync-decisions](/HOM/issues/HOM-1036#document-sync-decisions).
 
+## 2026-12-07 task browser viewer (HOM-1057 / HOM-1063 / HOM-1065)
+
+Custom branch `michael/hom1057-task-browser` adds the opt-in task browser REST/WS
+proxy and IssueDetail noVNC viewer with takeover, release and close. Human cookie
+instance-admin plus active company membership is required; single-use viewer
+tickets bind task, session and user. The external companion owns browser processes
+and RFB input filtering. No dependencies, lockfile changes or migrations.
+Configuration, API and UI contracts are in
+`doc/instance-configuration.md`, `docs/api/issues.md` and `docs/agents/ui-features.md`.
+
+Integration acceptance found that the viewer must explicitly declare aria-modal
+to block task shortcuts while viewing or controlling the remote browser. The
+component regression covers that contract; actual MCP/noVNC receipts are attached
+to HOM-1065. The owned-candidate acceptance passed 21 checks, including real
+stdio MCP, same-tab human input/handback, server-enforced view-only, invalidated
+tickets and cross-task denial; all test resources were stopped. HOM-1065 owns
+the main merge and release, including previously unpublished main changes
+(worker-save explanations, accepted native review outcomes, recovery fixtures,
+stale Chat working state and completed-progress confirmation state).
+Release qualification also resets the Recents test mirror between IssueDetail
+fixtures and distinguishes provider/parameter-specific test titles. The previous
+release reproduced the Recents failures; original failing receipts stay on HOM-1065.
+
 ## 2026-12-06 upstream merge (HOM-998; not deployed)
 
 Integrate fixed upstream `c0114da89d` (+206 commits since `638530f273`) after

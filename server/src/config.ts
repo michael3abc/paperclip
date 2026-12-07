@@ -63,6 +63,8 @@ const TAILSCALE_DETECT_TIMEOUT_MS = 3000;
 type DatabaseMode = "embedded-postgres" | "postgres";
 
 export interface Config extends StorageConfig {
+  taskBrowserUrl?: string;
+  taskBrowserTokenFile?: string;
   deploymentMode: DeploymentMode;
   deploymentExposure: DeploymentExposure;
   bind: BindMode;
@@ -442,6 +444,9 @@ export function loadConfig(override?: PaperclipConfig | null): Config {
       ),
     ...storage,
     feedbackExportBackendUrl,
+    taskBrowserUrl: process.env.PAPERCLIP_TASK_BROWSER_URL?.trim() || undefined,
+    taskBrowserTokenFile: process.env.PAPERCLIP_TASK_BROWSER_TOKEN_FILE?.trim()
+      ? resolveHomeAwarePath(process.env.PAPERCLIP_TASK_BROWSER_TOKEN_FILE.trim()) : undefined,
     feedbackExportBackendToken,
     heartbeatSchedulerEnabled: process.env.HEARTBEAT_SCHEDULER_ENABLED !== "false",
     heartbeatSchedulerIntervalMs: Math.max(10000, Number(process.env.HEARTBEAT_SCHEDULER_INTERVAL_MS) || 30000),

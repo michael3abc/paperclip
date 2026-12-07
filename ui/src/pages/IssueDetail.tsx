@@ -327,6 +327,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { usePageSettled } from "@/hooks/usePageSettled";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
+import { TaskBrowser } from "@/components/TaskBrowser";
 import { describeError, isTransientError } from "@/api/errors";
 import {
   Sheet,
@@ -8465,6 +8466,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         ? subTasksTree
         : null}
 
+      <TaskBrowser key={`browser:${issue.id}`} issueId={issue.id}
+        enabled={boardAccess?.source === "session" && boardAccess.isInstanceAdmin === true} />
       <IssueMonitorBanner
         key={issue.id}
         hasActiveRun={hasLiveRuns}

@@ -248,6 +248,11 @@ Run the smallest relevant checks first; keep behavior with its owning module
 (`rules/module-boundaries.mdc`). Use owned disposable DBs/test notifications;
 never wake real agents. See `docs/agents/testing-and-maps.md` before changing
 test fixtures, verification, maps, stories or recipes.
+Client-mirror fixtures reset their in-memory modules as well as browser storage.
+Parameterized test titles identify distinct rows for exact-case release receipts.
+Recovery fixtures must name the fork rule they exercise and retain its actual
+file-hold evidence; terminal Stop cleanup alone is not a hold. Plain-directory
+fixtures verify no ancestor `.git` without altering host metadata (HOM-1051).
 
 `pnpm verify --base <ref>` runs affected checks; add `--explain` to inspect selection.
 Reuse passing evidence only while inputs and required coverage are unchanged.
@@ -272,6 +277,12 @@ checks. See `/home/michael/services/README.md` for the deployment contract.
 
 ## 8. API and Auth
 
+Native execution-review commit and released-lock finalization use the saved
+accepted outcome via `nativeEffectiveTerminal`, preserving the raw terminal for
+integrity verification and later human gates. See `docs/agents/decisions-and-review.md`.
+An assigned execution-review decision advances its saved stage after locked
+revalidation; it does not re-enter the worker's new-review admission check.
+
 Delegated-decision wakes carry the original source tasks and reply templates.
 Legacy agents use `/api/agents/me/delegated-requests` to list/get/escalate under
 their own running run and current grant. Reply on the original card with
@@ -287,6 +298,14 @@ by an active connection/grant; see `docs/api/secrets.md`. Responsibility rollups
 include routine agent IDs and the dashboard routine filter; see `doc/PRODUCT.md`.
 
 ## 9. UI Expectations
+
+Task browser viewers require a human cookie instance_admin plus active task-company
+membership; agents always receive 403. Keep task/session/user-bound one-use tickets,
+upgrade-time scope/readiness checks and companion-enforced input ownership. The
+viewer dialog declares aria-modal so task shortcuts cannot archive or navigate
+away while it owns keyboard input. No
+configuration disables the feature. See `docs/agents/ui-features.md`,
+`docs/api/issues.md` and `doc/instance-configuration.md` (HOM-1057).
 
 - Keep routes and nav aligned with available API surface
 - Use company selection context for company-scoped pages
@@ -315,6 +334,11 @@ and recently resolved interactions, same-run output and transitive file referenc
 The per-task cap is 512 Ki UTF-16 code units including aliases/query state, with
 the existing 1 Mi per-user total. Network reads replace these saved projections.
 Task and Agent Chat first paint uses core/bootstrap without execution projections.
+Visible agent/system task status and execution-lock updates refresh detail immediately;
+updates whose raw details were omitted also refresh conservatively. Ordinary updates
+with known details retain deferred refetches. A runless in-progress Working placeholder
+rechecks detail/live/active queries every five visible seconds, at most six times per
+episode; hidden tabs pause without resetting that budget. See `docs/agents/ui-features.md`.
 Full detail and task-sidebar reads start after paint/idle (bounded by five seconds);
 saved completed Chat transcripts follow the same deferral. Live or missing-answer
 transcripts remain immediate. Known UUID/identifier aliases share the canonical

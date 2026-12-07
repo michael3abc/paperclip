@@ -10,6 +10,7 @@ import { issueTreeControlService } from "../issue-tree-control.js";
 import { hasNativeLocalProcessStop, recordedLocalExecutionStopped } from "../native-local-process-stop.js";
 import { hasRemoteTerminationReceipt } from "../remote-execution-termination.js";
 import { hasNativeWorkspaceFinalizationOwner } from "./native-workspace-finalization-recovery-state.js";
+import { nativeEffectiveTerminal } from "./native-accepted-outcome.js";
 
 type Run = typeof heartbeatRuns.$inferSelect;
 type Issue = typeof issues.$inferSelect;
@@ -171,13 +172,14 @@ async function assertReleasedReviewFinalization(db: Db, issue: Issue, run: Run, 
     .innerJoin(nativeRunResults, eq(nativeRunResults.id, nativeRunFinalizations.resultId))
     .where(and(eq(nativeRunFinalizations.runId, run.id), eq(nativeRunFinalizations.companyId, issue.companyId),
       eq(nativeRunFinalizations.issueId, issue.id))).limit(1);
+  const terminal = nativeEffectiveTerminal(proof?.result.resultJson, record(proof?.result.resultJson.terminal));
   if (!proof || proof.decision.reasonCode !== "finalization_failed_claim_preserved"
     || proof.decision.decisionJson.statusAction !== "preserve"
     || proof.prior.priorIssueStatus !== issue.status || proof.prior.priorStatusVersion !== Number(issue.statusVersion)
     || proof.prior.priorDecisionId !== issue.lastStatusDecisionId
     || proof.result.schemaStatus !== "accepted"
-    || record(proof.result.resultJson.terminal).runTerminalState !== "succeeded"
-    || record(proof.result.resultJson.terminal).turnTerminalState !== "completed"
+    || terminal.runTerminalState !== "succeeded"
+    || terminal.turnTerminalState !== "completed"
     || record(proof.result.resultJson.result).reportedWorkDisposition !== "done") throw unavailable();
   const [workspace] = await db.select({ status: workspaceOperations.status }).from(workspaceOperations).where(and(
     eq(workspaceOperations.companyId, issue.companyId), eq(workspaceOperations.issueId, issue.id),

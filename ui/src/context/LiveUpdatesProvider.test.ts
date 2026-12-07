@@ -1316,6 +1316,43 @@ describe("LiveUpdatesProvider issue invalidation", () => {
     });
   });
 
+  it.each([
+    { details: { status: "in_review", changes: { status: { from: "in_progress", to: "in_review" } } } },
+    { notificationDetails: { status: "in_review", statusFrom: "in_progress" } },
+    { details: { toStatus: "in_review", source: "native_status_decision" } },
+    { details: { changes: { executionRunId: { from: "run-1", to: null } } } },
+    { details: { checkoutRunId: null } },
+    { details: { status: "in_review", source: "comment" } },
+    { details: { _previous: { executionLockedAt: "2026-12-07T08:06:37Z" } } },
+    // Authenticated delivery omits lock changes and raw details entirely.
+    { notificationDetails: {} },
+  ])("actively refetches visible working state for agent/system updates: %j", async (projection) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = queryKeys.issues.detail("issue-1");
+    const initial = { id: "issue-1", identifier: "PAP-759", assigneeAgentId: "agent-1", status: "in_progress" };
+    client.setQueryData(key, initial);
+    const read = vi.fn(async () => ({ ...initial, status: "in_review" }));
+    const observer = new QueryObserver(client, { queryKey: key, queryFn: read, staleTime: Infinity });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      for (const actorType of ["agent", "system"]) {
+        client.setQueryData(key, initial);
+        read.mockClear();
+        __liveUpdatesTestUtils.invalidateActivityQueries(client, "company-1", {
+          entityType: "issue", entityId: "issue-1", action: "issue.updated", actorType,
+          actorId: "worker", ...projection,
+        }, { userId: null, agentId: "worker" }, { pathname: "/PAP/issues/issue-1", isForegrounded: true });
+        await vi.waitFor(() => {
+          expect(read).toHaveBeenCalledTimes(1);
+          expect(client.getQueryData(key)).toMatchObject({ status: "in_review" });
+        });
+      }
+    } finally {
+      unsubscribe();
+      client.clear();
+    }
+  });
+
   it("keeps visible issue detail refetches inactive for downstream agent updates", () => {
     const invalidations: unknown[] = [];
     const queryClient = {
@@ -1454,7 +1491,6 @@ describe("LiveUpdatesProvider issue invalidation", () => {
 
     expect(invalidations).toContainEqual({
       queryKey: queryKeys.issues.detail("issue-1"),
-      refetchType: "inactive",
     });
     expect(invalidations).toContainEqual({
       queryKey: queryKeys.issues.interactions("issue-1"),

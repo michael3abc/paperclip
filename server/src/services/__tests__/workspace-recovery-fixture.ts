@@ -365,8 +365,10 @@ export async function warmHandoffSource(hops = 1, beforeStop?: (lease: typeof en
   let lease = prior.lease, current = source;
   const leaseIds = [previousLeaseId];
   for (let hop = 0; hop < hops; hop++) {
-    expect(await resumeNativeWorkspaceSync({ db, runId: previousRunId, target: previousTarget })).toBe(true);
+    // A normal warm handoff has finished its turn before copyback. Cancelled
+    // sources remain rescue-only in the fork (docs/agents/execution-semantics.md).
     await db.update(heartbeatRuns).set({ status: "succeeded", errorCode: null, resultJson: null }).where(eq(heartbeatRuns.id, previousRunId));
+    expect(await resumeNativeWorkspaceSync({ db, runId: previousRunId, target: previousTarget })).toBe(true);
     await db.update(nativeRunFinalizations).set({ phase: "committed" }).where(eq(nativeRunFinalizations.runId, previousRunId));
     await db.delete(issueRecoveryActions).where(eq(issueRecoveryActions.id, prior.actionId));
     await environmentService(db).releaseLease(previousLeaseId, "released", { cleanupStatus: "success" });

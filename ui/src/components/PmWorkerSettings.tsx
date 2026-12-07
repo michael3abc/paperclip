@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { formatPmWorkerPolicyJson, pmWorkerHarnessLabel, pmWorkerPolicySchema, type PmWorkerHarness, type PmWorkerPolicy, type PmWorkerPolicyView, type PmWorkerSelection } from "@paperclipai/shared";
 import { agentsApi } from "../api/agents";
@@ -29,6 +29,51 @@ export function subagentModelHint(mainProvider: MainProvider, row: Pick<Row, "ha
 const modelKey = (id: string, binding?: PmWorkerSelection["aiConnection"]) => binding
   ? `${id}::${binding.mode}:${binding.connectionId}:${binding.grantId}` : id;
 
+type WorkerProblem = { row?: number; field: string; message: string };
+const fieldLabels: Record<string, string> = {
+  harness: "Harness", model: "Model", thinking: "Thinking", permission: "Permission", speed: "Speed",
+  purpose: "Purpose", id: "Selection ID", defaultSelectionId: "Default", maxConcurrentWorkers: "最多同時 worker 數", workers: "Workers",
+};
+
+function workerPolicyProblems(rows: Row[], catalog: PmWorkerPolicyView["catalog"], draft: PmWorkerPolicy): WorkerProblem[] {
+  const problems: WorkerProblem[] = [];
+  const add = (field: string, message: string, row?: number) => {
+    const existing = problems.find(problem => problem.row === row && problem.field === field);
+    if (existing) existing.message += ` ${message}`;
+    else problems.push({ row, field, message });
+  };
+  if (!rows.length) add("workers", "No rows; add a worker option.");
+  if (!rows.some(row => row.id === draft.defaultSelectionId)) add("defaultSelectionId", "Choose a default worker option.");
+  const rowIndexes = new Map<string, number[]>();
+  rows.forEach((row, index) => {
+    const indexes = rowIndexes.get(row.agentId) ?? [];
+    indexes.push(index); rowIndexes.set(row.agentId, indexes);
+    const worker = catalog.find(item => item.agentId === row.agentId);
+    const model = worker?.models.find(item => modelKey(item.id, item.aiConnection) === modelKey(row.model, row.aiConnection ?? worker.defaultAiConnection));
+    if (!worker) add("harness", "Worker unavailable; choose an available worker.", index);
+    if (!row.model) add("model", "Choose a model.", index);
+    else if (worker && !model) add("model", `${row.model} is no longer offered; choose another model.`, index);
+    if (model && row.thinking !== null && !model.thinking.includes(row.thinking)) add("thinking", `${row.thinking} is not supported by the chosen model.`, index);
+    if (!row.permission) add("permission", "not chosen; choose a permission.", index);
+    else if (worker && !worker.permissions.includes(row.permission)) add("permission", `${row.permission} is not supported by the chosen worker.`, index);
+    if (model && !model.speeds.includes(row.speed)) add("speed", `${row.speed} is not supported by the chosen model.`, index);
+  });
+  const parsed = pmWorkerPolicySchema.safeParse(draft);
+  if (!parsed.success) for (const issue of parsed.error.issues) {
+    const [root, workerIndex, group, selectionIndex, field] = issue.path;
+    if (root === "workers" && typeof workerIndex === "number") {
+      const worker = draft.workers[workerIndex]!;
+      const indexes = rowIndexes.get(worker.agentId)!;
+      if (group === "selections" && typeof selectionIndex === "number") {
+        add(field === "aiConnection" ? "model" : String(field ?? "id"), issue.message, indexes[selectionIndex]);
+      } else {
+        for (const index of indexes) add(group === "agentId" ? "harness" : String(group ?? "harness"), issue.message, index);
+      }
+    } else add(String(root ?? "policy"), issue.message);
+  }
+  return problems;
+}
+
 export function PmWorkerSettings({ agentId, mainProvider }: { agentId: string; mainProvider?: MainProvider }) {
   const client = useQueryClient();
   const query = useQuery({ queryKey: ["pm-worker-policy", agentId], queryFn: () => agentsApi.workerPolicy(agentId), retry: false, refetchOnWindowFocus: false });
@@ -41,6 +86,7 @@ export function PmWorkerSettings({ agentId, mainProvider }: { agentId: string; m
 }
 
 function WorkerEditor({ agentId, mainProvider, initial, onSaved }: { agentId: string; mainProvider?: MainProvider; initial: PmWorkerPolicyView; onSaved: () => Promise<void> }) {
+  const problemsId = useId();
   const [base, setBase] = useState(initial);
   const [rows, setRows] = useState<Row[]>(() => initial.policy?.workers.flatMap(worker => worker.selections.map(choice => ({ ...choice, agentId: worker.agentId, harness: worker.harness }))) ?? []);
   const [defaultId, setDefaultId] = useState(initial.policy?.defaultSelectionId ?? "");
@@ -66,49 +112,51 @@ function WorkerEditor({ agentId, mainProvider, initial, onSaved }: { agentId: st
     } catch (error) { setError(error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   }
-  const validRows = rows.every(row => {
-    const worker = base.catalog.find(item => item.agentId === row.agentId);
-    const model = worker?.models.find(item => modelKey(item.id, item.aiConnection) === modelKey(row.model, row.aiConnection ?? worker.defaultAiConnection));
-    return model && (row.thinking === null || model.thinking.includes(row.thinking))
-      && worker?.permissions.includes(row.permission) && model.speeds.includes(row.speed);
+  const problems = workerPolicyProblems(rows, base.catalog, draft);
+  const invalid = (field: string, row?: number) => problems.some(problem => problem.field === field && problem.row === row);
+  const fieldProps = (field: string, row?: number) => ({
+    "aria-invalid": invalid(field, row) || undefined,
+    "aria-describedby": invalid(field, row) ? problemsId : undefined,
+    className: "aria-invalid:border-destructive aria-invalid:ring-destructive/20",
   });
   return <section className="space-y-4" aria-label="Worker 選用">
     <h2 className="text-lg font-medium">Worker 選用</h2>
     <fieldset disabled={busy} className="space-y-4">
       <label className="grid gap-2">最多同時 worker 數
-        <Input aria-label="最多同時 worker 數" type="number" min={1} max={100} step={1} placeholder="不限"
+        <Input {...fieldProps("maxConcurrentWorkers")} aria-label="最多同時 worker 數" type="number" min={1} max={100} step={1} placeholder="不限"
           value={maxConcurrentWorkers} onChange={event => { setMaxConcurrentWorkers(event.target.value); setSaved(false); }} />
         <span className="text-sm text-muted-foreground">留空表示不限；達上限的 worker 任務會排隊。</span>
       </label>
       {rows.map((row, index) => {
         const catalog = base.catalog.find(worker => worker.agentId === row.agentId);
         const model = catalog?.models.find(model => modelKey(model.id, model.aiConnection) === modelKey(row.model, row.aiConnection ?? catalog.defaultAiConnection));
-        return <div key={row.id} className="space-y-3 rounded-md border border-border p-4">
+        const invalidId = invalid("id", index) || rows.some((other, otherIndex) => otherIndex !== index && other.id === row.id);
+        return <div key={invalidId ? `${row.id}-${index}` : row.id} aria-invalid={invalidId || undefined} aria-describedby={invalidId ? problemsId : undefined} className="space-y-3 rounded-md border border-border p-4 aria-invalid:border-destructive">
           <div className="flex items-center justify-between gap-3">
-            <label className="flex items-center gap-2"><input type="radio" name={`default-worker-${agentId}`} checked={defaultId === row.id} onChange={() => { setDefaultId(row.id); setSaved(false); }} />Default</label>
+            <label className="flex items-center gap-2"><input type="radio" aria-invalid={invalid("defaultSelectionId") || undefined} aria-describedby={invalid("defaultSelectionId") ? problemsId : undefined} className="aria-invalid:ring-2 aria-invalid:ring-destructive/20" name={`default-worker-${agentId}`} checked={defaultId === row.id} onChange={() => { setDefaultId(row.id); setSaved(false); }} />Default</label>
             <Button variant="ghost" onClick={() => { setRows(values => values.filter(value => value.id !== row.id)); if (defaultId === row.id) setDefaultId(""); setSaved(false); }}>Remove</Button>
           </div>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-6">
-            <label>Harness<NativeSelect aria-label={`Worker ${index + 1} harness`} value={row.agentId} onChange={event => {
+            <label>Harness<NativeSelect {...fieldProps("harness", index)} aria-label={`Worker ${index + 1} harness`} value={row.agentId} onChange={event => {
               const worker = base.catalog.find(worker => worker.agentId === event.target.value)!;
               change(row.id, { agentId: worker.agentId, harness: worker.harness, aiConnection: undefined, model: "", thinking: null, permission: "" as Row["permission"], speed: "standard" });
             }}><option value="" disabled>Choose harness</option>{base.catalog.map(worker => <option key={worker.agentId} value={worker.agentId}>{pmWorkerHarnessLabel(worker.harness, worker.provider)} · {worker.name}</option>)}
               {row.agentId && !catalog && <option value={row.agentId}>Unavailable worker</option>}</NativeSelect></label>
-            <label>Model<NativeSelect aria-label={`Worker ${index + 1} model`} value={modelKey(row.model, row.aiConnection ?? catalog?.defaultAiConnection)} onChange={event => {
+            <label>Model<NativeSelect {...fieldProps("model", index)} aria-label={`Worker ${index + 1} model`} value={modelKey(row.model, row.aiConnection ?? catalog?.defaultAiConnection)} onChange={event => {
               const selected = catalog?.models.find(item => modelKey(item.id, item.aiConnection) === event.target.value);
               if (selected) change(row.id, { model: selected.id, aiConnection: selected.aiConnection, thinking: null, speed: "standard" });
             }}>
               <option value="" disabled>Choose model</option>{catalog?.models.map(model => <option key={modelKey(model.id, model.aiConnection)} value={modelKey(model.id, model.aiConnection)}>{model.label}</option>)}
               {row.model && !model && <option value={modelKey(row.model, row.aiConnection ?? catalog?.defaultAiConnection)}>{row.model} · Unavailable</option>}</NativeSelect></label>
-            <label>Thinking<NativeSelect aria-label={`Worker ${index + 1} thinking`} value={row.thinking ?? ""} disabled={!model?.thinking.length} onChange={event => change(row.id, { thinking: event.target.value || null })}>
+            <label>Thinking<NativeSelect {...fieldProps("thinking", index)} aria-label={`Worker ${index + 1} thinking`} value={row.thinking ?? ""} disabled={!model?.thinking.length} onChange={event => change(row.id, { thinking: event.target.value || null })}>
               <option value="">Auto</option>{model?.thinking.map(value => <option key={value}>{value}</option>)}
               {row.thinking && !model?.thinking.includes(row.thinking) && <option value={row.thinking}>{row.thinking} · Unavailable</option>}</NativeSelect></label>
-            <label>Permission<NativeSelect aria-label={`Worker ${index + 1} permission`} value={row.permission} onChange={event => change(row.id, { permission: event.target.value as Row["permission"] })}>
+            <label>Permission<NativeSelect {...fieldProps("permission", index)} aria-label={`Worker ${index + 1} permission`} value={row.permission} onChange={event => change(row.id, { permission: event.target.value as Row["permission"] })}>
               <option value="" disabled>Choose permission</option>{catalog?.permissions.map(value => <option key={value}>{value}</option>)}
               {row.permission && !catalog?.permissions.includes(row.permission) && <option value={row.permission}>{row.permission} · Unavailable</option>}</NativeSelect></label>
-            <label>Speed<NativeSelect aria-label={`Worker ${index + 1} speed`} value={row.speed} disabled={!model} onChange={event => change(row.id, { speed: event.target.value as Row["speed"] })}>
+            <label>Speed<NativeSelect {...fieldProps("speed", index)} aria-label={`Worker ${index + 1} speed`} value={row.speed} disabled={!model} onChange={event => change(row.id, { speed: event.target.value as Row["speed"] })}>
               <option value="standard">Standard</option><option value="fast" disabled={!model?.speeds.includes("fast")}>Fast</option></NativeSelect></label>
-            <label>Purpose<Input aria-label={`Worker ${index + 1} purpose`} value={row.purpose ?? ""} maxLength={500} placeholder="用途" onChange={event => change(row.id, { purpose: event.target.value })} /></label>
+            <label>Purpose<Input {...fieldProps("purpose", index)} aria-label={`Worker ${index + 1} purpose`} value={row.purpose ?? ""} maxLength={500} placeholder="用途" onChange={event => change(row.id, { purpose: event.target.value })} /></label>
           </div>
         </div>;
       })}
@@ -122,12 +170,21 @@ function WorkerEditor({ agentId, mainProvider, initial, onSaved }: { agentId: st
     <details><summary>Worker settings JSON</summary><pre aria-label="Worker settings JSON" className="whitespace-pre-wrap break-words text-sm">{formatPmWorkerPolicyJson(draft)}</pre></details>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {saved && <p role="status">Worker settings and {base.documentPath} saved.</p>}
-    <div className="flex items-center justify-between gap-3">
+    <div className="flex items-end justify-between gap-3">
       <Button variant="outline" disabled={busy} onClick={async () => {
         try { const current = await agentsApi.workerPolicy(agentId); setBase(current); setRows(current.policy?.workers.flatMap(worker => worker.selections.map(choice => ({ ...choice, agentId: worker.agentId, harness: worker.harness }))) ?? []); setDefaultId(current.policy?.defaultSelectionId ?? ""); setMaxConcurrentWorkers(String(current.policy?.maxConcurrentWorkers ?? "")); setError(""); setSaved(false); }
         catch (error) { setError(String(error)); }
       }}>Discard and reload</Button>
-      <Button disabled={busy || !rows.length || !defaultId || !validRows || !pmWorkerPolicySchema.safeParse(draft).success} onClick={() => void save()}>{busy ? "Saving…" : "Save workers"}</Button>
+      <div className="flex flex-col items-end gap-2">
+        {problems.length > 0 && <ul id={problemsId} aria-label="Worker save problems" className="space-y-1 text-sm text-destructive">
+          {problems.map((problem, index) => {
+            const row = problem.row === undefined ? undefined : rows[problem.row];
+            const label = row ? `Worker ${problem.row! + 1}${row.purpose?.trim() || row.model ? ` (${row.purpose?.trim() || row.model})` : ""} · ` : "";
+            return <li key={index}>{label}{fieldLabels[problem.field] ?? "Worker policy"}: {problem.message}</li>;
+          })}
+        </ul>}
+        <Button aria-describedby={problems.length ? problemsId : undefined} disabled={busy || problems.length > 0} onClick={() => void save()}>{busy ? "Saving…" : "Save workers"}</Button>
+      </div>
     </div>
   </section>;
 }

@@ -164,6 +164,7 @@ import {
 } from "./services/managed-config.js";
 import { getOperatorSettingDefaults } from "./services/setting-defaults.js";
 import { setupHostTerminalWebSocketServer } from "./realtime/host-terminal-ws.js";
+import { setupTaskBrowserWebSocketServer } from "./realtime/task-browser-ws.js";
 import { setupEnvironmentCustomImageTerminalWebSocketServer } from "./realtime/environment-custom-image-terminal-ws.js";
 import { setupLiveEventsWebSocketServer } from "./realtime/live-events-ws.js";
 import { setupLocalVoiceRelayWebSocketServer } from "./realtime/local-voice-relay-ws.js";
@@ -1062,6 +1063,7 @@ async function startServerWithDatabaseTeardown(
     authReady,
     companyDeletionEnabled: config.companyDeletionEnabled,
     announcements: { enabled: config.announcementsEnabled, feedUrl: config.announcementsFeedUrl },
+    taskBrowser: { url: config.taskBrowserUrl, tokenFile: config.taskBrowserTokenFile },
     pluginMigrationDb: pluginMigrationDb as any,
     betterAuthHandler,
     resolveSession,
@@ -1124,6 +1126,9 @@ async function startServerWithDatabaseTeardown(
   });
   // Must precede the live-events listener, which destroys upgrades it does not own.
   const hostTerminalWs = setupHostTerminalWebSocketServer(server, db as any, app.locals.hostTerminals, {
+    resolveSessionFromHeaders, publicUrl: config.authPublicBaseUrl ?? process.env.PAPERCLIP_PUBLIC_URL,
+  });
+  const taskBrowserWs = setupTaskBrowserWebSocketServer(server, db as any, app.locals.taskBrowser, {
     resolveSessionFromHeaders, publicUrl: config.authPublicBaseUrl ?? process.env.PAPERCLIP_PUBLIC_URL,
   });
   const localVoiceRelay = setupLocalVoiceRelayWebSocketServer(server, db as any, {
@@ -2326,6 +2331,7 @@ async function startServerWithDatabaseTeardown(
       : null;
     setStartupRecoveryPhase("draining");
     await hostTerminalWs.close().catch(() => logger.error("Host terminal shutdown failed"));
+    taskBrowserWs.close();
     await localVoiceRelay.close().catch((err) => logger.warn({ err }, "local voice relay shutdown failed"));
     for (const client of liveEventsWebSocketServer.clients) client.close(1012, "Server restarting");
     liveEventsWebSocketServer.close();

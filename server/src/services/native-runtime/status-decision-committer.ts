@@ -1947,7 +1947,7 @@ export async function commitNativeStatusDecision(input: {
         eq(nativeRunResults.companyId, input.companyId), eq(nativeRunResults.issueId, input.issueId),
         eq(nativeRunResults.schemaStatus, "accepted"),
       )) : [];
-      const terminal = record(accepted?.resultJson.terminal), report = record(accepted?.resultJson.result);
+      const terminal = nativeEffectiveTerminal(accepted?.resultJson, record(accepted?.resultJson.terminal)), report = record(accepted?.resultJson.result);
       if (!expected || !reviewRun || isNativeRunnerOwnershipHeld(reviewRun)
         || terminal.runTerminalState !== "succeeded" || terminal.turnTerminalState !== "completed"
         || report.reportedWorkDisposition !== "done") throw new NativeStatusRaceError();
@@ -1999,7 +1999,7 @@ export async function commitNativeStatusDecision(input: {
     // Every Done path (finalizer, reassessment, retired review) passes this
     // lock. A policy that now requires or refuses review cannot be closed by a
     // decision made without it; the finalizer recomputes against the policy.
-    if (input.decision.statusAction === "done" && !isConversation(issue) &&
+    if (input.decision.statusAction === "done" && !isConversation(issue) && !executionReview &&
         completionReviewStageEntry(issue, originRun?.agentId ?? "").kind !== "none") {
       throw new NativeStatusRaceError();
     }

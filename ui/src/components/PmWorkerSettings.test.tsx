@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PmWorkerPolicyView } from "@paperclipai/shared";
+import { pmWorkerPolicySchema, type PmWorkerPolicyView } from "@paperclipai/shared";
 import { PmWorkerSettings, subagentModelHint } from "./PmWorkerSettings";
 
 const api = vi.hoisted(() => ({ workerPolicy: vi.fn(), saveWorkerPolicy: vi.fn() }));
@@ -35,6 +35,13 @@ async function purpose(value: string) {
   });
 }
 function preview() { return JSON.parse(container.querySelector('[aria-label="Worker settings JSON"]')!.textContent!); }
+function savedFixture(): PmWorkerPolicyView {
+  const data = fixture();
+  data.policy = { version: 2, defaultSelectionId: choiceId, workers: [{ agentId: workerId, harness: "codex_local",
+    selections: [{ id: choiceId, model: "gpt-6.1-sol", thinking: "high", permission: "deny-all", speed: "standard", purpose: "Coding" }] }] };
+  return data;
+}
+function reasons() { return container.querySelector('[aria-label="Worker save problems"]'); }
 beforeEach(() => {
   vi.clearAllMocks(); api.workerPolicy.mockResolvedValue(fixture());
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
@@ -43,6 +50,115 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); client.clear(); });
 
 describe("Main worker settings", () => {
+  it("explains a retired model and marks its field without changing the saved row", async () => {
+    const data = savedFixture();
+    data.policy!.workers[0]!.selections[0]!.model = "retired-model";
+    api.workerPolicy.mockResolvedValue(data);
+    await render();
+    expect(button("Save workers").disabled).toBe(true);
+    expect(reasons()?.textContent).toContain("Worker 1 (Coding) · Model: retired-model is no longer offered; choose another model.");
+    expect(button("Save workers").getAttribute("aria-describedby")).toBe(reasons()!.id);
+    expect(container.querySelector('[aria-label="Worker 1 model"]')!.getAttribute("aria-invalid")).toBe("true");
+    expect(preview().workers[0].selections[0].model).toBe("retired-model");
+    expect(api.saveWorkerPolicy).not.toHaveBeenCalled();
+  });
+
+  it("explains the missing permission after changing harness until a permission is chosen", async () => {
+    const data = savedFixture();
+    const otherId = "10000000-0000-4000-8000-000000000003";
+    data.catalog.push({ ...data.catalog[0]!, agentId: otherId, name: "Other worker" });
+    api.workerPolicy.mockResolvedValue(data);
+    await render();
+    await select("harness", otherId);
+    await select("model", "gpt-6.1-sol");
+    expect(reasons()?.textContent).toContain("Worker 1 (Coding) · Permission: not chosen; choose a permission.");
+    expect(container.querySelector('[aria-label="Worker 1 permission"]')!.getAttribute("aria-invalid")).toBe("true");
+    expect(button("Save workers").disabled).toBe(true);
+    await select("permission", "approve-reads");
+    expect(reasons()).toBeNull();
+    expect(container.querySelector('[aria-label="Worker 1 permission"]')!.getAttribute("aria-invalid")).not.toBe("true");
+    expect(button("Save workers").disabled).toBe(false);
+  });
+
+  it("enables saving a valid policy without a problem list or invalid fields", async () => {
+    api.workerPolicy.mockResolvedValue(savedFixture());
+    await render();
+    expect(button("Save workers").disabled).toBe(false);
+    expect(button("Save workers").hasAttribute("aria-describedby")).toBe(false);
+    expect(reasons()).toBeNull();
+    expect(container.querySelector('[aria-invalid="true"]')).toBeNull();
+  });
+
+  it.each([
+    ["harness", "Worker unavailable", (data: PmWorkerPolicyView) => { data.catalog = []; }],
+    ["thinking", "not supported by the chosen model", (data: PmWorkerPolicyView) => { data.catalog[0]!.models[0]!.thinking = ["low"]; }],
+    ["permission", "not supported by the chosen worker", (data: PmWorkerPolicyView) => { data.catalog[0]!.permissions = ["approve-reads"]; }],
+    ["speed", "not supported by the chosen model", (data: PmWorkerPolicyView) => { data.catalog[0]!.models[0]!.speeds = ["fast"]; }],
+  ] as const)("identifies the row and marks unsupported %s", async (field, message, invalidate) => {
+    const data = savedFixture(); invalidate(data);
+    data.policy!.workers[0]!.selections[0]!.purpose = "";
+    api.workerPolicy.mockResolvedValue(data);
+    await render();
+    expect(reasons()?.textContent).toContain(`Worker 1 (gpt-6.1-sol) · ${field[0]!.toUpperCase()}${field.slice(1)}:`);
+    expect(reasons()?.textContent).toContain(message);
+    const control = container.querySelector(`[aria-label="Worker 1 ${field}"]`)!;
+    expect(control.getAttribute("aria-invalid")).toBe("true");
+    expect(control.classList.contains("aria-invalid:border-destructive")).toBe(true);
+    expect(button("Save workers").disabled).toBe(true);
+  });
+
+  it("explains empty rows and a missing default and clears them as the draft is filled", async () => {
+    await render();
+    expect(reasons()?.textContent).toContain("No rows; add a worker option.");
+    expect(reasons()?.textContent).toContain("Choose a default worker option.");
+    await click(button("Add worker option"));
+    await select("harness", workerId); await select("model", "gpt-6.1-sol"); await select("permission", "deny-all");
+    expect(reasons()?.textContent).not.toContain("No rows");
+    const radio = container.querySelector<HTMLInputElement>("input[type=radio]")!;
+    expect(radio.getAttribute("aria-invalid")).toBe("true");
+    expect(button("Save workers").disabled).toBe(true);
+    await click(radio);
+    expect(reasons()).toBeNull();
+    expect(button("Save workers").disabled).toBe(false);
+  });
+
+  it.each(["too many workers", "duplicate selection IDs"])("shows shared schema messages for %s", async (problem) => {
+    const data = savedFixture();
+    if (problem === "too many workers") {
+      for (let index = 3; index <= 6; index++) {
+        const id = `10000000-0000-4000-8000-00000000000${index}`;
+        data.catalog.push({ ...data.catalog[0]!, agentId: id });
+        data.policy!.workers.push({ ...data.policy!.workers[0]!, agentId: id,
+          selections: [{ ...data.policy!.workers[0]!.selections[0]!, id }] });
+      }
+    } else data.policy!.workers[0]!.selections.push({ ...data.policy!.workers[0]!.selections[0]! });
+    const parsed = pmWorkerPolicySchema.safeParse(data.policy);
+    expect(parsed.success).toBe(false);
+    api.workerPolicy.mockResolvedValue(data);
+    await render();
+    if (!parsed.success) for (const issue of parsed.error.issues) expect(reasons()?.textContent).toContain(issue.message);
+    expect(button("Save workers").disabled).toBe(true);
+    expect(api.saveWorkerPolicy).not.toHaveBeenCalled();
+    if (problem === "duplicate selection IDs") expect(container.querySelector('[aria-invalid="true"]')).not.toBeNull();
+  });
+
+  it("maps grouped schema issues back to their displayed row and field", async () => {
+    const data = savedFixture();
+    data.policy!.workers[0]!.selections.push({ ...data.policy!.workers[0]!.selections[0]!,
+      id: "10000000-0000-4000-8000-000000000003", purpose: "x".repeat(501) });
+    const parsed = pmWorkerPolicySchema.safeParse(data.policy);
+    api.workerPolicy.mockResolvedValue(data);
+    await render();
+    const items = reasons()!.querySelectorAll("li");
+    expect(items).toHaveLength(1);
+    expect(items[0]!.textContent).toContain("Worker 2 (");
+    expect(items[0]!.textContent).toContain(" · Purpose:");
+    if (!parsed.success) expect(items[0]!.textContent).toContain(parsed.error.issues[0]!.message);
+    expect(container.querySelector('[aria-label="Worker 2 purpose"]')!.getAttribute("aria-invalid")).toBe("true");
+    expect(container.querySelector('[aria-label="Worker 1 purpose"]')!.hasAttribute("aria-invalid")).toBe(false);
+    expect(button("Save workers").disabled).toBe(true);
+  });
+
   it("keeps the CLI worker and subscription distinct from Bridge choices", async () => {
     const data = fixture();
     const binding = { mode: "shared" as const, provider: "antigravity" as const, method: "subscription" as const,
@@ -109,6 +225,8 @@ describe("Main worker settings", () => {
     for (const value of ["0", "101", "1.5"]) {
       await setLimit(value);
       expect(button("Save workers").disabled).toBe(true);
+      expect(reasons()?.textContent).toContain("最多同時 worker 數:");
+      expect(input().getAttribute("aria-invalid")).toBe("true");
     }
     await setLimit("1");
     await click(button("Save workers"));
