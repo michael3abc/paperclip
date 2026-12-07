@@ -740,7 +740,7 @@ describe.skipIf(!support.supported)("committed Agent Chat reply recovery", () =>
     ["failed at setup", "failed", "yielded"], ["running", "running", "yielded"], ["finished", "succeeded", "yielded"],
     ["failed at setup", "failed", "done"], ["failed at setup", "failed", "pending approval"],
   ] as const)(
-    "never posts an earlier turn's reply after a later turn of the conversation started (later turn %s, %s)", async (_, status, turn) => {
+    "never posts an earlier turn's reply after a later turn of the conversation started (later turn %s, %s) [case %#]", async (_, status, turn) => {
       // The earlier turn ended without a presented reply. A later turn of the
       // same conversation then started and no longer holds the execution run.
       const f = turn === "pending approval" ? await heldTurn(turn) : await fixture(true, { disposition: turn });

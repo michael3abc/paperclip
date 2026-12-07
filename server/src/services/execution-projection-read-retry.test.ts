@@ -118,7 +118,7 @@ describe("execution projection read retries", () => {
   });
 
   it.each([new Error("CONNECTION_CLOSED"), disconnected("28P01"), disconnected("42501"), disconnected("22P02"), disconnected("25P02")])(
-    "does not retry an unclassified or non-transient error", async (error) => {
+    "does not retry an unclassified or non-transient error [case %#]", async (error) => {
       const test = fixture({ failures: { issue_thread_interactions: [error] } });
       await expect(executionProjectionsForRuns(test.db, companyId, [runId], now, { retryDatabaseReads: true })).rejects.toBe(error);
       expect(test.count("issue_thread_interactions")).toBe(1);

@@ -1067,7 +1067,7 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     ["workspace_validation_failed", "workspace_validation_failed"],
     ["adapter_failed", undefined],
   ] as const)(
-    "routes %s recovery through the cause-keyed playbook",
+    "routes %s recovery through the cause-keyed playbook [case %#]",
     async (errorCode, explicitCause) => {
       const { coderId, sourceIssue } = await seedCompany();
       const enqueueWakeup = vi.fn(async () => null);

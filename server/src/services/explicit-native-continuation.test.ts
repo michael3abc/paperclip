@@ -142,7 +142,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     { shape: "was interrupted without a process record after native selection", status: "interrupted", errorCode: "process_lost", launched: false,
       coordinator: true, comment: "process_identity_missing", retry: "process_identity_missing" },
   ] as Array<{ shape: string; status?: "timed_out" | "interrupted"; errorCode: string; launched: boolean; runnerEvent?: boolean; prepared?: boolean; coordinator?: boolean;
-    error?: string; fenced?: boolean; comment: string | null; retry: string | null }>)("routes input after a run $shape to the gate that can clear it", async ({
+    error?: string; fenced?: boolean; comment: string | null; retry: string | null }>)("routes input after a run $shape to the gate that can clear it [case %#]", async ({
     status, errorCode, launched, runnerEvent, prepared, coordinator, error, fenced, comment, retry }) => {
     // s7532/t04: a Retry's run failed at the quarantine fence before it asked
     // for a runner. Input then waited for a stop record of a process that
