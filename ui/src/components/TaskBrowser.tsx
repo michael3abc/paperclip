@@ -93,7 +93,7 @@ export function TaskBrowser({ issueId, enabled }: { issueId: string; enabled: bo
       <Monitor className="size-4" />{session?.takeoverRequest ? "Agent 請你接手 · 查看瀏覽器" : "查看瀏覽器"}
     </Button>
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="task-browser-dialog">
+      <DialogContent className="task-browser-dialog" aria-modal="true">
         <DialogHeader>
           <DialogTitle>任務瀏覽器</DialogTitle>
           <DialogDescription>{session?.pageTitle || "觀看 Agent 目前的瀏覽器；接手後可操作同一個畫面。"}</DialogDescription>

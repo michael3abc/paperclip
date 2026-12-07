@@ -40,7 +40,7 @@ cache keys include company and source, without local fallback. See doc/DEVELOPIN
 Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `c0114da89ddf41d2853efbd339b07bbd6648ea50` (2026-12-06 integration branch only). Previous sync base: `638530f273`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
 
-## 2026-12-07 task browser viewer (HOM-1057 / HOM-1063; not deployed)
+## 2026-12-07 task browser viewer (HOM-1057 / HOM-1063 / HOM-1065; candidate)
 
 Custom branch `michael/hom1057-task-browser` adds the opt-in task browser REST/WS
 proxy and IssueDetail noVNC viewer with takeover, release and close. Human cookie
@@ -49,6 +49,11 @@ tickets bind task, session and user. The external companion owns browser process
 and RFB input filtering. No dependencies, lockfile changes or migrations; no main
 merge, publication or service restart. Configuration, API and UI contracts are in
 `doc/instance-configuration.md`, `docs/api/issues.md` and `docs/agents/ui-features.md`.
+
+Integration acceptance found that the viewer must explicitly declare aria-modal
+to block task shortcuts while viewing or controlling the remote browser. The
+component regression covers that contract; actual MCP/noVNC receipts are attached
+to HOM-1065. Production publication is tracked there separately.
 
 ## 2026-12-06 upstream merge (HOM-998; not deployed)
 

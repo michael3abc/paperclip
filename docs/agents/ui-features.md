@@ -16,6 +16,8 @@ membership and current ready-session checks. A replaced or closed session cannot
 reuse an old ticket. Both binary WS peers close together; 30-second ping/pong
 keeps idle viewers alive and detects lost peers.
 
+The viewer declares `aria-modal="true"`, so task archive/navigation shortcuts
+remain blocked while the dialog owns the keyboard, including view-only mode.
 noVNC starts view-only. **接手** enables input only after the returned status says
 this user controls the session; **交回** restores agent control. Status failures
 disable input. The companion independently filters keyboard, pointer and clipboard

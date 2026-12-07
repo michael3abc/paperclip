@@ -111,3 +111,9 @@ it("cleans up an open viewer when its task unmounts", async () => {
   await open(); const socket = sockets[0];
   await act(async () => root.render(<div />)); expect(socket.disconnect).toHaveBeenCalledOnce();
 });
+
+it("keeps task shortcuts blocked while the browser dialog owns the keyboard", async () => {
+  await open();
+  const { hasBlockingShortcutDialog } = await import("@/lib/keyboardShortcuts");
+  expect(hasBlockingShortcutDialog()).toBe(true);
+});
