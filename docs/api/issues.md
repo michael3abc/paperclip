@@ -5,6 +5,29 @@ summary: Issue CRUD, checkout/release, comments, documents, interactions, and at
 
 Issues are the unit of work in Paperclip. They support hierarchical relationships, atomic checkout, comments, issue-thread interactions, keyed text documents, and file attachments.
 
+## Task browser (fork, opt-in)
+
+These task UUID routes require a human cookie session, `instance_admin` and active
+membership in the task company. Agents always receive 403, including run JWTs;
+board API keys and implicit local-board identity are also rejected. Responses
+are `Cache-Control: no-store`; session company/task mismatches appear absent.
+
+| Method/path | Contract |
+| --- | --- |
+| `GET /api/issues/:id/browser-session` | `{configured, session}`; absent configuration returns `{configured:false,session:null}`. Session exposes `id`, `state`, `control:{mode,isMe,since}`, `takeoverRequest:{reason,at}\|null`, `createdAt`, `pageTitle`. No controller user ID, profile, CDP endpoint or credential. |
+| `POST /api/issues/:id/browser-session/viewer-ticket` | `{ticket,wsPath,expiresAt}` for the current ready session; memory-only ticket binds task/session/user, expires in 60 seconds and is consumed once. |
+| `POST /api/issues/:id/browser-session/control` | Strict `{mode:"human"\|"agent"}`. Server supplies user identity; returns `{ok:true}` and audits takeover/release. |
+| `DELETE /api/issues/:id/browser-session` | Closes the session, invalidates pending tickets, audits close; returns `{ok:true}`. |
+| `WS /api/issues/:id/browser-session/vnc?ticket=…` | Same-origin cookie-authenticated binary RFB proxy. Rechecks admin, membership and the same ready session before upgrade. Expired/reused/cross-task/wrong-user tickets and replaced/closed sessions are refused. Plain HTTP returns 426. |
+| `GET /api/task-browser/novnc/*path` | Human cookie instance-admin only; proxies allowlisted `core/` and `vendor/` JavaScript/CSS modules without domain data. |
+
+Other endpoints return 404 when the feature is disabled; a session that is not
+ready returns 409 when viewing or changing control. The companion enforces input
+ownership independently of noVNC `viewOnly`. Both WS peers close on disconnect;
+30-second ping/pong keeps idle connections alive. HTTP calls have a ten-second
+deadline, no redirect and no automatic retry. Configuration is documented in
+`doc/instance-configuration.md`; UI behavior in `docs/agents/ui-features.md`.
+
 ## Onboarding chat
 
 Board users open their own onboarding conversation with

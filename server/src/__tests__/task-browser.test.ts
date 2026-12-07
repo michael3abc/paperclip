@@ -1,0 +1,236 @@
+import express from "express";
+import request from "supertest";
+import { createServer, type Server } from "node:http";
+import { createRequire } from "node:module";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { companyMemberships, instanceUserRoles, issues } from "@paperclipai/db";
+import { PgDialect } from "drizzle-orm/pg-core";
+import type { SQL } from "drizzle-orm";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+const audit = vi.hoisted(() => vi.fn());
+vi.mock("../services/activity-log.js", () => ({ logActivity: audit }));
+import { TaskBrowser } from "../services/task-browser.js";
+import { taskBrowserRoutes } from "../routes/task-browser.js";
+import { setupTaskBrowserWebSocketServer } from "../realtime/task-browser-ws.js";
+const { WebSocket, WebSocketServer } = createRequire(import.meta.url)("ws") as typeof import("ws");
+
+const issueId = "11111111-1111-4111-8111-111111111111";
+const foreignId = "22222222-2222-4222-8222-222222222222";
+const scope = { issueId, companyId: "company" };
+const owner = { type: "board", source: "session", isInstanceAdmin: true, userId: "owner", companyIds: ["company"] };
+let root: string, companion: Server, gateway: Server, browser: TaskBrowser;
+let transport: ReturnType<typeof setupTaskBrowserWebSocketServer>;
+let origin: string, admin: boolean, member: boolean, clock: number;
+let responseMode: "normal" | "hang" | "malformed" | "error";
+let session: Record<string, any> | null;
+let calls: { method: string; path: string; body: unknown }[];
+let clients: InstanceType<typeof WebSocket>[];
+let upstreamWss: InstanceType<typeof WebSocketServer>;
+const db = { select: () => ({ from: (table: unknown) => ({ where: async (condition: SQL) => table === issues
+  ? [{ id: new PgDialect().sqlToQuery(condition).params[0], companyId: "company" }]
+  : (table === instanceUserRoles ? admin : table === companyMemberships && member) ? [{ id: "allowed" }] : [] }) }) };
+function app(actor: Record<string, unknown> = owner, service = browser) {
+  const app = express(); app.use(express.json());
+  app.use((req, _res, next) => { req.actor = actor as typeof req.actor; next(); });
+  app.use("/api", taskBrowserRoutes(db as never, service));
+  app.use((error: { status?: number; message: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    res.status(error.status ?? 500).json({ error: error.message });
+  });
+  return app;
+}
+async function listen(server: Server) {
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+}
+beforeEach(async () => {
+  admin = true; member = true; clock = Date.now(); calls = []; clients = []; responseMode = "normal"; audit.mockClear();
+  session = { id: "session-1", ...scope, state: "ready", control: { mode: "agent", since: "now" },
+    takeoverRequest: { reason: "請登入", at: "now" }, createdAt: "now", pageTitle: "Fixture",
+    cdpEndpoint: "private-cdp", profile: "private-profile" };
+  root = await mkdtemp(join(tmpdir(), "paperclip-task-browser-"));
+  const tokenFile = join(root, "token"); await writeFile(tokenFile, "test-fixture-token");
+  companion = createServer(async (req, res) => {
+    if (req.headers.authorization !== "Bearer test-fixture-token") { res.writeHead(401).end(); return; }
+    let raw = ""; for await (const chunk of req) raw += chunk;
+    const body = raw ? JSON.parse(raw) : null;
+    calls.push({ method: req.method!, path: req.url!, body });
+    if (responseMode === "hang") return;
+    if (responseMode === "malformed") { res.end("invalid-json"); return; }
+    if (responseMode === "error") { res.writeHead(500).end(); return; }
+    res.setHeader("Content-Type", "application/json");
+    if (req.url!.startsWith("/v1/sessions?")) { res.end(JSON.stringify(session ? [session] : [])); return; }
+    if (req.url!.startsWith("/v1/novnc/")) { res.end("export default class RFB {}"); return; }
+    if (req.method === "POST" && req.url!.endsWith("/control") && session) {
+      session.control = { ...body, since: "later" }; session.takeoverRequest = null;
+    }
+    if (req.method === "DELETE") { session = null; for (const ws of upstreamWss.clients) ws.close(); }
+    res.end(JSON.stringify({ ok: true }));
+  });
+  upstreamWss = new WebSocketServer({ server: companion });
+  upstreamWss.on("connection", (ws, req) => {
+    if (req.headers.authorization !== "Bearer test-fixture-token" || !req.url?.endsWith("/vnc?userId=owner")) { ws.close(); return; }
+    ws.send(Buffer.from("RFB 003.008\n"));
+    ws.on("message", (data, binary) => ws.send(data, { binary }));
+  });
+  browser = new TaskBrowser({ url: await listen(companion), tokenFile }, () => clock);
+  gateway = createServer();
+  transport = setupTaskBrowserWebSocketServer(gateway, db as never, browser, {
+    resolveSessionFromHeaders: async headers => headers.get("cookie") === "human=owner" ? { user: { id: "owner" } } as never : null,
+    keepaliveMs: 40,
+  });
+  origin = await listen(gateway);
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const client of clients) client.terminate();
+  transport.close();
+  for (const ws of upstreamWss.clients) ws.terminate();
+  upstreamWss.close();
+  gateway.closeAllConnections(); companion.closeAllConnections();
+  await Promise.all([gateway, companion].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+  await rm(root, { recursive: true, force: true });
+});
+const base = `/api/issues/${issueId}/browser-session`;
+function connect(ticket: string, options: { id?: string; headers?: Record<string, string> } = {}) {
+  const ws = new WebSocket(`${origin.replace("http:", "ws:")}/api/issues/${options.id ?? issueId}/browser-session/vnc?ticket=${ticket}`,
+    { headers: { Origin: origin, Cookie: "human=owner", ...options.headers } });
+  clients.push(ws);
+  const frames: Buffer[] = []; ws.on("message", data => frames.push(Buffer.from(data as Buffer)));
+  const opened = new Promise<void>((resolve, reject) => { ws.once("open", resolve); ws.once("error", reject); });
+  return { ws, frames, opened };
+}
+const ticket = () => browser.mint(scope, "session-1", "owner").ticket;
+
+it.each([
+  { ...owner, type: "agent", source: "agent_jwt" }, { ...owner, type: "agent", source: "agent_key" },
+  { ...owner, source: "board_key" }, { ...owner, source: "local_implicit" },
+  { ...owner, isInstanceAdmin: false }, { ...owner, userId: undefined },
+])("REST rejects non-human/admin authority before upstream work: %j", async actor => {
+  const test = request(app(actor));
+  for (const response of [await test.get(base), await test.post(`${base}/viewer-ticket`),
+    await test.post(`${base}/control`).send({ mode: "human" }), await test.delete(base),
+    await test.get("/api/task-browser/novnc/core/rfb.js")]) expect(response.status).toBe(403);
+  expect(calls).toEqual([]);
+});
+it("requires active membership even for an instance admin", async () => {
+  member = false;
+  expect((await request(app()).get(base)).status).toBe(403);
+  expect(calls).toEqual([]);
+});
+it("returns 426 for ordinary HTTP on the WS endpoint and rejects malformed task IDs", async () => {
+  expect((await request(app()).get(`${base}/vnc`)).status).toBe(426);
+  expect((await request(app()).get("/api/issues/invalid/browser-session")).status).toBe(400);
+});
+it.each(["starting", "closing", "closed"])("does not mint a viewer for %s sessions", async state => {
+  session!.state = state;
+  expect((await request(app()).post(`${base}/viewer-ticket`)).status).toBe(state === "closed" ? 404 : 409);
+});
+it("surfaces invalid payloads, unavailable credentials and failed mutations without retry", async () => {
+  responseMode = "malformed";
+  expect((await request(app()).get(base)).status).toBe(502);
+  responseMode = "normal";
+  await writeFile(join(root, "invalid-token"), "");
+  const invalid = new TaskBrowser({ url: `http://127.0.0.1:${(companion.address() as { port: number }).port}`, tokenFile: join(root, "invalid-token") });
+  expect((await request(app(owner, invalid)).get(base)).status).toBe(503);
+  const originalRequest = browser.request.bind(browser);
+  vi.spyOn(browser, "request").mockImplementation((path, init) => {
+    if (init?.method === "POST") responseMode = "error";
+    return originalRequest(path, init);
+  });
+  expect((await request(app()).post(`${base}/control`).send({ mode: "human" })).status).toBe(502);
+  expect(calls.filter(call => call.method === "POST")).toHaveLength(1);
+  expect(audit).not.toHaveBeenCalled();
+});
+it("aborts a hung real upstream request while unrelated routes remain responsive", async () => {
+  responseMode = "hang";
+  const controller = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
+  const pending = request(app()).get(base).then(response => response);
+  await vi.waitFor(() => expect(calls).toHaveLength(1));
+  expect((await request(app(owner, new TaskBrowser({}))).get(base)).body.configured).toBe(false);
+  controller.abort();
+  expect((await pending).status).toBe(502);
+});
+it("disabled configuration returns configured:false and other endpoints 404", async () => {
+  const test = request(app(owner, new TaskBrowser({})));
+  expect((await test.get(base)).body).toEqual({ configured: false, session: null });
+  expect((await test.post(`${base}/viewer-ticket`)).status).toBe(404);
+  expect((await test.post(`${base}/control`).send({ mode: "human" })).status).toBe(404);
+  expect((await test.delete(base)).status).toBe(404);
+  expect((await test.get("/api/task-browser/novnc/core/rfb.js")).status).toBe(404);
+});
+it("projects a no-store session without private fields, supplies identity and audits controls/close", async () => {
+  const test = request(app());
+  const status = await test.get(base);
+  expect(status.headers["cache-control"]).toBe("no-store");
+  expect(status.body.session).toEqual({ id: "session-1", state: "ready", control: { mode: "agent", isMe: false, since: "now" },
+    takeoverRequest: { reason: "請登入", at: "now" }, createdAt: "now", pageTitle: "Fixture" });
+  expect((await test.post(`${base}/control`).send({ mode: "human", userId: "evil" })).status).toBe(400);
+  expect((await test.post(`${base}/control`).send({ mode: "human" })).status).toBe(200);
+  expect(calls.at(-1)?.body).toEqual({ mode: "human", userId: "owner" });
+  expect((await test.get(base)).body.session.control.isMe).toBe(true);
+  expect((await test.post(`${base}/control`).send({ mode: "agent" })).status).toBe(200);
+  const minted = (await test.post(`${base}/viewer-ticket`)).body;
+  expect(minted.ticket).toHaveLength(43);
+  expect((await test.delete(base)).status).toBe(200);
+  expect(browser.consume(minted.ticket, scope, "owner")).toBe(null);
+  expect(audit.mock.calls.map(args => args[1].action)).toEqual(["task_browser.takeover", "task_browser.release", "task_browser.close"]);
+});
+it.each(["companyId", "issueId"])("treats a mismatched %s as no session", async field => {
+  session![field] = "foreign";
+  expect((await request(app()).get(base)).body).toEqual({ configured: true, session: null });
+  expect((await request(app()).post(`${base}/viewer-ticket`)).status).toBe(404);
+});
+it("only proxies allowlisted noVNC module paths", async () => {
+  const test = request(app());
+  expect((await test.get("/api/task-browser/novnc/core/rfb.js")).headers["content-type"]).toContain("javascript");
+  expect((await test.get("/api/task-browser/novnc/private/token.js")).status).toBe(404);
+  expect((await test.get("/api/task-browser/novnc/core/%2e%2e/token.js")).status).toBe(404);
+});
+it.each([{ Origin: "https://evil.invalid" }, { Origin: "" }, { Cookie: "" }, { Authorization: "Bearer agent" }] as Record<string, string>[])("WS rejects untrusted Origin/identity: %j", async headers => {
+  await expect(connect(ticket(), { headers }).opened).rejects.toThrow("403");
+});
+it("WS rechecks current admin and active company membership", async () => {
+  admin = false; await expect(connect(ticket()).opened).rejects.toThrow("403");
+  admin = true; member = false; await expect(connect(ticket()).opened).rejects.toThrow("403");
+});
+it("refuses cross-task, wrong-user, expired and reused tickets", async () => {
+  await expect(connect(ticket(), { id: foreignId }).opened).rejects.toThrow("403");
+  await expect(connect(browser.mint(scope, "session-1", "other").ticket).opened).rejects.toThrow("403");
+  const expired = ticket(); clock += 60_000;
+  await expect(connect(expired).opened).rejects.toThrow("403");
+  const once = ticket(); const first = connect(once); await first.opened;
+  await expect(connect(once).opened).rejects.toThrow("403");
+});
+it.each(["closed", "replaced", "company"])("refuses a ticket after session is %s", async state => {
+  const minted = ticket();
+  if (state === "closed") session = null;
+  else if (state === "replaced") session!.id = "session-2";
+  else session!.companyId = "foreign";
+  await expect(connect(minted).opened).rejects.toThrow("403");
+});
+it("proxies binary data, pings idle viewers and closes both peers", async () => {
+  const client = connect(ticket()); await client.opened;
+  await vi.waitFor(() => expect(client.frames[0]?.toString()).toBe("RFB 003.008\n"));
+  let pings = 0; client.ws.on("ping", () => { pings++; });
+  client.ws.send(Buffer.from([0, 1, 2, 255]));
+  await vi.waitFor(() => expect(client.frames[1]).toEqual(Buffer.from([0, 1, 2, 255])));
+  await vi.waitFor(() => expect(pings).toBeGreaterThan(1));
+  client.ws.close();
+  await vi.waitFor(() => expect(upstreamWss.clients.size).toBe(0));
+});
+it("disconnects a live viewer when the companion session closes", async () => {
+  const client = connect(ticket()); await client.opened;
+  await vi.waitFor(() => expect(upstreamWss.clients.size).toBe(1));
+  expect((await request(app()).delete(base)).status).toBe(200);
+  await vi.waitFor(() => expect(client.ws.readyState).toBe(WebSocket.CLOSED));
+});
+it("gateway shutdown disconnects both peers and is idempotent", async () => {
+  const client = connect(ticket()); await client.opened;
+  await vi.waitFor(() => expect(upstreamWss.clients.size).toBe(1));
+  transport.close(); transport.close();
+  await vi.waitFor(() => expect(upstreamWss.clients.size).toBe(0));
+  expect(client.ws.readyState).toBe(WebSocket.CLOSED);
+});

@@ -291,6 +291,12 @@ include routine agent IDs and the dashboard routine filter; see `doc/PRODUCT.md`
 
 ## 9. UI Expectations
 
+Task browser viewers require a human cookie instance_admin plus active task-company
+membership; agents always receive 403. Keep task/session/user-bound one-use tickets,
+upgrade-time scope/readiness checks and companion-enforced input ownership. No
+configuration disables the feature. See `docs/agents/ui-features.md`,
+`docs/api/issues.md` and `doc/instance-configuration.md` (HOM-1057).
+
 - Keep routes and nav aligned with available API surface
 - Use company selection context for company-scoped pages
 - Surface failures clearly; do not silently ignore API errors
