@@ -13,6 +13,7 @@ import type { ScrollingHistory } from "@/components/task-chat/TaskMessageScrolle
 import { DelegatedRuntimeInteractions } from "@/components/DelegatedDecisionStatus";
 import { TaskChatShimmerScope } from "@/components/task-chat/TaskChatShimmer";
 import { useRunnerSubmission } from "@/hooks/useRunnerSubmission";
+import { useStaleWorkingRecheck } from "@/components/task-chat/useStaleWorkingRecheck";
 import { TaskChatLoadingShell } from "@/components/task-chat/TaskChatLoadingShell";
 import {
   ISSUE_DETAIL_CONTENT_PAINT_MARK,
@@ -3035,6 +3036,10 @@ export function TaskChatThread(props: TaskChatThreadProps) {
           item.author === "human" &&
           item.optimistic === "pending",
       ));
+  useStaleWorkingRecheck(issueId, Boolean(
+    optimisticRunnerStartup && issueStatus === "in_progress" && !liveRun &&
+    !linkedRuns?.some((run) => run.status === "queued" || run.status === "running"),
+  ));
 
   // Feedback votes keyed by the comment they target (targetType
   // "issue_comment"), mirroring IssueChatThread — the redesign attaches the

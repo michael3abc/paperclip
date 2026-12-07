@@ -898,6 +898,23 @@ function shouldSuppressAgentStatusToastForVisibleIssue(
   );
 }
 
+function issueUpdateNeedsWorkingStateRefetch(payload: Record<string, unknown>): boolean {
+  const details = readRecord(payload.details);
+  // Signed-in delivery keeps status in notificationDetails but omits raw
+  // details (including checkout/execution lock changes). Unknown updates must
+  // refresh the visible task; only proven ordinary updates may be deferred.
+  if (!details || readString(readRecord(payload.notificationDetails)?.status)) return true;
+  const workingStateFields = [
+    "status", "toStatus", "checkoutRunId", "executionRunId",
+    "executionAgentNameKey", "executionLockedAt",
+  ];
+  const changes = readRecord(details.changes);
+  const previous = readRecord(details._previous);
+  return workingStateFields.some((key) =>
+    Object.hasOwn(details, key) || (changes && Object.hasOwn(changes, key)) ||
+    (previous && Object.hasOwn(previous, key)));
+}
+
 function shouldDeferIssueRefetchForVisibleAgentActivity(
   queryClient: QueryClient,
   pathname: string,
@@ -914,6 +931,7 @@ function shouldDeferIssueRefetchForVisibleAgentActivity(
   if (actorType !== "agent" && actorType !== "system") return false;
   if (action !== "issue.updated") return false;
   if (readString(details?.source) === "comment") return false;
+  if (issueUpdateNeedsWorkingStateRefetch(payload)) return false;
 
   const context = resolveVisibleIssueRouteContext(
     queryClient,
@@ -1883,6 +1901,7 @@ function invalidateActivityQueries(
         Boolean(readString(details?.actorProfile));
       const selfCommentActivity =
         !isHeadlessCommentActivity &&
+        !(action === "issue.updated" && actorType === "agent" && issueUpdateNeedsWorkingStateRefetch(payload)) &&
         (action === "issue.comment_added" ||
           (action === "issue.updated" &&
             readString(details?.source) === "comment")) &&
