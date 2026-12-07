@@ -196,6 +196,13 @@ host workers retain their own PATH command and subscription policy. See
 
 ## 6. Database Change Workflow
 
+HOM-1092 accumulates fixed upstream `cd12dda9ba` on HOM-1036 with main
+`37fe4d7f2c`; no DB, migration, package manifest or lockfile inputs change.
+Keep upstream 0519/0520 and fork 0521–0535 unchanged. Tuesday sync stays on its
+branch, off main and undeployed. Claude Code version incompatibility uses the
+fork's central deterministic classifier without a legacy reconciliation hold;
+see `docs/agents/execution-semantics.md` and HOM-1092 `sync-decisions`.
+
 HOM-1036 retains upstream 0519/0520 and moves fifteen fork migrations from
 0519–0533 to 0521–0535 with SQL bytes and journal `when` unchanged. Qualify owned
 empty and 532→534 databases, exactly two upstream additions, zero fork replay,

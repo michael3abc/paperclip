@@ -162,6 +162,9 @@ recovery, stranded-issue reconciliation).
   sandbox_disk_full) and permanently denied agent-interaction delivery
   (agent_interaction_delivery_denied), and Bridge model/provider configuration
   mismatch (`model_provider_mismatch`); all recovery paths use this same table.
+  Incompatible Claude Code (`claude_cli_version_incompatible`) follows the same
+  deterministic configuration path, preserving the adapter's version details.
+  It does not create a legacy execution-reconciliation hold or pause an agent.
   Explicit retry budgets and persisted transient metadata cannot override a
   deterministic code. Attributed system cancellation keeps its transient policy.
   Bridge model/provider mismatch is also a configuration choice in

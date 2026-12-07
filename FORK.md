@@ -37,8 +37,20 @@ for example, a remote company uses remote-host-a through a finite SSH collector.
 Credentials remain remote;
 cache keys include company and source, without local fallback. See doc/DEVELOPING.md.
 
-Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `52a1dfb5982abb6451527c31d6e476e8e2ef93e6` (2026-12-07 integration branch only). Previous sync base: `c0114da89d`.
+Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `cd12dda9ba957c63898cc30af87259dce677e726` (2026-12-08 integration branch only). Previous sync base: `52a1dfb598`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
+
+## 2026-12-08 upstream merge (HOM-1092; not deployed)
+
+Accumulate fixed main `37fe4d7f2c` (+14 commits) and upstream `cd12dda9ba`
+(+13 commits since `52a1dfb598`) on HOM-1036 `df8b1714e7`. Preserve fork
+liveness-first, retained-file recovery, native review outcomes, Chat notification
+routing and scheduled-run cancellation. Accept bounded SQL parameters, precise
+live invalidation, nonblocking coordinator locks and Claude version diagnostics;
+classify the version failure centrally as deterministic. DB and dependency inputs
+are unchanged: upstream 0519/0520 and fork 0521–0535 retain their bytes and numbering.
+Tuesday sync branch only; no main merge, deployment or services changes.
+Decisions and verification: [sync-decisions](/HOM/issues/HOM-1092#document-sync-decisions).
 
 ## 2026-12-07 upstream merge (HOM-1036; not deployed)
 

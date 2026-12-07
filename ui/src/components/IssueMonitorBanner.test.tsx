@@ -499,3 +499,22 @@ it("keeps the wake-now promise for an ordinary scheduled retry", () => {
   const markup = renderToStaticMarkup(<IssueMonitorComposerStrip issue={waitingIssue("transient_failure")} />);
   expect(markup).toContain("Sending a reply wakes the agent now");
 });
+
+it.each(["monitor", "scheduled-retry"] as const)("passes the %s source to Check now", (source) => {
+  const checkNow = vi.fn();
+  const issue = source === "monitor" ? {
+    executionState: { monitor: { status: "scheduled", nextCheckAt: new Date(Date.now() + 60_000).toISOString(), attemptCount: 1, serviceName: "vercel-deploy" } },
+    scheduledRetry: null,
+  } as unknown as Issue : waitingIssue("transient_failure");
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    flushSync(() => root.render(<IssueMonitorComposerStrip issue={issue} onCheckNow={checkNow} />));
+    const button = Array.from(container.querySelectorAll("button")).find(node => node.textContent === "Check now");
+    expect(button).toBeDefined();
+    act(() => button!.click());
+    expect(checkNow).toHaveBeenCalledWith(source);
+  } finally {
+    act(() => root.unmount());
+  }
+});

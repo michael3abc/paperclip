@@ -104,6 +104,7 @@ export const DETERMINISTIC_RUN_FAILURE_CODES: ReadonlySet<string> = new Set<stri
   "agent_interaction_delivery_denied",
   "antigravity_swarm_unavailable",
   "adapter_engine_unavailable",
+  "claude_cli_version_incompatible",
   "configuration_incomplete",
   "agent_not_invokable",
   "agent_not_found",

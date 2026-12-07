@@ -297,7 +297,7 @@ function CancelMonitorButton({ onCancel }: { onCancel: () => Promise<unknown> })
 export interface IssueMonitorSurfaceProps {
   issue: Issue;
   hasActiveRun?: boolean;
-  onCheckNow?: (() => void) | null;
+  onCheckNow?: ((source: "monitor" | "scheduled-retry") => void) | null;
   checkingNow?: boolean;
   workProducts?: IssueWorkProduct[] | null;
   checkError?: string | null;
@@ -333,7 +333,8 @@ export function IssueMonitorBanner({
   // a quiet status (composer strip, properties row), never a pinned notice.
   if (copy.workspaceWait) return null;
 
-  const canCancel = onCancelMonitor && deriveMonitorState(issue).source === "monitor";
+  const source = deriveMonitorState(issue).source === "scheduled-retry" ? "scheduled-retry" : "monitor";
+  const canCancel = onCancelMonitor && source === "monitor";
 
   return (
     <InlineBanner
@@ -343,7 +344,7 @@ export function IssueMonitorBanner({
       className={cn("relative my-3 sm:items-center", canCancel && "pr-12")}
       actions={<>
         <ScheduledRunCancel issue={issue} />
-        {onCheckNow && !copy.workspaceWait && !copy.checkUnavailable ? <CheckNowButton onCheckNow={onCheckNow} checkingNow={checkingNow} reviewRequested={copy.pullRequestReview} /> : null}
+        {onCheckNow && !copy.workspaceWait && !copy.checkUnavailable ? <CheckNowButton onCheckNow={() => onCheckNow(source)} checkingNow={checkingNow} reviewRequested={copy.pullRequestReview} /> : null}
       </>}
     >
       {canCancel ? <CancelMonitorButton key={issue.id} onCancel={onCancelMonitor} /> : null}
@@ -372,6 +373,7 @@ export function IssueMonitorComposerStrip({
   const reviews = getIssuePullRequests(workProducts).filter(pullRequestNeedsReview);
   const copy = useMonitorSurfaceCopy(issue, reviews.length, hasActiveRun);
   if (!copy) return null;
+  const source = deriveMonitorState(issue).source === "scheduled-retry" ? "scheduled-retry" : "monitor";
 
   return (
     <div
@@ -392,7 +394,7 @@ export function IssueMonitorComposerStrip({
           {copy.stripHint ? <p className="text-xs text-muted-foreground">{copy.stripHint}</p> : null}
         </div>
         <ScheduledRunCancel issue={issue} />
-        {onCheckNow && !copy.workspaceWait && !copy.checkUnavailable ? <CheckNowButton onCheckNow={onCheckNow} checkingNow={checkingNow} reviewRequested={copy.pullRequestReview} /> : null}
+        {onCheckNow && !copy.workspaceWait && !copy.checkUnavailable ? <CheckNowButton onCheckNow={() => onCheckNow(source)} checkingNow={checkingNow} reviewRequested={copy.pullRequestReview} /> : null}
       </div>
       {checkError ? <p role="alert" className="text-sm text-destructive">{checkError}</p> : null}
     </div>
