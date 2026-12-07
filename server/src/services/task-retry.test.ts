@@ -947,7 +947,7 @@ describe("durable task Retry admission", () => {
       expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, input.companyId))).toHaveLength(2);
       expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, input.companyId))).toHaveLength(entry === "retry" ? 1 : 0);
     });
-  it.each(["prepared", "mismatched", "owned"] as const)("reconstructs missing native preservation on deliberate Retry only for an exact unowned source: %s", async state => {
+  it.each(["prepared", "mismatched", "owned"] as const)("fork: reconstructs missing native preservation on deliberate Retry only for an exact unowned source: %s", async state => {
     const input = await seed();
     const [issue] = await db.select().from(issues).where(eq(issues.id, input.issueId));
     const [environment] = await db.insert(environments).values({ name: input.observedRunId, driver: "sandbox" }).returning();
@@ -982,8 +982,9 @@ describe("durable task Retry admission", () => {
       expect(retained).toMatchObject({ status: "pending_cleanup", leasePolicy: "retain_on_failure" });
       expect(repairs).toHaveLength(1);
       expect(readSystemRecovery(repairs[0].evidence)).toMatchObject({ state: "scheduled", intentId: receipt.requestId });
-      // Terminal runs release admission immediately; preservation continues in the background.
-      expect(await taskChatRetryCanAwaitRecovery(db, source, input.issueId, receipt.requestId!)).toBe(false);
+      // Fork: a bound retained-file hold is independent of terminal Stop cleanup
+      // (docs/agents/execution-semantics.md, Terminal releases everything).
+      expect(await taskChatRetryCanAwaitRecovery(db, source, input.issueId, receipt.requestId!)).toBe(true);
     } else {
       expect(source.resultJson).toBeNull();
       expect(retained).toMatchObject({ status: "active", leasePolicy: "reuse_by_environment" });

@@ -242,6 +242,9 @@ Run the smallest relevant checks first; keep behavior with its owning module
 (`rules/module-boundaries.mdc`). Use owned disposable DBs/test notifications;
 never wake real agents. See `docs/agents/testing-and-maps.md` before changing
 test fixtures, verification, maps, stories or recipes.
+Recovery fixtures must name the fork rule they exercise and retain its actual
+file-hold evidence; terminal Stop cleanup alone is not a hold. Plain-directory
+fixtures verify no ancestor `.git` without altering host metadata (HOM-1051).
 
 `pnpm verify --base <ref>` runs affected checks; add `--explain` to inspect selection.
 Reuse passing evidence only while inputs and required coverage are unchanged.

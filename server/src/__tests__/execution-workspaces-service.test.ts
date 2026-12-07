@@ -2596,9 +2596,27 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
     return { executionWorkspaceId };
   }
 
+  // docs/agents/testing-and-maps.md: non-Git fixtures require no ancestor Git
+  // metadata. Linux's shared /tmp can contain another tool's .git (HOM-1051).
+  async function nonGitFixtureDirectory(prefix: string) {
+    const directory = await fs.mkdtemp(path.join(process.platform === "linux" ? "/var/tmp" : os.tmpdir(), prefix));
+    tempDirs.add(directory);
+    let ancestor = await fs.realpath(directory);
+    for (;;) {
+      const marker = path.join(ancestor, ".git");
+      const entry = await fs.lstat(marker).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (entry) throw new Error(`Non-Git workspace fixture requires no ancestor .git marker: ${marker}`);
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) return directory;
+      ancestor = parent;
+    }
+  }
+
   it("treats an existing workspace directory that is not a git repository as ready", async () => {
-    const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-non-git-workspace-"));
-    tempDirs.add(workspaceDir);
+    const workspaceDir = await nonGitFixtureDirectory("paperclip-non-git-workspace-");
     await fs.writeFile(path.join(workspaceDir, "notes.txt"), "plain files\n", "utf8");
     const { executionWorkspaceId } = await seedSharedLocalWorkspace(workspaceDir);
 
@@ -2614,8 +2632,7 @@ describeEmbeddedPostgres("executionWorkspaceService.getCloseReadiness", () => {
   });
 
   it("plans removal of a runtime-created plain workspace directory", async () => {
-    const parentDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-non-git-runtime-"));
-    tempDirs.add(parentDir);
+    const parentDir = await nonGitFixtureDirectory("paperclip-non-git-runtime-");
     const workspaceDir = path.join(parentDir, "task");
     await fs.mkdir(workspaceDir);
     const { executionWorkspaceId } = await seedSharedLocalWorkspace(workspaceDir, {

@@ -199,12 +199,20 @@ suite("a hold on a run that a fresh continuation already isolated", () => {
     ["the hold records an explicit continuation", { holdEvidence: { explicitUserContinuation: { runId: randomUUID() } } }],
     ["the hold records a reconciliation", { holdEvidence: { executionReconciliation: { runId: randomUUID() } } }],
     ["the hold records a null-valued owner-gone attestation", { holdEvidence: { ownerGoneAttestation: null } }],
-  ] as const)("preserves the recovery receipt without blocking the next run when %s", async (_name, shape) => {
+  ] as const)("fork: preserves the recovery receipt and its scoped file protection when %s", async (_name, shape) => {
     const f = await killedRunAfterFreshContinuation(shape);
     expect(await settleHoldIntoAbandonedEpochContinuation(db, { companyId: f.companyId, issueId: f.issueId,
       runId: f.sourceRunId, actionId: f.holdId })).toBe(false);
     expect(await holdRow(f.holdId)).toMatchObject({ status: "active" });
-    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
+    // Fork: an unsafe archive retains its scoped file hold even after isolation
+    // (docs/agents/execution-semantics.md, Terminal releases everything; HOM-1003/1031).
+    const blocker = await getExecutionBlocker(db, f.companyId, f.issueId);
+    if ("unsafeArchive" in shape && shape.unsafeArchive) {
+      // This fixture already abandoned its prepared epoch, so explicit Retry
+      // is still offered. That control does not clear the unsafe-archive hold.
+      expect(blocker).toMatchObject({ runId: f.sourceRunId, recoveryActionId: f.holdId,
+        workspaceRepairRequired: false, canRetry: true, canContinue: false });
+    } else expect(blocker).toBeNull();
     expect(await runRow(f.sourceRunId)).toMatchObject({ status: "failed", errorCode: "native_restart_recovery_blocked" });
   });
 
