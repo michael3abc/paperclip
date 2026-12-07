@@ -1,11 +1,12 @@
 import type { IssueProgressResponse } from "@paperclipai/shared";
 import { useIssueProgress } from "@/hooks/useIssueProgress";
-import { minutesSince, progressErrors, progressEta, progressFinished, progressNumber, useProgressClock } from "./progress-display";
+import { minutesSince, progressErrors, progressEta, progressFinished, progressNumber, progressSourceComplete, useProgressClock } from "./progress-display";
 
 export function TaskProgressTracks({ tracks, now }: { tracks: IssueProgressResponse["tracks"]; now: number }) {
   return <div className="space-y-3">
     {tracks.map(track => {
       const live = track.live;
+      const sourceComplete = progressSourceComplete(live);
       const minutes = minutesSince(live.sourceUpdatedAt, now);
       const stale = live.state === "running" && minutes !== null && now - Date.parse(live.sourceUpdatedAt!) > track.staleMinutes * 60000;
       const eta = progressEta(live.etaAt, now);
@@ -28,7 +29,8 @@ export function TaskProgressTracks({ tracks, now }: { tracks: IssueProgressRespo
         <p className="break-words text-xs text-muted-foreground">
           {track.watch?.host ?? "Agent"} · {minutes === null ? "Update time unknown" : `Updated ${minutes}m ago`}
         </p>
-        {stale && <p role="status" className="text-xs text-(--status-task-todo)">No updates for {minutes} minutes</p>}
+        {sourceComplete ? <p role="status" className="text-xs text-muted-foreground">Source finished ({progressNumber(live.current)}/{progressNumber(live.total)}) · waiting for the agent to confirm</p>
+          : stale && <p role="status" className="text-xs text-(--status-task-todo)">No updates for {minutes} minutes</p>}
         {live.error && <p role="alert" className="text-xs text-destructive">{progressErrors[live.error.code]}</p>}
       </section>;
     })}

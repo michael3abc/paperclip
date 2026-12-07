@@ -11,7 +11,8 @@ vi.mock("@/hooks/useCoordinatorWorkspaceEnabled", () => ({
 }));
 import { ThemeProvider } from "@/context/ThemeContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { queryKeys } from "@/lib/queryKeys";
 import { ConnectivityProvider, createConnectivityStore } from "@/lib/connectivity";
 import { INITIAL_TRANSCRIPT_REVEAL_BUDGET_MS, TaskChatThread } from "./TaskChatThread";
 import { STARTUP_LABEL_SHOW_DELAY_MS, startupLabelHoldMs } from "./task-chat/run-startup-stage";
@@ -1843,6 +1844,79 @@ describe("TaskChatThread runtime transcript selection", () => {
       ...DIRECT_ADAPTER_TYPES.map((_, index) => `legacy-run-${index}`),
     ]);
     expect(nativeRuns.map((run) => run.id)).toEqual(["native-run"]);
+  });
+
+  describe("stale Working placeholder reconciliation (HOM-1058)", () => {
+    const props = {
+      comments: [], onAdd: async () => {}, issueId: "issue", issueStatus: "in_progress",
+      issueAssigneeAgentId: "agent-1", retryPreparing: true,
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it.each(["issue", "PAP-759"])("removes Getting ready after checking detail alias %s", async (ref) => {
+      const detailRead = vi.fn(async () => ({ id: "issue", status: "in_review" }));
+      const liveRead = vi.fn(async () => []);
+      function Chat() {
+        const detail = useQuery({ queryKey: queryKeys.issues.detail(ref), queryFn: detailRead,
+          initialData: { id: "issue", status: "in_progress" }, staleTime: Infinity });
+        const live = useQuery({ queryKey: queryKeys.issues.liveRuns(ref), queryFn: liveRead,
+          initialData: [], staleTime: Infinity });
+        return <TaskChatThread {...props} issueStatus={detail.data.status} liveRuns={live.data}
+          retryPreparing={detail.data.status === "in_progress"} />;
+      }
+      render(<Chat />);
+      expect(container.textContent).toContain("Getting ready");
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(detailRead).toHaveBeenCalledTimes(1);
+      expect(liveRead).toHaveBeenCalledTimes(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(container.textContent).not.toContain("Getting ready");
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(detailRead).toHaveBeenCalledTimes(1);
+    });
+
+    it("pauses in hidden tabs, retains its six-check budget across visibility changes, and cleans up", async () => {
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+      const detailCalls = () => invalidate.mock.calls.filter(([filter]) =>
+        JSON.stringify(filter?.queryKey) === JSON.stringify(queryKeys.issues.detail("issue"))).length;
+      render(<TaskChatThread {...props} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(detailCalls()).toBe(1);
+      await act(async () => { visibility.mockReturnValue("hidden"); document.dispatchEvent(new Event("visibilitychange")); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(detailCalls()).toBe(1);
+      await act(async () => { visibility.mockReturnValue("visible"); document.dispatchEvent(new Event("visibilitychange")); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(detailCalls()).toBe(6);
+      await act(async () => {
+        visibility.mockReturnValue("hidden"); document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await act(async () => {
+        visibility.mockReturnValue("visible"); document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(detailCalls()).toBe(6);
+      render(<div />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(detailCalls()).toBe(6);
+    });
+
+    it.each(["queued", "running"])("stops when a real %s run appears", async (status) => {
+      const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+      render(<TaskChatThread {...props} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      const calls = invalidate.mock.calls.length;
+      expect(calls).toBeGreaterThan(0);
+      render(<TaskChatThread {...props} activeRun={{ ...nativeRunningRun(), status }} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(invalidate).toHaveBeenCalledTimes(calls);
+    });
   });
 
   it.each([false, true])("keeps the runner identity and activity mounted through startup (mobile=%s)", async (mobile) => {

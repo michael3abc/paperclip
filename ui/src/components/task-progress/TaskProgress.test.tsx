@@ -68,6 +68,28 @@ describe("progress query", () => {
 });
 
 describe("progress surfaces", () => {
+  it.each([40, 41])("keeps a running source at %i/40 visible in the panel while awaiting agent confirmation", async current => {
+    const data = response(["running"]);
+    data.tracks[0]!.live = { ...data.tracks[0]!.live, current, percent: 100 };
+    mocks.getProgress.mockResolvedValue(data);
+    await render(<TaskProgressPanel issueRef="issue" />);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(`Source finished (${current}/40) · waiting for the agent to confirm`);
+    expect(container.textContent).toContain("running");
+    expect(container.textContent).not.toContain("No updates");
+    expect(container.querySelectorAll('[role="progressbar"]')).toHaveLength(1);
+  });
+  it.each([40, 41])("shows a running source at %i/40 as awaiting the agent in the dock and expanded card", async current => {
+    const data = response(["running"]);
+    data.tracks[0]!.live = { ...data.tracks[0]!.live, current, percent: 100 };
+    mocks.getProgress.mockResolvedValue(data);
+    await render(<TaskProgressDock issueRef="issue" />);
+    expect(container.textContent).toContain("1 active · Job 0 100%");
+    expect(container.textContent).toContain(" · Source finished, awaiting agent");
+    expect(container.textContent).not.toContain("Stale");
+    await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click(); });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(`Source finished (${current}/40) · waiting for the agent to confirm`);
+    expect(container.textContent).not.toContain("No updates");
+  });
   it("renders unfinished states, percentage, ETA, source, next, note, stale and understandable errors", async () => {
     await render(<TaskProgressPanel issueRef="issue" />);
     expect(container.textContent).toContain("Stage 2"); expect(container.textContent).toContain("running"); expect(container.textContent).toContain("failed");
@@ -100,6 +122,8 @@ describe("progress surfaces", () => {
   });
   it("keeps the dock collapsed, opens Progress, expands active tracks and hides terminal tracks", async () => {
     const open = vi.fn(); await render(<TaskProgressDock issueRef="issue" onOpenProgress={open} />);
+    expect(container.textContent).toContain(" · Stale");
+    expect(container.textContent).not.toContain("Source finished");
     expect(container.textContent).toContain("1 active"); expect(container.querySelector('[role="progressbar"]')).toBeNull();
     await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click(); });
     expect(container.querySelectorAll('[role="progressbar"]')).toHaveLength(1);

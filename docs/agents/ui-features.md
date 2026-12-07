@@ -350,3 +350,20 @@ canonical query or account-cache removal prevents its late response from seeding
 Completed compact Agent Chat runs with saved visible answers defer their native
 events/logs until idle. Live runs, missing answers, yielded results, pending
 interactions and explicit transcript links keep immediate hydration.
+
+Visible task/Agent Chat `issue.updated` events from agents or the system immediately
+refetch detail/activity when raw details, `changes` or `_previous` mention status or
+checkout/execution locks, including native `toStatus` decisions. Signed-in WebSocket
+delivery omits raw details and preserves only `notificationDetails` (status/statusFrom
+for status changes); lock changes have no dedicated projection. Missing raw details
+therefore conservatively refresh the visible task, including metadata-only events
+that cannot prove locks stayed unchanged. Known ordinary updates keep deferred
+refetches. This stays UI-only and does not widen the server event payload.
+
+A Task Chat Working placeholder with `in_progress` and no queued/running run in its
+active/live/history inputs rechecks the existing detail, live-runs and active-run
+queries every five seconds while visible, for at most six checks per episode.
+Cached UUID/identifier aliases are included. Checks wait for outstanding reads,
+pause in hidden tabs without resetting the budget, and stop on a real run, changed
+status, removed placeholder or unmount. Query errors keep their existing surfaces;
+the bounded check does not authorize dispatch or change server state.

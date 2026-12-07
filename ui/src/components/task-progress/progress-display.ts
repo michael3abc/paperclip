@@ -41,6 +41,11 @@ export function progressEta(etaAt: string | null, now: number): string | null {
 export function progressNumber(value: number | null): string {
   return value === null ? "—" : value.toLocaleString([], { maximumFractionDigits: 2, useGrouping: false });
 }
+/** A running source at its total stays visible until the agent confirms the track is done. */
+export function progressSourceComplete(live: Pick<ProgressLive, "state" | "current" | "total">): boolean {
+  return live.state === "running" && live.total !== null && live.total > 0
+    && live.current !== null && live.current >= live.total;
+}
 /**
  * Finished tracks are not shown (Owner 2026-11-30): a track declared done, or a waiting
  * source whose last round reached its total, such as an evaluation at 848/848 queued for
