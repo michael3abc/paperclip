@@ -309,6 +309,11 @@ and recently resolved interactions, same-run output and transitive file referenc
 The per-task cap is 512 Ki UTF-16 code units including aliases/query state, with
 the existing 1 Mi per-user total. Network reads replace these saved projections.
 Task and Agent Chat first paint uses core/bootstrap without execution projections.
+Visible agent/system task status and execution-lock updates refresh detail immediately;
+updates whose raw details were omitted also refresh conservatively. Ordinary updates
+with known details retain deferred refetches. A runless in-progress Working placeholder
+rechecks detail/live/active queries every five visible seconds, at most six times per
+episode; hidden tabs pause without resetting that budget. See `docs/agents/ui-features.md`.
 Full detail and task-sidebar reads start after paint/idle (bounded by five seconds);
 saved completed Chat transcripts follow the same deferral. Live or missing-answer
 transcripts remain immediate. Known UUID/identifier aliases share the canonical
