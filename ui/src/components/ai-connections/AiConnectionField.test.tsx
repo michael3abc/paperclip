@@ -16,7 +16,8 @@ vi.mock("@/api/ai-connections", () => ({ aiConnectionsApi: mocks }));
 vi.mock("./AiConnectionCredentialStep", () => ({
   AiConnectionCredentialStep: (props: ComponentProps<typeof AiConnectionCredentialStep>) => {
     credentialProps = props;
-    return <div>Provider sign-in</div>;
+    // The scope checkbox is passed in as `defaults` since upstream #23361.
+    return <div>Provider sign-in{props.defaults}</div>;
   },
 }));
 vi.mock("./AiProviderSetup", () => ({ AiProviderSetup: () => <div>Advanced provider setup</div> }));
@@ -64,6 +65,8 @@ async function click(label: string) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  // jsdom has no ResizeObserver; the account dialog measures its body height (upstream #23361).
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   credentialProps = undefined;
   mocks.setDefault.mockResolvedValue({});
   container = document.createElement("div");
@@ -86,7 +89,7 @@ it("disables a saved Claude subscription after the harness changes to Codex", as
   expect(option?.textContent).toContain("Incompatible with this harness and model");
   expect(onChange).not.toHaveBeenCalled();
 });
-afterEach(() => { flushSync(() => root.unmount()); client.clear(); container.remove(); });
+afterEach(() => { flushSync(() => root.unmount()); client.clear(); container.remove(); vi.unstubAllGlobals(); });
 
 it("reconnects the unavailable personal default in place", async () => {
   await mount([account()]);
