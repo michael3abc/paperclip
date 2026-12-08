@@ -30,6 +30,12 @@ proof is collected in the background. Owner Stop/cancel/pause still apply.
 Saved native sessions survive stops/status changes without authorizing a wake; Owner
 Stop/cancel/pause and ordinary input admission remain authoritative. Directory
 overrides do not acquire remote-storage compatibility gates.
+Rejected queued comment input keeps a server-owned `commentNonDelivery` receipt
+in the cancelled run result (HOM-1114), projected as read-only `nonDelivery` on
+comment reads. Show the persistent notice beside that comment in Chat and Classic,
+without granting replay authority. Exclude recovered valid inputs, edited revisions,
+foreign-company/task comments and inputs with later delivery evidence. See
+`docs/api/issues.md` and `docs/agents/execution-semantics.md`.
 Gate release grants no input authority: each saved comment needs its own receipt
 (invalid input cancels without a hold or retry; pre-Stop input is never replayed).
 Unsafe archives and retained unsaved files keep their scoped file hold until

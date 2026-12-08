@@ -1,3 +1,4 @@
+import { withCommentNonDelivery } from "../../../services/comment-non-delivery.js";
 import { resolveExternalTestDatabaseUrl } from "../../../__tests__/helpers/external-test-database.js";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -184,6 +185,70 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
     });
     return runId;
   }
+
+  it("records the rejected comment after message → Owner Stop → retry dispatch", async () => {
+    const { companyId, agentId } = await seedCompanyAndAgent();
+    const issueId = randomUUID(), commentId = randomUUID();
+    const submittedAt = new Date("2026-12-08T03:57:40Z");
+    const stoppedAt = new Date("2026-12-08T03:57:49Z");
+    const now = new Date("2026-12-08T03:57:54Z");
+    await seedIssue({ companyId, issueId, assigneeAgentId: agentId, status: "in_progress" });
+    await db.insert(issueComments).values({ id: commentId, companyId, issueId,
+      authorType: "user", authorUserId: "responsible-user", body: "Please handle this message",
+      createdAt: submittedAt, updatedAt: submittedAt });
+    const stoppedId = await seedRun({ companyId, agentId, contextSnapshot: { issueId } });
+    await db.update(heartbeatRuns).set({ status: "cancelled", finishedAt: stoppedAt,
+      resultJson: { cancellation: { source: "operator", expected: true,
+        initiator: { type: "user", id: "responsible-user" }, reason: "Owner Stop",
+        recordedAt: stoppedAt.toISOString() } } }).where(eq(heartbeatRuns.id, stoppedId));
+    const runId = await seedRun({ companyId, agentId, now: new Date("2026-12-08T03:57:51Z"),
+      contextSnapshot: { issueId, wakeCommentIds: [commentId] } });
+    const adapter = createPostgresRunDispatchAdapter(db);
+    expect(await adapter.cancelStaleQueuedRun({ companyId, runId, now,
+      expectedStatus: "queued", definiteInputOnly: true })).toMatchObject({ outcome: "cancelled",
+      errorCode: "queued_input_authority_invalid" });
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+    expect(run).toMatchObject({ status: "cancelled", startedAt: null,
+      resultJson: { commentNonDelivery: { reason: "input_before_owner_stop", commentIds: [commentId] } } });
+    expect(await adapter.cancelStaleQueuedRun({ companyId, runId, now,
+      expectedStatus: "queued", definiteInputOnly: true })).toMatchObject({ outcome: "lost_race" });
+    const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    expect(await withCommentNonDelivery(db, companyId, issueId, comments)).toMatchObject([
+      { id: commentId, nonDelivery: { runId, reason: "input_before_owner_stop" } },
+    ]);
+    expect((await withCommentNonDelivery(db, randomUUID(), issueId, comments))[0]).not.toHaveProperty("nonDelivery");
+    expect((await withCommentNonDelivery(db, companyId, randomUUID(), comments))[0]).not.toHaveProperty("nonDelivery");
+    await db.update(issueComments).set({ updatedAt: new Date(now.getTime() + 1000) }).where(eq(issueComments.id, commentId));
+    expect((await withCommentNonDelivery(db, companyId, issueId, comments))[0]).not.toHaveProperty("nonDelivery");
+
+  });
+
+  it.each(["retry_source_cancelled", "retry_input_superseded"] as const)(
+    "records %s without changing retry admission", async reason => {
+      const { companyId, agentId } = await seedCompanyAndAgent();
+      const issueId = randomUUID(), commentId = randomUUID();
+      const now = new Date();
+      await seedIssue({ companyId, issueId, assigneeAgentId: agentId, status: "in_progress" });
+      await db.insert(issueComments).values({ id: commentId, companyId, issueId,
+        authorType: "user", authorUserId: "responsible-user", body: "Original input",
+        createdAt: new Date(now.getTime() - 3000), updatedAt: new Date(now.getTime() - 3000) });
+      const sourceId = await seedRun({ companyId, agentId, now: new Date(now.getTime() - 2000),
+        contextSnapshot: { issueId, wakeCommentIds: [commentId] } });
+      await db.update(heartbeatRuns).set({ issueId, scopeKind: "issue",
+        status: reason === "retry_source_cancelled" ? "cancelled" : "failed", finishedAt: now,
+        errorCode: reason === "retry_source_cancelled" ? "operator_interrupted" : "process_lost" })
+        .where(eq(heartbeatRuns.id, sourceId));
+      if (reason === "retry_input_superseded") await db.insert(issueComments).values({
+        companyId, issueId, authorType: "user", authorUserId: "responsible-user", body: "New input",
+        createdAt: new Date(now.getTime() - 1000), updatedAt: new Date(now.getTime() - 1000) });
+      const runId = await seedRun({ companyId, agentId, now,
+        contextSnapshot: { issueId, retryOfRunId: sourceId, wakeCommentIds: [commentId] } });
+      expect(await createPostgresRunDispatchAdapter(db).cancelStaleQueuedRun({
+        companyId, runId, now, expectedStatus: "queued" })).toMatchObject({ outcome: "cancelled", errorCode: reason });
+      const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+      expect(run.resultJson).toMatchObject({ commentNonDelivery: { reason, commentIds: [commentId] } });
+    },
+  );
 
   async function seedCleanupRetry(status: "scheduled_retry" | "queued" = "scheduled_retry") {
     const { companyId, agentId } = await seedCompanyAndAgent();

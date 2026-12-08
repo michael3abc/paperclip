@@ -124,6 +124,7 @@ export interface TaskChatTokenUsage {
 
 /** A human/agent/system message bubble. */
 export interface TaskChatMessageItem {
+  nonDelivery?: IssueComment["nonDelivery"];
   origin?: IssueComment["origin"];
   /** Stable UI identity through optimistic acknowledgement; id remains canonical. */
   renderKey?: string;

@@ -336,6 +336,19 @@ Refusals:
 GET /api/issues/{issueId}/comments
 ```
 
+Comment list, recent/bootstrap and exact-comment reads may include server-owned
+`nonDelivery: { runId, reason }`. Reasons are `input_before_owner_stop`,
+`retry_input_superseded`, `retry_source_cancelled`, or `invalid_input`.
+The cancelled run stores `resultJson.commentNonDelivery` with the affected comment
+IDs and closed presentation reason in the same cancellation transaction. Reads
+only project matching company/task comments whose current revision predates that
+refusal and has no delivery evidence for that run's agent. Deleted comments and
+valid inputs recovered for ordinary admission are excluded. No migration or
+input-authority rule changes. This field is not accepted in add/edit payloads;
+resending requires a new ordinary comment, never replaying the rejected one.
+Chat and Classic keep the notice beside the saved message; run ledgers include
+the same explanation. Terminal run events refresh the visible comment queries.
+
 ### Add Comment
 
 ```

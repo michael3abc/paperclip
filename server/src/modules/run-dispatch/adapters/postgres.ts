@@ -1,4 +1,4 @@
-import { readQueuedRunInputAuthority, readQueuedRunInputInvalidity, readValidCarrierInputsForRecovery } from "../../../services/issue-queued-comment-authority.js";
+import { runCommentIds, readQueuedRunInputAuthority, readQueuedRunInputInvalidity, readValidCarrierInputsForRecovery } from "../../../services/issue-queued-comment-authority.js";
 import { notifyExecutionRunWork } from "../../../services/execution-control-notifications.js";
 import { notifyDeferredExecutionWork, notifyDeferredWakesForIssue } from "../../../services/deferred-execution-notifications.js";
 import { hasRequiredWorkspaceRecovery } from "../../../services/workspace-restore-recovery-state.js";
@@ -1243,6 +1243,18 @@ export function createPostgresRunDispatchAdapter(
   ): Promise<CancelStaleQueuedRunOutcome> {
       const validInputs = expectedStatus === "queued" && decision.errorCode === "queued_input_authority_invalid"
         ? await readValidCarrierInputsForRecovery(tx, run, issueId) : [];
+      // Presentation only: preserve the exact rejected inputs in the same CAS transaction.
+      // Valid inputs re-saved for ordinary admission must not be labelled rejected.
+      const rejected = ["queued_input_authority_invalid", "retry_input_superseded", "retry_source_cancelled"].includes(decision.errorCode);
+      const recoveredIds = new Set(validInputs.map(input => input.commentId));
+      const candidateIds = [...runCommentIds(parseObject(run.contextSnapshot))].filter(isUuidLike)
+        .filter(id => !recoveredIds.has(id));
+      const scopedComments = rejected && candidateIds.length ? await tx.select({ id: issueComments.id })
+        .from(issueComments).where(and(eq(issueComments.companyId, run.companyId),
+          eq(issueComments.issueId, issueId), isNull(issueComments.deletedAt), inArray(issueComments.id, candidateIds))) : [];
+      const rawReason = decision.errorCode === "queued_input_authority_invalid" ? decision.details?.reason : decision.errorCode;
+      const rejectionReason = ["input_before_owner_stop", "retry_input_superseded", "retry_source_cancelled"].includes(String(rawReason))
+        ? String(rawReason) : "invalid_input";
       await notifyExecutionRunWork(tx, { companyId: run.companyId, agentId: run.agentId, runId: run.id });
       await notifyInstructionCollection(tx, { companyId: run.companyId, runId: run.id });
       await notifyExternalAgentSettlement(tx, { companyId: run.companyId, runId: run.id });
@@ -1260,6 +1272,7 @@ export function createPostgresRunDispatchAdapter(
           resultJson: {
             ...parseObject(run.resultJson),
             stopReason: decision.errorCode,
+            ...(rejected ? { commentNonDelivery: { reason: rejectionReason, commentIds: scopedComments.map(c => c.id) } } : {}),
             ...(providerDispatchNotStarted && decision.errorCode === "issue_waiting_for_response"
               ? { preDispatchResponseWait: { version: 1, providerWorkStarted: false } }
               : {}),

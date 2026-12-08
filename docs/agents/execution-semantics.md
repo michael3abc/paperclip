@@ -379,3 +379,15 @@ committed; retain the original evidence. See docs/agents/execution-semantics.md.
 
 Runner replay must keep authenticated lease renewals and order-independent command
 results responsive during slow event commits; bound the queue without pausing TCP ingress.
+
+## Rejected queued comment presentation (HOM-1114)
+
+Dispatch cancellation for invalid saved input, a superseding retry input, or a
+cancelled retry source writes `resultJson.commentNonDelivery` in its existing
+run CAS transaction. Its scoped comment IDs exclude valid inputs recovered into
+ordinary admission. This receipt is visibility only, never a retry or admission
+permission. Comment reads derive read-only `nonDelivery` from it, suppressing
+edited/deleted revisions and delivery-proven inputs; Chat/Classic retain a nearby
+繁中 explanation asking for a new message. Run ledger compact projections carry
+only the closed reason, not the comment ID list. Existing dispatch, Stop and
+retry rules stay unchanged. See `docs/api/issues.md` for the wire contract.

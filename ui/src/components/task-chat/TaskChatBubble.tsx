@@ -1,3 +1,4 @@
+import { CommentNonDeliveryNotice } from "../CommentNonDeliveryNotice";
 import { usePdfLink } from "@/components/PdfPreviewProvider";
 import { CoordinatorRelativeTime } from "@/components/coordinator/CoordinatorRelativeTime";
 import { useAgentChatRead } from "@/hooks/useAgentChatRead";
@@ -463,6 +464,7 @@ function TaskChatBubbleContent({
         </div>
       ) : null}
       {coordinator && recordedTimestamp && attachedTurn ? <span className="px-1 text-(length:--text-micro) text-muted-foreground"><CoordinatorRelativeTime value={recordedTimestamp!} /></span> : null}
+      {item.nonDelivery ? <CommentNonDeliveryNotice notice={item.nonDelivery} /> : null}
       {item.optimistic ? (
         <span className="flex items-center gap-1 px-1 text-(length:--text-micro) text-muted-foreground">
           <span>{item.optimistic === "queued" ? "Queued" : "Sending…"}</span>

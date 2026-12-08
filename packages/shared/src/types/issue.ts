@@ -1187,6 +1187,8 @@ export type IssueCommentDerivedAuthorSource =
   | "run_log_comment_post";
 
 export interface IssueComment {
+  /** Server-owned durable non-delivery projection; never writable by comment callers. */
+  nonDelivery?: import("../comment-non-delivery.js").CommentNonDelivery;
   clientRequestId?: string | null;
   conversationSessionGeneration?: number | null;
   id: string;
