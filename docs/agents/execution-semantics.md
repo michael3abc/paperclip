@@ -89,6 +89,11 @@ referenced comment is deleted or belongs to another company/issue, a run or
 referenced wake names another company/agent/issue, the primary wake is bound to
 another run, or the input is
 older than a recorded Owner Stop without its own explicit continuation authority.
+An "interrupt and send" stop (`queued_message`, naming
+`queuedCommentInterruptQueueId`) is the request to deliver that saved queue: it
+never bounds a carrier whose primary or source wake is that queue (HOM-411,
+2026-12-08). It still bounds every other carrier, and a later Owner Stop still
+bounds the queue's own carrier.
 Source wake IDs are historical provenance and may retain an earlier retry run;
 only the primary wake claims the carrier's current run binding. Source receipt
 company, agent and issue scope still apply. Missing records alone do not prove

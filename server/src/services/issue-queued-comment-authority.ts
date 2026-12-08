@@ -13,13 +13,24 @@ const readNonEmptyString = (value: unknown) => typeof value === "string" && valu
 
 export { runCommentIds } from "../lib/queued-comment-context.js";
 
+/** Queue wakes this carrier delivers: its own wake plus adopted source wakes. */
+function carrierQueueIds(run: Pick<typeof heartbeatRuns.$inferSelect, "wakeupRequestId" | "contextSnapshot">) {
+  const sources = parseObject(run.contextSnapshot).queuedCommentSourceWakeIds;
+  return new Set([run.wakeupRequestId, ...(Array.isArray(sources) ? sources : [])]
+    .filter((id): id is string => typeof id === "string" && isUuidLike(id)));
+}
+
 /** A terminal run releases resources, but cannot revive input cancelled by Stop.
  * Page only relevant Stop records; a delayed final save must not hide a newer
- * Stop request. Explicit continuations prove their own later authorization. */
+ * Stop request. Explicit continuations prove their own later authorization.
+ * An "interrupt and send" stop is the user's request to deliver one saved
+ * queue, so it never bounds the carrier of that same queue (HOM-411).
+ * It still bounds every other carrier, and a later Owner Stop bounds this one. */
 async function inputPostdatesUserStop(db: Db, run: typeof heartbeatRuns.$inferSelect,
   issueId: string, context: Record<string, unknown>, at?: Date) {
   const ids = [...runCommentIds(context)].filter(isUuidLike);
   if (!ids.length) return null;
+  const ownQueues = carrierQueueIds(run);
   const [latest] = await db.select({ createdAt: issueComments.createdAt }).from(issueComments).where(and(
     eq(issueComments.companyId, run.companyId), eq(issueComments.issueId, issueId),
     inArray(issueComments.id, ids), isNull(issueComments.deletedAt),
@@ -27,8 +38,10 @@ async function inputPostdatesUserStop(db: Db, run: typeof heartbeatRuns.$inferSe
   if (!latest) return null;
   let before: { id: string; finishedAt: Date } | null = null;
   for (;;) {
-    const stops: Array<Pick<typeof heartbeatRuns.$inferSelect, "id" | "status" | "finishedAt" | "resultJson">> = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status,
+    const stops: Array<Pick<typeof heartbeatRuns.$inferSelect, "id" | "status" | "finishedAt" | "resultJson">
+      & { interruptQueueId: string | null }> = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status,
       finishedAt: heartbeatRuns.finishedAt, resultJson: runStopPresentationJson(heartbeatRuns.resultJson),
+      interruptQueueId: sql<string | null>`${heartbeatRuns.resultJson}->>'queuedCommentInterruptQueueId'`,
     }).from(heartbeatRuns).where(and(
       eq(heartbeatRuns.companyId, run.companyId), eq(heartbeatRuns.agentId, run.agentId),
       or(eq(heartbeatRuns.issueId, issueId), eq(heartbeatRuns.nativeIssueId, issueId),
@@ -40,8 +53,10 @@ async function inputPostdatesUserStop(db: Db, run: typeof heartbeatRuns.$inferSe
         and(eq(heartbeatRuns.finishedAt, before.finishedAt), lt(heartbeatRuns.id, before.id))) : undefined,
     )).orderBy(desc(heartbeatRuns.finishedAt), desc(heartbeatRuns.id)).limit(32);
     for (const stopped of stops) {
+      const stop = recordedUserStop(stopped);
+      if (stop?.source === "queued_message" && stopped.interruptQueueId && ownQueues.has(stopped.interruptQueueId)) continue;
       const boundary = userStopBoundaryAt(stopped);
-      if (recordedUserStop(stopped) && boundary && (!at || boundary <= at) && boundary >= latest.createdAt) return false;
+      if (stop && boundary && (!at || boundary <= at) && boundary >= latest.createdAt) return false;
     }
     if (stops.length < 32) return true;
     const last = stops[stops.length - 1]!;
