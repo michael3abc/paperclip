@@ -297,8 +297,9 @@ Task browser viewers require a human cookie instance_admin plus active task-comp
 membership; agents always receive 403. Keep task/session/user-bound one-use tickets,
 upgrade-time scope/readiness checks and companion-enforced input ownership. The
 viewer dialog declares aria-modal so task shortcuts cannot archive or navigate
-away while it owns keyboard input. No
-configuration disables the feature. See `docs/agents/ui-features.md`,
+away while it owns keyboard input. The Chat/task side-panel tab (HOM-1101) is not
+modal: its viewer container is a shortcut-guard target and connects only while
+selected and visible. No configuration disables the feature. See `docs/agents/ui-features.md`,
 `docs/api/issues.md` and `doc/instance-configuration.md` (HOM-1057).
 
 - Keep routes and nav aligned with available API surface

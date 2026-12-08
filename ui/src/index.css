@@ -6162,3 +6162,9 @@ html:has(.design-proposal-theme) .agent-markdown-name-field [data-slot="input"],
   background: var(--muted);
   touch-action: pan-x pan-y pinch-zoom;
 }
+/* Side-panel tab: the viewport takes the remaining height instead of a fixed share. */
+.task-browser-viewport-panel {
+  height: auto;
+  flex: 1 1 0;
+  min-height: 12rem;
+}

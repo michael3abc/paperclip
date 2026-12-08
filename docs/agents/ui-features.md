@@ -29,6 +29,32 @@ Takeover, release and session close write task activity records containing only
 session ID, never browser content. See `docs/api/issues.md` and
 `doc/instance-configuration.md` for endpoints and configuration.
 
+### Side-panel tab (HOM-1101)
+
+Task and Agent Chat side panels (conversations and ordinary tasks) offer a
+**瀏覽器** tab beside Tasks, the `task-browser` kind (singleton id `task-browser`,
+full-bleed, distinct from the upstream `browser` companion kind). It exists only
+for a signed-in human instance administrator (`taskBrowserEnabled`); agents never
+see it. The dialog and the tab share `TaskBrowserViewer` and one status query
+(`["task-browser", issueId]`, 5-second visible polling, one poll leader per task).
+
+- An active (starting/ready) session shows **瀏覽器** in the **+** menu and opens
+  the tab once per session id without taking selection. A takeover request opens
+  and selects it once per session id + request, marks it **瀏覽器 · 請你接手** and
+  shows the agent's reason; when the panel itself is closed, `IssueDetail` opens it.
+  The once-only record is per-browser localStorage (`task-browser-arrivals`), so a
+  tab the Owner closed does not return for the same session. A closed session shows
+  **瀏覽器已關閉** and is never reopened.
+- VNC connects only while the tab is selected and the page visible. Switching tabs
+  or hiding the page disconnects and clears the canvas; coming back mints a new
+  single-use ticket and starts view-only. Input follows the same "this user
+  controls" rule as the dialog. The view fits the panel width; **放大至原始大小**
+  shows the original size.
+- The panel is not modal, so the viewer container carries
+  `data-task-browser-viewer` and is part of
+  `KEYBOARD_SHORTCUT_TEXT_INPUT_SELECTOR`; keystrokes there never trigger task or
+  inbox shortcuts, including while view-only.
+
 Moved verbatim from `AGENTS.md` on 2026-11-13. These rules and records stay binding; read this file before acting on the topic. Sidebar status, coordinator sidebar, PDF preview, live work cards, worker-card collapse UI
 
 Worker-card collapse is presentation only. The session-bridge proof endpoint

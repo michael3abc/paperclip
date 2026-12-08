@@ -2,15 +2,17 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskBrowserStatus } from "@paperclipai/shared";
 import { taskBrowserApi } from "@/api/task-browser";
 import { loadBrowserRfb } from "@/lib/task-browser-rfb";
-import { TaskBrowser } from "./TaskBrowser";
+import { isKeyboardShortcutTextInputTarget } from "@/lib/keyboardShortcuts";
+import { TaskBrowser, TaskBrowserTabContent } from "./TaskBrowser";
 
 vi.mock("@/api/task-browser", () => ({ taskBrowserApi: { status: vi.fn(), ticket: vi.fn(), control: vi.fn(), close: vi.fn() } }));
 vi.mock("@/lib/task-browser-rfb", () => ({ loadBrowserRfb: vi.fn() }));
-vi.mock("@/lib/page-visibility", () => ({ usePageVisibility: () => ({ visible: true, focused: true }) }));
+const pageVisibility = vi.hoisted(() => ({ visible: true }));
+vi.mock("@/lib/page-visibility", () => ({ usePageVisibility: () => ({ visible: pageVisibility.visible, focused: pageVisibility.visible }) }));
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 class Rfb extends EventTarget {
@@ -20,7 +22,7 @@ class Rfb extends EventTarget {
 }
 let sockets: Rfb[], root: Root, container: HTMLDivElement, client: QueryClient, value: TaskBrowserStatus;
 beforeEach(() => {
-  vi.clearAllMocks(); sockets = [];
+  vi.clearAllMocks(); sockets = []; pageVisibility.visible = true;
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   value = { configured: true, session: { id: "session-1", state: "ready", control: { mode: "agent", isMe: false, since: "now" },
@@ -116,4 +118,82 @@ it("keeps task shortcuts blocked while the browser dialog owns the keyboard", as
   await open();
   const { hasBlockingShortcutDialog } = await import("@/lib/keyboardShortcuts");
   expect(hasBlockingShortcutDialog()).toBe(true);
+});
+
+describe("side-panel tab content (HOM-1101)", () => {
+  async function renderPanel(enabled = true, extra: React.ReactNode = null) {
+    await act(async () => root.render(<QueryClientProvider client={client}>{extra}<TaskBrowserTabContent issueId="task" enabled={enabled} /></QueryClientProvider>));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  }
+  it("does no work and explains itself without human admin eligibility", async () => {
+    await renderPanel(false);
+    expect(taskBrowserApi.status).not.toHaveBeenCalled(); expect(taskBrowserApi.ticket).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("無法使用");
+  });
+  it("connects view-only without any click, scales to the panel and shows the agent's reason", async () => {
+    await renderPanel();
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].viewOnly).toBe(true); expect(sockets[0].scaleViewport).toBe(true); expect(sockets[0].resizeSession).toBe(false);
+    expect(container.textContent).toContain("Agent 請你接手：請登入");
+    expect(container.textContent).toContain("測試頁面");
+    expect(document.querySelector("[role='dialog']")).toBeNull();
+    await act(async () => sockets[0].dispatchEvent(new Event("connect")));
+    await click("接手"); expect(sockets[0].viewOnly).toBe(false);
+    await click("原始大小"); expect(sockets[0].scaleViewport).toBe(false);
+  });
+  it("keeps page and task shortcuts out of the focused viewer, view-only included", async () => {
+    await renderPanel();
+    const viewer = container.querySelector<HTMLElement>("[data-task-browser-viewer='true']")!;
+    expect(viewer).toBeTruthy();
+    const canvas = document.createElement("canvas"); viewer.append(canvas); // noVNC's own focus target
+    expect(sockets[0].viewOnly).toBe(true);
+    expect(isKeyboardShortcutTextInputTarget(canvas)).toBe(true);
+    expect(isKeyboardShortcutTextInputTarget(container.querySelector("button"))).toBe(false);
+  });
+  it("disconnects while the page is hidden and reconnects later with a fresh single-use ticket", async () => {
+    await renderPanel(); const first = sockets[0];
+    pageVisibility.visible = false; await renderPanel();
+    expect(first.disconnect).toHaveBeenCalledOnce(); expect(first.viewOnly).toBe(true);
+    expect(container.textContent).toContain("已暫停連線"); expect(sockets).toHaveLength(1);
+    pageVisibility.visible = true; await renderPanel();
+    expect(sockets).toHaveLength(2); expect(taskBrowserApi.ticket).toHaveBeenCalledTimes(2);
+    expect(sockets[1]).not.toBe(first);
+  });
+  it("disconnects when the tab is left and does not replay control", async () => {
+    await renderPanel(); const socket = sockets[0];
+    await act(async () => root.render(<div />));
+    expect(socket.disconnect).toHaveBeenCalledOnce(); expect(taskBrowserApi.control).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["closed", { configured: true, session: null }],
+    ["disabled", { configured: false, session: null }],
+  ])("shows %s state without connecting", async (_name, status) => {
+    value = status as TaskBrowserStatus; await renderPanel();
+    expect(sockets).toHaveLength(0); expect(taskBrowserApi.ticket).not.toHaveBeenCalled();
+    expect(container.textContent).toMatch(_name === "closed" ? /瀏覽器已關閉/ : /未啟用/);
+  });
+  it("shows the closed state after the browser is closed from the tab", async () => {
+    await renderPanel(); await click("關閉瀏覽器");
+    expect(taskBrowserApi.close).toHaveBeenCalledWith("task"); expect(sockets[0].disconnect).toHaveBeenCalled();
+    expect(container.textContent).toContain("瀏覽器已關閉");
+  });
+  it("surfaces a status failure with a manual refresh and no polling", async () => {
+    vi.mocked(taskBrowserApi.status).mockRejectedValueOnce(new Error("offline"));
+    await renderPanel(); expect(container.textContent).toContain("無法取得瀏覽器狀態"); expect(sockets).toHaveLength(0);
+    await click("重新整理"); expect(sockets).toHaveLength(1);
+  });
+  it("shares one poll timer between the header button and the tab", async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}>
+        <TaskBrowser issueId="task" enabled /><TaskBrowserTabContent issueId="task" enabled />
+      </QueryClientProvider>));
+      await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+      const initial = vi.mocked(taskBrowserApi.status).mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(vi.mocked(taskBrowserApi.status).mock.calls.length - initial).toBe(1);
+      await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+      expect(vi.mocked(taskBrowserApi.status).mock.calls.length - initial).toBe(3);
+    } finally { vi.useRealTimers(); }
+  });
 });
