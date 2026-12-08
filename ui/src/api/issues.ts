@@ -1,4 +1,4 @@
-import { commentNonDeliverySchema } from "@paperclipai/shared";
+import { commentNonDeliverySchema, unexecutedToolCallTextSchema } from "@paperclipai/shared";
 import type { IssueProgressResponse, IssueInboxArchiveFilter, SetIssueTitle } from "@paperclipai/shared";
 import { ISSUE_CHAT_BOOTSTRAP_MAX_IDS, ISSUE_SUMMARIES_MAX_IDS, type IssueChatBootstrap } from "@paperclipai/shared";
 import type { RunForIssue } from "./activity";
@@ -57,6 +57,9 @@ import { interactionResolutionErrorCode } from "../lib/interaction-resolution-er
 
 /** Non-delivery is a server-owned read projection, never part of add/edit input. */
 function readComment(comment: IssueComment): IssueComment {
+  if (comment.metadata?.unexecutedToolCallText !== undefined) {
+    unexecutedToolCallTextSchema.parse(comment.metadata.unexecutedToolCallText);
+  }
   return comment.nonDelivery === undefined ? comment : {
     ...comment, nonDelivery: commentNonDeliverySchema.parse(comment.nonDelivery),
   };

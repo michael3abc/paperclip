@@ -1,5 +1,25 @@
 # ui-features
 
+## Final replies containing unexecuted tool text (HOM-1125)
+
+Only server-materialized final run replies are inspected for a contiguous trailing
+group of Qwen XML or Hermes JSON `<tool_call>` blocks outside Markdown fenced and
+inline code. Truncated XML with a tool/function opening is included; blocks in the
+middle of an explanation are excluded. The server retains the unchanged body and
+stores `metadata.unexecutedToolCallText` with ordered unique `tools`, `formats`
+(`qwen_xml` / `hermes_json`), `callCount` and the UTF-16 suffix `start` offset in the
+existing comment JSON. Heartbeat presentation decisions add
+`unexecuted_tool_call_text`. Ordinary user and explicit agent API comments are not
+inspected; callers cannot supply this server-owned metadata.
+
+Chat and Classic show a persistent Traditional Chinese notice beside that reply,
+listing the tool names and explaining that the written calls were not executed.
+The raw suffix is collapsed by default behind an accessible disclosure and renders
+as inert text, including any links or commands. Copying the comment retains its
+original body. There is no execute/resend control, migration, status change,
+automatic continuation, admission change or retry. This is a textual presentation
+heuristic, not provider execution telemetry; historical comments are not backfilled.
+
 ## Task browser (HOM-1057)
 
 `IssueDetail` shows **查看瀏覽器** for an active task-browser session, with

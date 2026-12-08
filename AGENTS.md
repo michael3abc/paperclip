@@ -43,6 +43,10 @@ comment reads. Show the persistent notice beside that comment in Chat and Classi
 without granting replay authority. Exclude recovered valid inputs, edited revisions,
 foreign-company/task comments and inputs with later delivery evidence. See
 `docs/api/issues.md` and `docs/agents/execution-semantics.md`.
+Final run replies ending in textual tool calls retain server-owned
+`metadata.unexecutedToolCallText` (HOM-1125). Chat and Classic show the tool names
+with an inert, collapsed raw suffix; never execute or retry it. See
+`docs/agents/ui-features.md`.
 Gate release grants no input authority: each saved comment needs its own receipt
 (invalid input cancels without a hold or retry; pre-Stop input is never replayed).
 Unsafe archives and retained unsaved files keep their scoped file hold until

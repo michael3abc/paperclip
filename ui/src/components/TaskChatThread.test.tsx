@@ -662,6 +662,36 @@ it.each((["task", "legacy"] as const).flatMap(surface =>
   }
 });
 
+it.each(["Chat", "Classic"])("shows persisted unexecuted calls beside only the affected %s reply", surface => {
+  const raw = '<tool_call><function=exec><parameter=command>status --recent</parameter></function></tool_call>';
+  const comment = (id: string, body: string) => ({ id, companyId: "company", issueId: "issue", authorType: "agent" as const,
+    authorAgentId: "agent", authorUserId: null, body, presentation: null, metadata: null,
+    createdAt: new Date("2026-12-08T03:57:40Z"), updatedAt: new Date("2026-12-08T03:57:40Z") });
+  const comments = [
+    { ...comment("affected", `先確認。\n${raw}`), metadata: { version: 1 as const, sections: [{ rows: [{ type: "text" as const, text: "Receipt" }] }],
+      unexecutedToolCallText: { tools: ["exec"], formats: ["qwen_xml" as const], callCount: 1, start: "先確認。\n".length } } },
+    comment("ordinary", "一般回覆。"), comment("example", `\`\`\`xml\n${raw}\n\`\`\``),
+    comment("explicit-api-comment", raw),
+  ];
+  const show = () => render(surface === "Chat"
+    ? <TaskChatThread comments={comments} issueId="issue" issueStatus="done" onAdd={async () => {}} />
+    : <MemoryRouter><CommentThread comments={comments} onAdd={async () => {}} /></MemoryRouter>);
+  show();
+  const notice = container.querySelector('[data-testid="unexecuted-tool-call-notice"]');
+  expect(notice?.textContent).toContain("1 個工具呼叫（exec）");
+  expect(notice?.textContent).toContain("沒有被執行");
+  const reply = surface === "Chat" ? notice?.closest("[data-conversation-message]") : container.querySelector("#comment-affected");
+  expect(reply?.textContent).toContain("先確認。");
+  const details = notice?.querySelector("details");
+  expect(details?.open).toBe(false);
+  expect(details?.querySelector("pre")?.textContent).toBe(raw);
+  expect(notice?.querySelector("button")).toBeNull();
+  act(() => { details?.querySelector("summary")?.click(); });
+  expect(details?.open).toBe(true);
+  show();
+  expect(container.querySelectorAll('[data-testid="unexecuted-tool-call-notice"]')).toHaveLength(1);
+});
+
 it("keeps the saved non-delivery notice beside the Classic comment", () => {
   const comment = (id: string) => ({ id, companyId: "company", issueId: "issue", authorType: "user" as const,
     authorAgentId: null, authorUserId: "board", body: `Message ${id}`, presentation: null, metadata: null,

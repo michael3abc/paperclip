@@ -30,6 +30,15 @@ describe("issuesApi.list", () => {
     mockApi.patch.mockResolvedValue({});
   });
 
+  it("preserves final-reply tool text receipts and rejects malformed records", async () => {
+    const receipt = { tools: ["exec"], formats: ["qwen_xml"], callCount: 1, start: 0 };
+    const comment = { id: "comment", metadata: { version: 1, sections: [], unexecutedToolCallText: receipt } };
+    mockApi.get.mockResolvedValueOnce([comment]);
+    expect(await issuesApi.listComments("issue")).toEqual([comment]);
+    mockApi.get.mockResolvedValueOnce({ ...comment, metadata: { ...comment.metadata, unexecutedToolCallText: { ...receipt, start: -1 } } });
+    await expect(issuesApi.getComment("issue", "comment")).rejects.toThrow();
+  });
+
   it("keeps validated non-delivery on comment reads and rejects malformed projections", async () => {
     const comment = { id: "comment", nonDelivery: { runId: "6fdd9a34-772f-4825-9280-566c9717f666", reason: "input_before_owner_stop" } };
     mockApi.get.mockResolvedValueOnce([comment]);

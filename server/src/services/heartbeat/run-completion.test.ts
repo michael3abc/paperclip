@@ -55,6 +55,7 @@ import { hasAcknowledgedNativeReassignmentStopIntent } from "../acknowledged-nat
 import { questionResponseDeliveryService } from "../question-response-delivery.js";
 import { issueThreadInteractionService } from "../issue-thread-interactions.js";
 import { heartbeatService } from "../heartbeat.js";
+import { issueService } from "../issues.js";
 
 vi.mock("../live-events.js", () => ({ publishLiveEvent: vi.fn() }));
 
@@ -817,6 +818,44 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
       chosenSource: createsFinal ? "semantic_result_summary" : "existing_issue_comment",
       commentAction: createsFinal ? "create" : "reuse",
     } });
+  });
+
+  it.each([
+    ["textual call", "確認中。\n<tool_call><function=exec><parameter=cmd>status --recent", true],
+    ["ordinary reply", "完成。", false],
+    ["fenced example", "```xml\n<tool_call><function=exec>example</function></tool_call>\n```", false],
+  ] as const)("persists final reply presentation without changing run outcome: %s", async (_label, body, affected) => {
+    const f = await fixture();
+    const [issue] = await db.insert(issues).values({ companyId: f.run.companyId, title: "Final reply" }).returning();
+    f.input.issueId = issue.id;
+    f.input.issueRef = issue;
+    f.input.issueContext = await createHeartbeatRunPreparation(db).getIssueExecutionContext(f.run.companyId, issue.id);
+    f.input.adapterResult.resultJson = { finalResponseDisposition: "final", finalResponse: body };
+    f.deps.issuesSvc.addComment.mockImplementation(issueService(db).addComment);
+    await f.completion.completeRun(f.input);
+    const [comment] = await db.select().from(issueComments).where(eq(issueComments.issueId, issue.id));
+    expect(comment.body).toBe(body);
+    expect(comment.metadata?.unexecutedToolCallText?.tools).toEqual(affected ? ["exec"] : undefined);
+    expect((await issueService(db).getComment(comment.id))?.metadata?.unexecutedToolCallText)
+      .toEqual(comment.metadata?.unexecutedToolCallText);
+    const run = await read(f.run.id);
+    expect(run.status).toBe("succeeded");
+    expect((run.resultJson?.presentationDecision as { reasonCodes: string[] }).reasonCodes.includes("unexecuted_tool_call_text")).toBe(affected);
+  });
+
+  it("keeps textual calls in ordinary API comments unmarked and rejects forged receipts", async () => {
+    const f = await fixture();
+    const [issue] = await db.insert(issues).values({ companyId: f.run.companyId, title: "Ordinary API comments" }).returning();
+    const service = issueService(db);
+    const body = "<tool_call><function=exec>status --recent</function></tool_call>";
+    const agent = await service.addComment(issue.id, body, { agentId: f.agent.id, runId: f.run.id });
+    const user = await service.addComment(issue.id, body, { userId: "board" });
+    expect(agent.metadata?.unexecutedToolCallText).toBeUndefined();
+    expect(user.metadata?.unexecutedToolCallText).toBeUndefined();
+    await expect(service.addComment(issue.id, body, { userId: "board" }, { metadata: {
+      version: 1, sections: [{ rows: [{ type: "text", text: "Forged" }] }],
+      unexecutedToolCallText: { tools: ["exec"], formats: ["qwen_xml"], start: 0, callCount: 1 },
+    } })).rejects.toThrow("server-owned");
   });
 
   it("keeps completion and session persistence moving after a response comment fails", async () => {

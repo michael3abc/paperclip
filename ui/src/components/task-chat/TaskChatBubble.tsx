@@ -1,4 +1,5 @@
 import { CommentNonDeliveryNotice } from "../CommentNonDeliveryNotice";
+import { UnexecutedToolCallNotice } from "../UnexecutedToolCallNotice";
 import { usePdfLink } from "@/components/PdfPreviewProvider";
 import { CoordinatorRelativeTime } from "@/components/coordinator/CoordinatorRelativeTime";
 import { useAgentChatRead } from "@/hooks/useAgentChatRead";
@@ -234,7 +235,7 @@ function TaskChatBubbleContent({
   // Non-image file references ("[name](/api/attachments/…/content)") render as
   // attachment chips under the bubble; link-only lines leave the body text.
   const { refs: linkedRefs, text: bodyWithoutAttachmentLinks } =
-    extractAttachmentRefs(item.text);
+    extractAttachmentRefs(item.unexecutedToolCallText ? item.text.slice(0, item.unexecutedToolCallText.start) : item.text);
   const embeddedImageRefs = extractImageRefs(bodyWithoutAttachmentLinks);
   const bodyText = stripStandaloneImageEmbeds(bodyWithoutAttachmentLinks);
   const hydratedLinkedRefs = hydrateAttachmentRefs(linkedRefs, attachments);
@@ -465,6 +466,8 @@ function TaskChatBubbleContent({
       ) : null}
       {coordinator && recordedTimestamp && attachedTurn ? <span className="px-1 text-(length:--text-micro) text-muted-foreground"><CoordinatorRelativeTime value={recordedTimestamp!} /></span> : null}
       {item.nonDelivery ? <CommentNonDeliveryNotice notice={item.nonDelivery} /> : null}
+      {item.unexecutedToolCallText ? <UnexecutedToolCallNotice notice={item.unexecutedToolCallText}
+        raw={item.text.slice(item.unexecutedToolCallText.start)} /> : null}
       {item.optimistic ? (
         <span className="flex items-center gap-1 px-1 text-(length:--text-micro) text-muted-foreground">
           <span>{item.optimistic === "queued" ? "Queued" : "Sending…"}</span>

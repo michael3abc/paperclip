@@ -24,6 +24,15 @@ import {
 import { createAgentSchema } from "./agent.js";
 
 describe("issue validators", () => {
+  it("validates final-reply tool text receipts and preserves old comment metadata", () => {
+    const metadata = { version: 1, sections: [{ rows: [{ type: "text", text: "Details" }] }] };
+    const receipt = { tools: ["exec"], formats: ["qwen_xml"], start: 4, callCount: 1 };
+    expect(issueCommentMetadataSchema.parse({ ...metadata, unexecutedToolCallText: receipt }).unexecutedToolCallText).toEqual(receipt);
+    expect(issueCommentMetadataSchema.parse(metadata).unexecutedToolCallText).toBeUndefined();
+    for (const patch of [{ tools: [] }, { tools: ["<script>"] }, { formats: ["unknown"] }, { start: -1 }, { callCount: 0 }]) {
+      expect(issueCommentMetadataSchema.safeParse({ ...metadata, unexecutedToolCallText: { ...receipt, ...patch } }).success).toBe(false);
+    }
+  });
   it("bounds document batches before deduplication and normalizes keys and IDs", () => {
     const id = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
     expect(issueDocumentBatchQuerySchema.parse({ key: " SENTRY-CASE ", issueIds: ` ${id},${id} ` })).toEqual({

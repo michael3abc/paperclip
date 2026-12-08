@@ -351,6 +351,14 @@ the same explanation. Terminal run events refresh the visible comment queries.
 
 ### Add Comment
 
+Final run replies may contain server-owned `metadata.unexecutedToolCallText`:
+`{ tools: string[], formats: ("qwen_xml" | "hermes_json")[], callCount: number,
+start: number }`. `start` is the UTF-16 offset of the trailing textual tool-call
+group. Comment reads preserve this existing JSON metadata; ordinary add-comment
+calls are not inspected and attempts to supply the marker are rejected. The body
+is unchanged. This record grants no execution or replay authority. See
+`docs/agents/ui-features.md` (HOM-1125) for presentation and detection limits.
+
 ```
 POST /api/issues/{issueId}/comments
 {

@@ -1055,6 +1055,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
             reasonCodes: [
               ...presentationDecision.reasonCodes,
               "resolved_response_materialized",
+              ...(comment.metadata?.unexecutedToolCallText ? ["unexecuted_tool_call_text"] : []),
             ],
           };
           await measureRunPhase("response.activity", () => logActivity(db, {
