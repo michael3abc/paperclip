@@ -6,7 +6,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { eq } from "drizzle-orm";
-import { agents, companies, projects, projectWorkspaces, issues, issueWorkProducts, issueExecutionDecisions, heartbeatRuns, authUsers, companyMemberships, principalPermissionGrants, createDb, toolApplications, toolConnections, connectionGrants, toolConnectionInstalls } from "@paperclipai/db";
+import express from "express";
+import request from "supertest";
+import { agentRoutes } from "../routes/agents.js";
+import { errorHandler } from "../middleware/index.js";
+import { activityLog, agents, companies, projects, projectWorkspaces, issues, issueWorkProducts, issueExecutionDecisions, heartbeatRuns, authUsers, companyMemberships, principalPermissionGrants, createDb, toolApplications, toolConnections, connectionGrants, toolConnectionInstalls } from "@paperclipai/db";
 import { pmWorkerPolicySchema, renderPmWorkerPolicy, type PmWorkerPolicy } from "@paperclipai/shared";
 import { startRecoveryPostgres } from "./helpers/recovery-postgres.js";
 import { pmWorkerCatalog, pmWorkerPolicyService } from "../services/pm-worker-policy.js";
@@ -38,7 +42,7 @@ describe("Main worker policy with owned database and real files", () => {
   const sourceId = randomUUID();
   const workspaceId = randomUUID();
   const workspaceSelection = { kind: "existing", workspaceId } as const;
-  const actor = { type: "board" as const, userId, source: "session" as const };
+  const actor = { type: "board" as const, userId, companyIds: [companyId], source: "session" as const };
   const policy: PmWorkerPolicy = { version: 2, defaultSelectionId: choiceId, maxConcurrentWorkers: 1, workers: [{ agentId: workerId, harness: "codex_local",
     selections: [{ id: choiceId, model: "gpt-6.1-sol", thinking: "high", permission: "approve-reads", speed: "standard", purpose: "一般 coding agent" }] }] };
   const readAgent = async () => (await db.select().from(agents).where(eq(agents.id, pmId)))[0]!;
@@ -111,6 +115,72 @@ describe("Main worker policy with owned database and real files", () => {
     const current = await svc.read(companyId, pmId, actor);
     await expect(agentFileStore(db).write({ companyId, agentId: pmId, path: documentPath, bytes: Buffer.from("Changed authorization"), baseHash: current.documentHash }, actor)).rejects.toThrow("managed worker table");
   });
+  it("HOM-1109 grants only worker-policy writes, observes revocation and audits the actual agent", async () => {
+    const editorId = randomUUID(), editorRunId = randomUUID();
+    await db.insert(agents).values({ id: editorId, companyId, name: "Worker settings editor", status: "active", adapterType: "process" });
+    await db.insert(heartbeatRuns).values({ id: editorRunId, companyId, agentId: editorId, status: "running", responsibleUserId: userId });
+    await db.insert(companyMemberships).values({ companyId, principalType: "agent", principalId: editorId, status: "active", membershipRole: "member" });
+    const editor = { type: "agent" as const, agentId: editorId, companyId, runId: editorRunId, source: "agent_key" as const };
+    const appFor = (identity: Express.Request["actor"]) => {
+      const app = express(); app.use(express.json());
+      app.use((req, _res, next) => { req.actor = identity; next(); });
+      app.use("/api", agentRoutes(db)); app.use(errorHandler); return app;
+    };
+    await db.insert(principalPermissionGrants).values({ companyId, principalType: "user", principalId: userId, permissionKey: "agents:create" });
+    await db.update(principalPermissionGrants).set({ scope: null }).where(eq(principalPermissionGrants.companyId, companyId));
+    const app = appFor(editor), board = appFor(actor), svc = pmWorkerPolicyService(db);
+    const input = async () => { const current = await svc.read(companyId, pmId, actor);
+      return { policy, baseRevision: current.revision, baseHash: current.documentHash }; };
+    const permission = { canCreateAgents: false, canAssignTasks: false, canConfigureMainWorkers: true };
+    expect((await request(app).put(`/api/agents/${pmId}/worker-policy`).send(await input())).status).toBe(403);
+    for (const role of ["general", "ceo"] as const) {
+      await db.update(agents).set({ role }).where(eq(agents.id, editorId));
+      for (const id of [editorId, pmId]) {
+        const denied = await request(app).patch(`/api/agents/${id}/permissions`).send(permission);
+        expect(denied.status).toBe(403);
+        expect(denied.body.details.code).toBe("agent_main_workers_permission_board_only");
+      }
+    }
+    await db.update(agents).set({ role: "general" }).where(eq(agents.id, editorId));
+    const granted = await request(board).patch(`/api/agents/${editorId}/permissions`).send(permission);
+    expect(granted.status, JSON.stringify(granted.body)).toBe(200);
+    const boardSaved = await request(board).put(`/api/agents/${pmId}/worker-policy`).send(await input());
+    expect(boardSaved.status, JSON.stringify(boardSaved.body)).toBe(200);
+    const saved = await request(app).put(`/api/agents/${pmId}/worker-policy`).send(await input());
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect(await db.select().from(activityLog).where(eq(activityLog.actorId, editorId))).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: "agent.worker_policy_updated", actorType: "agent", entityId: pmId, runId: editorRunId }),
+    ]));
+    expect((await request(app).patch(`/api/agents/${pmId}`).send({ name: "Unauthorized rename" })).status).toBe(403);
+    const externalInput = await input(), original = await readAgent();
+    await db.update(agents).set({ adapterConfig: { ...original.adapterConfig, instructionsBundleMode: "external" } }).where(eq(agents.id, pmId));
+    try {
+      expect((await request(app).put(`/api/agents/${pmId}/worker-policy`).send(externalInput)).status).toBe(403);
+    } finally {
+      await db.update(agents).set({ adapterConfig: original.adapterConfig }).where(eq(agents.id, pmId));
+    }
+    const foreignCompanyId = randomUUID(), foreignId = randomUUID(), foreignProjectId = randomUUID();
+    await db.insert(companies).values({ id: foreignCompanyId, name: "Other company", issuePrefix: "PWF" });
+    await db.insert(projects).values({ id: foreignProjectId, companyId: foreignCompanyId, name: "Foreign project" });
+    await db.insert(agents).values({ id: foreignId, companyId: foreignCompanyId, name: "Foreign main", adapterType: "ccpocket_bridge",
+      adapterConfig: { role: "main", projectId: foreignProjectId } });
+    expect((await request(app).put(`/api/agents/${foreignId}/worker-policy`).send(await input())).status).toBe(404);
+    await expect(svc.save(foreignCompanyId, foreignId, await input(), editor)).rejects.toMatchObject({ status: 403 });
+    expect((await request(app).put(`/api/agents/${workerId}/worker-policy`).send(await input())).status).toBe(422);
+    for (const status of ["paused", "terminated", "pending_approval"] as const) {
+      await db.update(agents).set({ status }).where(eq(agents.id, editorId));
+      expect((await request(app).put(`/api/agents/${pmId}/worker-policy`).send(await input())).status).toBe(403);
+    }
+    await db.update(agents).set({ status: "active", role: "ceo" }).where(eq(agents.id, editorId));
+    const ordinary = await request(app).patch(`/api/agents/${editorId}/permissions`).send({ canCreateAgents: true, canAssignTasks: true });
+    expect(ordinary.status, JSON.stringify(ordinary.body)).toBe(200);
+    expect((await db.select().from(agents).where(eq(agents.id, editorId)))[0]!.permissions?.canConfigureMainWorkers).toBe(true);
+    const deniedRevoke = await request(app).patch(`/api/agents/${editorId}/permissions`).send({ ...permission, canConfigureMainWorkers: false });
+    expect(deniedRevoke.status).toBe(403); expect(deniedRevoke.body.details.code).toBe("agent_main_workers_permission_board_only");
+    expect((await request(board).patch(`/api/agents/${editorId}/permissions`).send({ ...permission, canConfigureMainWorkers: false })).status).toBe(200);
+    expect((await request(app).put(`/api/agents/${pmId}/worker-policy`).send(await input())).status).toBe(403);
+    await db.update(heartbeatRuns).set({ status: "succeeded" }).where(eq(heartbeatRuns.id, editorRunId));
+  });
   it("rolls policy back on a projection failure and fences a partially written file", async () => {
     const svc = pmWorkerPolicyService(db), before = await svc.read(companyId, pmId, actor);
     const changed = structuredClone(policy); changed.workers[0]!.selections[0]!.thinking = "low";
@@ -163,11 +233,27 @@ describe("Main worker policy with owned database and real files", () => {
         models: [{ id: "gemini-4-argon-high", thinking: ["high"], aiConnection }] });
       const agyPolicy: PmWorkerPolicy = { version: 2, defaultSelectionId: selectionId, workers: [{ agentId: agyId, harness: "agy_local",
         selections: [{ id: selectionId, model: "gemini-4-argon-high", thinking: "high", permission: "full-access", speed: "standard", aiConnection }] }] };
+      const editorId = randomUUID(), editorRunId = randomUUID();
+      await db.insert(agents).values({ id: editorId, companyId, name: "Connection retention editor", status: "idle", adapterType: "process",
+        permissions: { canConfigureMainWorkers: true } });
+      await db.insert(heartbeatRuns).values({ id: editorRunId, companyId, agentId: editorId, status: "succeeded", responsibleUserId: userId });
+      const editor = { type: "agent" as const, companyId, agentId: editorId, runId: editorRunId };
+      expect((await pmWorkerCatalog(db, companyId)).find(worker => worker.agentId === agyId)).toMatchObject({ models: [] });
+      await expect(svc.save(companyId, pmId, { policy: agyPolicy, baseRevision: before.revision, baseHash: before.documentHash }, editor))
+        .rejects.toMatchObject({ status: 403, details: { code: "PM_WORKER_CONNECTION_BOARD_ONLY" } });
       await svc.save(companyId, pmId, { policy: agyPolicy, baseRevision: before.revision, baseHash: before.documentHash }, actor);
+      const saved = await svc.read(companyId, pmId, actor);
+      await svc.save(companyId, pmId, { policy: agyPolicy, baseRevision: saved.revision, baseHash: saved.documentHash }, editor);
+      const changed = structuredClone(agyPolicy); changed.workers[0]!.selections[0]!.purpose = "Changed bound selection";
+      await expect(svc.save(companyId, pmId, { policy: changed, baseRevision: saved.revision, baseHash: saved.documentHash }, editor))
+        .rejects.toMatchObject({ status: 403, details: { code: "PM_WORKER_CONNECTION_BOARD_ONLY" } });
+
       await expect(assertMainDispatch(db, await scope(), { workspaceSelection, projectId })).resolves.toMatchObject({ assigneeAgentId: agyId,
         assigneeAdapterOverrides: { workerSelectionId: selectionId, aiConnection, adapterConfig: {
           model: "gemini-4-argon-high", effort: "high", dangerouslySkipPermissions: true, mode: "accept-edits", sandbox: false, subscriptionOnly: true } } });
       await db.update(connectionGrants).set({ status: "revoked" }).where(eq(connectionGrants.id, grantId));
+      await expect(svc.save(companyId, pmId, { policy: agyPolicy, baseRevision: saved.revision, baseHash: saved.documentHash }, editor))
+        .rejects.toThrow("unavailable or not installed");
       await expect(assertMainDispatch(db, await scope(), { workspaceSelection, projectId })).rejects.toThrow("unavailable or not installed");
     } finally {
       // Restore this suite's original worker policy for its other independent cases.

@@ -1,3 +1,5 @@
+import { holdsMainWorkersPermission, preserveMainWorkersPermission } from "../lib/agent-main-workers-permission.js";
+import { authorizeMainWorkerPolicySave } from "../services/main-worker-policy-authorization.js";
 import { pmWorkerPolicyService } from "../services/pm-worker-policy.js";
 import { savePmWorkerPolicySchema } from "@paperclipai/shared";
 import { assertProviderApiPlacementPolicy, managedCursorApiDefaultEnabled, resolveProviderApiPlacement } from "../services/native-runtime/provider-api-placement.js";
@@ -5469,6 +5471,7 @@ export function agentRoutes(
     if (!existing) return;
 
     if (req.actor.type === "agent") {
+      preserveMainWorkersPermission(existing.permissions, req.body);
       const actorAgent = req.actor.agentId ? await svc.getById(req.actor.agentId) : null;
       if (!actorAgent || actorAgent.companyId !== existing.companyId) {
         res.status(403).json({ error: "Forbidden" });
@@ -5508,6 +5511,7 @@ export function agentRoutes(
       : req.body;
     const agent = await svc.updatePermissions(id, permissionsPatch, {
       actorAgentId: req.actor.type === "agent" ? req.actor.agentId : null,
+      allowMainWorkersGrantChange: req.actor.type === "board",
       allowFixedWorkspaceGrantChange: req.actor.type === "board",
     });
     if (!agent) {
@@ -5546,6 +5550,7 @@ export function agentRoutes(
       details: {
         canCreateAgents: agent.permissions?.canCreateAgents ?? false,
         canCreateSkills: agent.permissions?.canCreateSkills ?? true,
+        canConfigureMainWorkers: holdsMainWorkersPermission(agent.permissions),
         canConfigureFixedWorkspace: holdsFixedWorkspacePermission(agent.permissions),
         canAssignTasks: effectiveCanAssignTasks,
         trustPreset: agent.permissions?.trustPreset ?? "standard",
@@ -5645,11 +5650,14 @@ export function agentRoutes(
   });
 
   router.put("/agents/:id/worker-policy", validate(savePmWorkerPolicySchema), async (req, res) => {
-    assertBoard(req);
     const agent = await getAccessibleResource(req, res, svc.getById(req.params.id as string), "Agent not found");
     if (!agent) return;
-    await assertCanUpdateAgent(req, agent);
-    await assertCanManageInstructionsPath(req, agent);
+    if (req.actor.type === "agent") await authorizeMainWorkerPolicySave(db, req.actor, agent);
+    else {
+      assertBoard(req);
+      await assertCanUpdateAgent(req, agent);
+      await assertCanManageInstructionsPath(req, agent);
+    }
     assertExternalInstructionsAdmin(req, agent);
     res.json(await pmWorkerPolicyService(db).save(agent.companyId, agent.id, req.body, req.actor));
   });

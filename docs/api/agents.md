@@ -11,6 +11,28 @@ maxConcurrentWorkers is optional (integer 1–100); omission means unlimited. At
 limit, worker runs stay queued and resume when a running worker releases capacity.
 The main's own concurrency remains heartbeat.maxConcurrentRuns.
 
+`PUT /api/agents/:id/worker-policy` keeps board configuration/instruction authority
+checks. HOM-1109 also permits an available same-company agent with
+`permissions.canConfigureMainWorkers: true` to save any project main in that
+company. This does not grant general agent configuration or instruction editing;
+external instructions remain admin-only. Policy revision and document hash must
+match; stale writes return 409. Both actors are recorded in the activity log.
+
+Only the board can grant/revoke `canConfigureMainWorkers` through
+`PATCH /api/agents/:id/permissions`; it is optional and defaults to false.
+Omission preserves the saved grant. Agent grant/revoke attempts (including self
+and CEO) return 403 with `agent_main_workers_permission_board_only`. New agents
+and imported company packages never inherit the grant. Revocation or an
+unavailable actor immediately denies later saves (`MAIN_WORKERS_PERMISSION_REQUIRED`).
+The Agent Permissions page exposes the switch only to board users.
+
+Agent saves use the company worker catalog without personal account choices.
+A selection with `aiConnection` may only retain an identical saved selection
+for the same worker/harness, including its ID, model, thinking and permissions;
+new/changed selections return 403 `PM_WORKER_CONNECTION_BOARD_ONLY`. Retaining
+one checks current connection metadata and installation without acquiring a
+personal account or grant. Board saves keep existing connection authorization.
+
 Legacy project_pm workspace bindings and pmInstructionLayout are rejected.
 The removed pm-workspaces, pm-intake and project-pm-decision-authority endpoints
 return 404. See [Main agents](../agents/main-agents.md).

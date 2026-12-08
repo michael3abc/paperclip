@@ -22,6 +22,13 @@ handoff: answering/accepting/rejecting an interaction, main Continue, or a Chat-
 comment repoints it transactionally. Worker runs cannot repoint it; hidden or
 stale-generation handoffs use the documented routing fallbacks.
 
+HOM-1109: only the board grants/revokes `canConfigureMainWorkers` (default off).
+An available holder may save any same-company project main's worker-policy only;
+keep general configuration/instruction authority, external-instructions admin
+checks, revision/hash concurrency and actual-actor audit. Agent AI connection
+choices must exactly retain saved selections; new agents/company imports never
+inherit this grant. See `docs/api/agents.md`.
+
 Execution is liveness-first (Owner 2026-11-13):
 `/home/michael/services/docs/agents/liveness-first.md` overrides conflicting
 fail-closed rules here. Unknown outcomes abandon, release gates and resend with

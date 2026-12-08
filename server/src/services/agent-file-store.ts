@@ -1,3 +1,4 @@
+import { authorizeMainWorkerPolicySave } from "./main-worker-policy-authorization.js";
 import { pmWorkerPolicySchema, pmWorkerManagedBlock, renderPmWorkerPolicy, extractAgentMentionIds } from "@paperclipai/shared";
 import { updateAgentConfigurationInTransaction } from "./agent-configuration-transaction.js";
 import { currentPluginInteractionOrigin } from "./plugin-interaction-context.js";
@@ -193,15 +194,17 @@ export async function isAgentFileSaveRecorded(tx: Tx, agent: Agent, relative: st
 
 export function agentFileStore(db: Db) {
   db = fileStorageDb(db);
-  async function locked<T>(companyId: string, agentId: string, actor: AuthorizationActor, write: boolean | { ownMemoryPath: string },
+  async function locked<T>(companyId: string, agentId: string, actor: AuthorizationActor, write: boolean | { ownMemoryPath: string } | { mainWorkerPolicy: true },
     fn: (tx: Tx, agent: Agent, root: string, bound: AuthorizationActor, onRollback: (restore: () => Promise<void>) => void) => Promise<T>, texts: string[] = [],
     prepared?: PreparedAgentFileObjects) {
     return withAgentFilesRestoredBeforeLock(() => db.transaction(async tx => {
-      if (write === true) await assertAgentInteraction(tx, { companyId, actorAgentId: actor.type === "agent" ? actor.agentId : null,
+      if (write === true || (typeof write === "object" && "mainWorkerPolicy" in write)) await assertAgentInteraction(tx, { companyId, actorAgentId: actor.type === "agent" ? actor.agentId : null,
         operation: "configure", targetAgentId: agentId, lockAgentIds: texts.flatMap(extractAgentMentionIds), lock: "update" });
       const [agent] = await tx.select().from(agents).where(and(eq(agents.companyId, companyId), eq(agents.id, agentId))).for("update");
       if (!agent) throw notFound("Agent not found");
-      const bound = typeof write === "object"
+      const bound = typeof write === "object" && "mainWorkerPolicy" in write
+        ? await authorizeMainWorkerPolicySave(tx, actor, agent)
+        : typeof write === "object"
         ? await authorizeOwnAgentMemoryWrite(tx, actor, { companyId: agent.companyId, id: agent.id, entryFile: deriveBundleState(agent).entryFile }, write.ownMemoryPath)
         : write ? await authorizeInstructionCommit(tx, actor, agent) : await authorizeInstructionRead(tx, actor, agent);
       const root = await adoptAgentFiles(tx, agent);

@@ -4,7 +4,9 @@ Binding execution policy: /home/michael/services/docs/agents/liveness-first.md.
 
 A project main is a ccpocket_bridge agent with adapterConfig.role=main and a
 project UUID. It can implement work itself and dispatch shared workers using the
-Owner-maintained runtimeConfig.pmDelegation v2 policy. PROJECT.md contains the
+Owner-controlled runtimeConfig.pmDelegation v2 policy. The board may grant an
+available same-company agent `canConfigureMainWorkers` to save it (HOM-1109;
+see `docs/api/agents.md` for connection-retention and authorization limits). PROJECT.md contains the
 managed Worker 選用 table and stable workerSelectionId values. Only the worker-policy
 API changes that policy and its document together; agent file writes preserve the
 managed block. Saved model, connection, permission, speed and host selections

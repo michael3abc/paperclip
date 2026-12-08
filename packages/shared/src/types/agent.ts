@@ -30,6 +30,7 @@ export interface AgentPermissions extends Record<string, unknown> {
    * start with it.
    */
   canConfigureFixedWorkspace?: boolean;
+  canConfigureMainWorkers?: boolean;
   trustPreset?: TrustPreset;
   authorizationPolicy?: TrustAuthorizationPolicy;
   interactions?: AgentInteractionPermissions;

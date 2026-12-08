@@ -1,3 +1,4 @@
+import { MAIN_WORKERS_PERMISSION_KEY, withoutInitialMainWorkersPermission } from "../lib/agent-main-workers-permission.js";
 import { assertAgentInteraction } from "./agent-interaction-policy.js";
 import { assertNoInitialAgentInteractionPermissions, preserveAgentInteractionPermissions } from "../lib/agent-interaction-permissions.js";
 import { FIXED_WORKSPACE_PERMISSION_KEY, withoutInitialFixedWorkspacePermission } from "../lib/agent-fixed-workspace-permission.js";
@@ -54,7 +55,7 @@ export async function prepareAgentHire(db: Db, companyId: string, input: CreateA
   // HOM-611: the fixed-workspace grant is never part of a new agent; the board grants it afterwards.
   const requestedPermissions = data.permissions && typeof data.permissions === "object" && !Array.isArray(data.permissions)
     ? Object.fromEntries(Object.entries(data.permissions).filter(([key]) => key !== CEO_HIRING_DENIAL_KEY
-      && key !== FIXED_WORKSPACE_PERMISSION_KEY)) : data.permissions;
+      && key !== MAIN_WORKERS_PERMISSION_KEY && key !== FIXED_WORKSPACE_PERMISSION_KEY)) : data.permissions;
   const normalizedPermissions = normalizeAgentPermissions(requestedPermissions, { context: "create" });
   const adapterType = data.adapterType ?? "process";
   const rawAdapterConfig = isPlainRecord(data.adapterConfig)
@@ -144,7 +145,7 @@ export async function prepareAgentHireApproval(txDb: Db, existing: AgentHireReco
   if (patch.permissions !== undefined) {
     // The pending-approval activation replays the original hire
     // request, so the new-agent creation default applies.
-    patch.permissions = normalizeAgentPermissions(preserveAgentInteractionPermissions(existing.permissions, withoutInitialFixedWorkspacePermission(patch.permissions)), { context: "create" });
+    patch.permissions = normalizeAgentPermissions(preserveAgentInteractionPermissions(existing.permissions, withoutInitialMainWorkersPermission(withoutInitialFixedWorkspacePermission(patch.permissions))), { context: "create" });
   }
   if (hasApprovedAdapterConfig) {
     await agentCredentialService(txDb).enforceClaudeOAuthBindingClaim(txDb, {
