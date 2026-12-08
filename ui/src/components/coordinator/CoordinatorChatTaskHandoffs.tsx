@@ -7,11 +7,12 @@ import { Button } from "@/components/ui/button";
 import { CoordinatorCreatedTaskLink, CoordinatorTaskMotion } from "./CoordinatorTaskCommitment";
 
 /** Bounded, viewer-scoped source-chat projection, shared by chat and its Tasks tab. */
-export function useCoordinatorChatTaskHandoffs(issueId: string | null, conversationMode = true) {
+export function useCoordinatorChatTaskHandoffs(issueId: string | null, conversationMode = true, { includeClassic = false }: { includeClassic?: boolean } = {}) {
   const { enabled, userId } = useCoordinatorWorkspaceEnabled();
+  const available = (enabled || includeClassic) && conversationMode;
   const query = useInfiniteQuery({
     queryKey: ["issues", "chat-handoffs", issueId, userId],
-    enabled: enabled && !!issueId && !!userId && conversationMode,
+    enabled: available && !!issueId && !!userId,
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => {
       const params = new URLSearchParams({ limit: "100" });
@@ -26,10 +27,10 @@ export function useCoordinatorChatTaskHandoffs(issueId: string | null, conversat
     });
   const accessUnavailable = !!query.error && "status" in query.error && [401, 403, 404].includes(Number(query.error.status));
   const handoffs = useMemo(() => {
-    if (!enabled || !conversationMode || accessUnavailable) return [];
+    if (!available || accessUnavailable) return [];
     return [...new Map((query.data?.pages ?? []).flatMap(page => page.items).map(item => [item.id, item])).values()];
-  }, [enabled, conversationMode, query.data, accessUnavailable]);
-  return { ...query, handoffs, enabled: enabled && conversationMode };
+  }, [available, query.data, accessUnavailable]);
+  return { ...query, handoffs, enabled: available };
 }
 
 export function standaloneChatHandoffs(handoffs: ConversationTaskHandoff[], interactions: IssueThreadInteraction[]) {

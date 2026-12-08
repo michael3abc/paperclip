@@ -12,12 +12,13 @@ import { MainAgentLiveWorkPanel, pickMainAgentRun } from "./MainAgentLiveWorkPan
 
 const fixture = vi.hoisted(() => ({
   runs: [] as unknown[],
+  list: vi.fn(),
   transcript: new Map<string, unknown[]>(),
   transcriptRuns: [] as Array<{ id: string; adapterType: string }>,
 }));
 
 vi.mock("@/api/agents", () => ({ agentsApi: { get: async () => ({ id: "agent-1", adapterType: "ccpocket_bridge" }) } }));
-vi.mock("@/api/heartbeats", () => ({ heartbeatsApi: { list: async () => fixture.runs } }));
+vi.mock("@/api/heartbeats", () => ({ heartbeatsApi: { list: fixture.list } }));
 vi.mock("@/api/issues", () => ({ issuesApi: { get: async () => ({ id: "issue-1", identifier: "ALL-7", title: "Add hello endpoint" }) } }));
 vi.mock("@/lib/polling", () => ({ useVisibilityRefetchInterval: () => false }));
 vi.mock("@/components/transcript/useLiveRunTranscripts", () => ({
@@ -60,6 +61,7 @@ describe("MainAgentLiveWorkPanel", () => {
     document.body.appendChild(container);
     root = createRoot(container);
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    fixture.list.mockReset().mockImplementation(async () => fixture.runs);
     fixture.transcript = new Map();
     fixture.transcriptRuns = [];
   });
@@ -70,9 +72,9 @@ describe("MainAgentLiveWorkPanel", () => {
     container.remove();
   });
 
-  async function render() {
+  async function render(slots = false) {
     await act(async () => {
-      root.render(<QueryClientProvider client={queryClient}><MainAgentLiveWorkPanel companyId="company-1" agentId="agent-1" /></QueryClientProvider>);
+      root.render(<QueryClientProvider client={queryClient}><MainAgentLiveWorkPanel companyId="company-1" agentId="agent-1" renderSlots={slots ? ({ working, finished }) => <><section aria-label="Working">{working}</section><section aria-label="Finished earlier">{finished}</section></> : undefined} /></QueryClientProvider>);
     });
     for (let i = 0; i < 3; i += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   }
@@ -102,6 +104,8 @@ describe("MainAgentLiveWorkPanel", () => {
       expect.stringContaining("Audit auth routes"),
       expect.stringContaining("Check UI copy"),
     ]);
+    expect(cards.every(card => card.textContent?.startsWith("Subagent"))).toBe(true);
+    expect(current.textContent).toContain("Main agent");
     expect(cards[0].textContent).toContain("Grep");
     expect(cards[0].querySelector('[data-testid="main-agent-subagent-activity"]')?.textContent).toBe("Reading middleware");
     expect(current.querySelector('[data-testid="main-agent-context"]')?.textContent).toContain("(5%)");
@@ -137,6 +141,19 @@ describe("MainAgentLiveWorkPanel", () => {
     expect(current.textContent).toContain("Last run");
     expect(current.textContent).toContain("Endpoint added and tested.");
     expect(container.querySelector('[data-testid="main-agent-subagent"]')).toBeNull();
+  });
+
+  it.each(["running", "succeeded"])("places the %s run in one render slot with one run query and transcript source", async status => {
+    fixture.runs = [run({ status })];
+    fixture.transcript = new Map([["run-old", activeTranscript]]);
+    await render(true);
+    const section = container.querySelector(`[aria-label="${status === "running" ? "Working" : "Finished earlier"}"]`)!;
+    const other = container.querySelector(`[aria-label="${status === "running" ? "Finished earlier" : "Working"}"]`)!;
+    expect(section.querySelector('[data-testid="main-agent-current"]')).not.toBeNull();
+    expect(section.querySelectorAll('[data-testid="main-agent-subagent"]')).toHaveLength(2);
+    expect(other.textContent).toBe("");
+    expect(fixture.list).toHaveBeenCalledTimes(1);
+    expect(fixture.transcriptRuns).toHaveLength(1);
   });
 
   it("renders nothing for an agent without runs", async () => {

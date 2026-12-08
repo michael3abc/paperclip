@@ -120,6 +120,20 @@ describe("progress surfaces", () => {
     await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.issues.documents("issue") }); }); await advance();
     expect(container.querySelectorAll("section")).toHaveLength(1); expect(container.textContent).not.toContain("hidden");
   });
+  it("shows the conversation empty state only after progress loads and hides it for live tracks or errors", async () => {
+    mocks.getProgress.mockResolvedValue(response([]));
+    await render(<TaskProgressPanel issueRef="issue" hideEmpty emptyContent={<p>Nothing running right now.</p>} />);
+    expect(container.textContent).toBe("Nothing running right now.");
+    expect(mocks.getProgress).toHaveBeenCalledTimes(1);
+    mocks.getProgress.mockResolvedValue(response(["running"]));
+    await act(async () => { await client.invalidateQueries({ queryKey: queryKeys.issues.documents("issue") }); }); await advance();
+    expect(container.textContent).not.toContain("Nothing running");
+    expect(container.querySelector('[data-testid="progress-panel"]')).not.toBeNull();
+    mocks.getProgress.mockRejectedValue(new Error("Denied"));
+    await act(async () => { await client.resetQueries({ queryKey: queryKeys.issues.documents("issue") }); }); await advance();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Could not load progress");
+    expect(container.textContent).not.toContain("Nothing running");
+  });
   it("keeps the dock collapsed, opens Progress, expands active tracks and hides terminal tracks", async () => {
     const open = vi.fn(); await render(<TaskProgressDock issueRef="issue" onOpenProgress={open} />);
     expect(container.textContent).toContain(" · Stale");

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { IssueProgressResponse } from "@paperclipai/shared";
 import { useIssueProgress } from "@/hooks/useIssueProgress";
 import { minutesSince, progressErrors, progressEta, progressFinished, progressNumber, progressSourceComplete, useProgressClock } from "./progress-display";
@@ -37,15 +38,15 @@ export function TaskProgressTracks({ tracks, now }: { tracks: IssueProgressRespo
   </div>;
 }
 
-/** The same card is used in the Progress tab and above main-agent live work. */
-export function TaskProgressPanel({ issueRef, hideEmpty = false }: { issueRef: string; hideEmpty?: boolean }) {
+/** The same card is used in the Progress tab and the conversation WORKING section. */
+export function TaskProgressPanel({ issueRef, hideEmpty = false, emptyContent = null }: { issueRef: string; hideEmpty?: boolean; emptyContent?: ReactNode }) {
   const query = useIssueProgress(issueRef);
   const tracks = query.data?.tracks.filter(track => !progressFinished(track.live)) ?? [];
   const now = useProgressClock(tracks.length > 0);
   if (query.isPending) return hideEmpty ? null : <p className="text-sm text-muted-foreground">Loading progress…</p>;
   if (query.isError && !query.data) return <p role="alert" className="text-sm text-destructive">Could not load progress. {query.error.message}</p>;
   const data = query.data;
-  if (!data || (!tracks.length && hideEmpty && !data.invalidLines)) return null;
+  if (!data || (!tracks.length && hideEmpty && !data.invalidLines)) return emptyContent;
   const finished = data.tracks.length - tracks.length;
   return <div className="space-y-3" data-testid="progress-panel">
     <h3 className="text-sm font-medium">{data.title ?? "Progress"}</h3>

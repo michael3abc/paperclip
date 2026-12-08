@@ -303,6 +303,20 @@ and preserve video controls, download, Escape and focus restoration. See
 Chat presentation uses the shared IssueComment origin type so native inbox and
 mirrored messages retain their provenance through the UI adapter.
 
+## Conversation Tasks + TODO（HOM-411 試做）
+
+Agent Chat 的 Tasks 依序顯示 GOAL / NEEDS YOU / WORKING / TODO / FINISHED EARLIER。
+GOAL、批次回答與取消沿用 TaskTodoPanel；WORKING 合併 open TODO 連結的未結束任務，
+以及本對話建立的 in_progress 任務，按 issueId／identifier 去重並將 in_progress 排前。
+NOW 與縮排、明確標示的 Subagent 卡在任務卡之前，進度卡在其後；同一組 live-work
+查詢在閒置時把 Last run 移到 FINISHED EARLIER。未開始的 TODO 保留 Next／Show more，
+近期完成項目直接顯示，較早項目與 All tasks from this conversation 預設收合；後者保留原本
+可搜尋、篩選、排序的任務列表（Classic 使用 AgentTasksPanel）。來源對話查詢仍有分頁；
+WORKING 使用目前已載入的 handoffs，可在 WORKING 或完整列表載入更多；未載入完不宣稱工作為空。
+沒有結構化 TODO 時只保留工作與歷史區塊，舊 markdown 提示仍顯示。對話的 + 選單移除
+TODO，舊 TODO 分頁轉為單一 Tasks；一般任務的 TODO 分頁不變。連結查詢仍最多 12 筆，
+留言格式與 clientRequestId 冪等不變；UI 不 checkout 或改動 Chat 狀態。
+
 ## Task progress (HOM-827)
 
 Agents declare tracked jobs once in the issue's `progress` JSONL v1 document.
@@ -315,7 +329,7 @@ Task Chat places a collapsed, expandable progress row above the composer for
 running, queued or paused tracks. It opens the Progress side-panel tab. The tab
 includes completed/failed tracks, progress, ETA with local clock, next/note,
 source host/update age, stale indicators and readable errors. Agent Chat's Tasks
-tab renders the same progress card for that conversation above MainAgentLiveWorkPanel.
+tab renders the same progress card for that conversation after the WORKING task cards.
 Classic tasks have the Progress side-panel tab only; they have no composer dock.
 `progress` is excluded from general documents and Artifacts.
 
