@@ -253,7 +253,7 @@ describe("CompanySettingsSidebar", () => {
     expect(sidebarNavItemMock).toHaveBeenCalledWith(
       expect.objectContaining({
         to: "/company/settings/instance/plugins",
-        label: "Plugins",
+        label: "System plugins",
       }),
     );
     expect(sidebarNavItemMock).toHaveBeenCalledWith(
@@ -459,7 +459,7 @@ describe("CompanySettingsSidebar operator-hidden entries", () => {
     await renderSidebar();
 
     expect(container.textContent).toContain("Access");
-    expect(container.textContent).toContain("Plugins");
+    expect(container.textContent).toContain("System plugins");
     expect(container.textContent).toContain("Adapters");
     expect(container.textContent).toContain("Import");
     expect(mockPluginsApi.list).toHaveBeenCalled();
