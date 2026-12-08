@@ -1,3 +1,5 @@
+import { preserveMainWorkersPermission } from "../lib/agent-main-workers-permission.js";
+import { preserveAgentInteractionPermissions } from "../lib/agent-interaction-permissions.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -32,6 +34,18 @@ describe("preserveFixedWorkspacePermission", () => {
     // The board route writes an explicit false so merge-style writers cannot resurrect a revoked grant.
     expect(preserveFixedWorkspacePermission({ canConfigureFixedWorkspace: true }, { canConfigureFixedWorkspace: false }, { allowGrantChange: true }))
       .toEqual({ canConfigureFixedWorkspace: false });
+  });
+});
+
+describe("HOM-1109 main worker permission protection", () => {
+  it("preserves omission and blocks ordinary writes from granting or revoking", () => {
+    expect(preserveAgentInteractionPermissions({ canConfigureMainWorkers: true }, { canCreateAgents: false }))
+      .toEqual({ canCreateAgents: false, canConfigureMainWorkers: true });
+    for (const [existing, incoming] of [[{}, { canConfigureMainWorkers: true }], [{ canConfigureMainWorkers: true }, { canConfigureMainWorkers: false }]]) {
+      expect(() => preserveAgentInteractionPermissions(existing, incoming)).toThrow(/Only the board/);
+    }
+    expect(preserveMainWorkersPermission({ canConfigureMainWorkers: true }, { canConfigureMainWorkers: false }, true))
+      .toEqual({ canConfigureMainWorkers: false });
   });
 });
 
@@ -273,8 +287,9 @@ describeEmbeddedPostgres("agent fixed working directory permission", () => {
 
     // A new agent never starts with it, even from the board.
     const created = await request(board()).post(`/api/companies/${companyId}/agents`)
-      .send({ ...mainBody(path.join(allowedRoot, "board")), permissions: { canConfigureFixedWorkspace: true } });
+      .send({ ...mainBody(path.join(allowedRoot, "board")), permissions: { canConfigureFixedWorkspace: true, canConfigureMainWorkers: true } });
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     expect((await stored(created.body.id)).canConfigureFixedWorkspace).toBeUndefined();
+    expect((await stored(created.body.id)).canConfigureMainWorkers).toBeUndefined();
   });
 });

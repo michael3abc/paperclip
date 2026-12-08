@@ -20,6 +20,7 @@ export const agentPermissionsSchema = z.object({
   canCreateAgents: z.boolean().optional(),
   canCreateSkills: z.boolean().optional().default(true),
   canConfigureFixedWorkspace: z.boolean().optional(),
+  canConfigureMainWorkers: z.boolean().optional(),
   trustPreset: trustPresetSchema.optional(),
   authorizationPolicy: trustAuthorizationPolicySchema.optional(),
   interactions: agentInteractionPermissionsSchema.optional(),
@@ -383,6 +384,7 @@ export const updateAgentPermissionsSchema = z.object({
   canAssignTasks: z.boolean(),
   /** Board only; omitted keeps the saved value. */
   canConfigureFixedWorkspace: z.boolean().optional(),
+  canConfigureMainWorkers: z.boolean().optional(),
   trustPreset: trustPresetSchema.optional(),
   authorizationPolicy: trustAuthorizationPolicySchema.optional(),
   interactions: z.never({ error: "Use /api/agents/:id/interaction-permissions to change interaction permissions" }).optional(),

@@ -89,6 +89,7 @@ export interface AgentPermissionUpdate {
   canCreateSkills: boolean;
   canAssignTasks: boolean;
   canConfigureFixedWorkspace?: boolean;
+  canConfigureMainWorkers?: boolean;
   trustPreset?: AgentPermissions["trustPreset"];
   authorizationPolicy?: AgentPermissions["authorizationPolicy"];
 }

@@ -141,6 +141,8 @@ import { agentRouteRef } from "../lib/utils";
 import {
   PAPERCLIP_MANAGEMENT_PERMISSION_DESCRIPTION,
   PAPERCLIP_MANAGEMENT_PERMISSION_LABEL,
+  MAIN_WORKERS_PERMISSION_LABEL,
+  MAIN_WORKERS_PERMISSION_DESCRIPTION,
 } from "../lib/paperclip-management-permission";
 import { syncAgentRouteAfterRename } from "./agent-detail/agent-route";
 import { InstructionsBundleSettings } from "./agent-detail/InstructionsBundleSettings";
@@ -1191,6 +1193,7 @@ export function AgentDetail() {
             onSavingChange={setConfigSaving}
             onSaved={onConfigSaved}
             updatePermissions={updatePermissions}
+            canManageMainWorkerPermission={Boolean(boardAccess?.userId)}
             content="permissions"
           />
         </div>
@@ -1659,6 +1662,7 @@ export function ConfigurationTab({
   hideInstructionsFile,
   content = "runtime",
   canConfigureProviderTrace = false,
+  canManageMainWorkerPermission = false,
 }: {
   agent: AgentDetailRecord;
   companyId?: string;
@@ -1672,6 +1676,7 @@ export function ConfigurationTab({
   hideInstructionsFile?: boolean;
   content?: "runtime" | "permissions" | "secrets";
   canConfigureProviderTrace?: boolean;
+  canManageMainWorkerPermission?: boolean;
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -1759,6 +1764,7 @@ export function ConfigurationTab({
 
   const canCreateAgents = Boolean(agent.permissions?.canCreateAgents);
   const canCreateSkills = agent.permissions?.canCreateSkills !== false;
+  const canConfigureMainWorkers = agent.permissions?.canConfigureMainWorkers === true;
   const canConfigureFixedWorkspace = agent.permissions?.canConfigureFixedWorkspace === true;
   const canAssignTasks = Boolean(agent.access?.canAssignTasks);
   const taskAssignSource = agent.access?.taskAssignSource ?? "none";
@@ -1888,6 +1894,23 @@ export function ConfigurationTab({
               disabled={updatePermissions.isPending}
             />
           </div>
+          {canManageMainWorkerPermission ? <div className="flex min-h-11 items-center justify-between gap-4 px-(--agent-detail-module-inset) py-2 text-sm">
+            <div className="space-y-1">
+              <div>{MAIN_WORKERS_PERMISSION_LABEL}</div>
+              <p className="text-xs text-muted-foreground">{MAIN_WORKERS_PERMISSION_DESCRIPTION}</p>
+            </div>
+            <ToggleSwitch
+              checked={canConfigureMainWorkers}
+              aria-label={MAIN_WORKERS_PERMISSION_LABEL}
+              onCheckedChange={() => updatePermissions.mutate({
+                canCreateAgents,
+                canCreateSkills,
+                canAssignTasks,
+                canConfigureMainWorkers: !canConfigureMainWorkers,
+              })}
+              disabled={updatePermissions.isPending}
+            />
+          </div> : null}
           <div className="flex min-h-11 items-center justify-between gap-4 px-(--agent-detail-module-inset) py-2 text-sm">
             <div className="space-y-1">
               <div>Can assign tasks</div>

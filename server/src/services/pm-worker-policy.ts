@@ -1,3 +1,4 @@
+import { authorizeMainWorkerPolicySave } from "./main-worker-policy-authorization.js";
 import { bridgeWorkerSupportsHost } from "./bridge-worker-routing.js";
 import { aiConnectionBindingSchema, isAiConnectionCompatible } from "@paperclipai/shared";
 import { aiConnectionService } from "./ai-connections.js";
@@ -35,8 +36,8 @@ export async function pmWorkerCatalog(db: Db, companyId: string, userId?: string
     if (harness === "ccpocket_bridge") return { agentId: worker.id, name: worker.name, harness, provider: bridgeWorkerProvider(worker)!,
       hostId: hostId ?? agentHost(worker), permissions, models: await pmWorkerModels(db, worker, undefined, hostId) };
     const parsedBinding = aiConnectionBindingSchema.safeParse(worker.runtimeConfig?.aiConnection).data;
-    const defaultAiConnection = parsedBinding?.mode === "responsible_user" ? undefined : parsedBinding;
-    const models = await pmWorkerModels(db, worker);
+    const defaultAiConnection = parsedBinding?.mode === "responsible_user" || (!userId && parsedBinding?.mode === "delegated") ? undefined : parsedBinding;
+    const models = !userId && parsedBinding?.mode === "delegated" ? [] : await pmWorkerModels(db, worker);
     for (const connection of connections) {
       if (connection.status !== "connected" || !isAiConnectionCompatible(connection, harness)) continue;
       if (harness === "agy_local" && connection.method !== "subscription") continue;
@@ -98,19 +99,37 @@ export function pmWorkerPolicyService(db: Db) {
       });
     },
     save: async (companyId: string, agentId: string, input: SavePmWorkerPolicy, actor: AuthorizationActor) => {
-      if (actor.type !== "board") throw forbidden("Only an Owner can change main worker settings");
       const policy = pmWorkerPolicySchema.parse(input.policy);
       const [owner] = await db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.companyId, companyId)));
       if (!owner) throw forbidden("Worker policy owner is unavailable");
       requireMain(owner);
+      if (actor.type !== "board") await authorizeMainWorkerPolicySave(db, actor, owner);
       const fullCatalog = await pmWorkerCatalog(db, companyId, actor.type === "board" ? actor.userId : undefined, agentHost(owner));
-      validateWorkerChoices(policy, fullCatalog, "PM_WORKER_HOST_MISMATCH");
-      for (const worker of policy.workers) for (const choice of worker.selections) {
-        if (choice.aiConnection) await aiConnectionService(db).select({ companyId, userId: actor.userId ?? null,
-          agentId: worker.agentId, adapterType: worker.harness, model: choice.model, binding: choice.aiConnection });
+      if (actor.type === "board") {
+        validateWorkerChoices(policy, fullCatalog, "PM_WORKER_HOST_MISMATCH");
+        for (const worker of policy.workers) for (const choice of worker.selections) {
+          if (choice.aiConnection) await aiConnectionService(db).select({ companyId, userId: actor.userId ?? null,
+            agentId: worker.agentId, adapterType: worker.harness, model: choice.model, binding: choice.aiConnection });
+        }
       }
-      return files.locked(companyId, agentId, actor, true, async (tx, agent, root) => {
+      return files.locked(companyId, agentId, actor, actor.type === "board" ? true : { mainWorkerPolicy: true }, async (tx, agent, root, bound) => {
         requireMain(agent);
+        if (actor.type !== "board") {
+          // Never enumerate a person's accounts. A bound choice can only survive
+          // exactly as a saved choice of the same worker and harness.
+          const previousPolicy = pmWorkerPolicySchema.safeParse(agent.runtimeConfig?.pmDelegation).data;
+          for (const worker of policy.workers) for (const choice of worker.selections) {
+            if (!choice.aiConnection) continue;
+            const saved = previousPolicy?.workers.find(entry => entry.agentId === worker.agentId && entry.harness === worker.harness)
+              ?.selections.some(entry => isDeepStrictEqual(entry, choice));
+            if (!saved) throw forbidden("Agents may only retain an identical saved AI connection selection; ask the board to select or change a personal connection", {
+              code: "PM_WORKER_CONNECTION_BOARD_ONLY", selectionId: choice.id,
+            });
+            const [row] = await tx.select().from(agents).where(and(eq(agents.companyId, companyId), eq(agents.id, worker.agentId)));
+            const catalogEntry = fullCatalog.find(entry => entry.agentId === worker.agentId && entry.harness === worker.harness);
+            if (row && catalogEntry) catalogEntry.models.push(...await pmWorkerModels(tx as unknown as Db, row, choice.aiConnection));
+          }
+        }
         validateWorkerChoices(policy, sameHostCatalog(fullCatalog, agent), "PM_WORKER_HOST_MISMATCH");
         const layout = workerPolicyLayout(agent);
         const previous = await readAgentFile(root, layout.workerDocumentPath);
@@ -124,10 +143,12 @@ export function pmWorkerPolicyService(db: Db) {
         const bytes = Buffer.from(document);
         if (bytes.length > 1024 * 1024) throw unprocessable(`${layout.workerDocumentPath} exceeds 1 MiB`);
         await updateAgentConfigurationInTransaction(tx as unknown as Db, agentId, { runtimeConfig: { ...agent.runtimeConfig, pmDelegation: policy } },
-          { allowPmWorkerPolicyUpdate: true, recordRevision: { source: "api", createdByUserId: actor.type === "board" ? actor.userId : null } });
+          { allowPmWorkerPolicyUpdate: true, recordRevision: { source: "api", createdByUserId: actor.type === "board" ? actor.userId : null, createdByAgentId: actor.type === "agent" ? actor.agentId : null } });
         await materializeInstructionBytes(root, layout.workerDocumentPath, bytes);
         await tx.insert(activityLog).values({ companyId, actorType: actor.type === "board" ? "user" : "agent",
-          actorId: actor.type === "board" ? actor.userId ?? "board" : actor.agentId!, action: "agent.worker_policy_updated",
+          actorId: actor.type === "board" ? actor.userId ?? "board" : actor.agentId!,
+          agentId: actor.type === "agent" ? actor.agentId : null, runId: actor.runId,
+          responsibleUserId: actor.type === "board" ? actor.userId : bound.onBehalfOfUserId, action: "agent.worker_policy_updated",
           entityType: "agent", entityId: agentId, details: { revision: pmWorkerPolicyRevision(policy), documentHash: fileHash(bytes), policy,
             previousPolicy: agent.runtimeConfig?.pmDelegation ?? null } });
         return { documentPath: layout.workerDocumentPath, revision: pmWorkerPolicyRevision(policy), documentHash: fileHash(bytes), policy };
