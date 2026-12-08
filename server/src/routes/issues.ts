@@ -10859,7 +10859,7 @@ export function issueRoutes(
     }
     const { requestTaskRetry } = await import("../services/task-retry.js");
     const receipt = await requestTaskRetry({ db, companyId: issue.companyId, issueId: issue.id,
-      ...req.body, actorId: getActorInfo(req).actorId, actorSource: req.actor.source,
+      ...req.body, actorId: getActorInfo(req).actorId, actorSource: req.actor.source, humanInitiated: !agentRetry,
       prepareChatRetry: opts.chatRunRetries?.prepareFailedChatRunRetry });
     const actor = getActorInfo(req);
     const scheduledRetryRunId = "scheduledRetryRunId" in receipt ? receipt.scheduledRetryRunId : undefined;

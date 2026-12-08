@@ -8,6 +8,10 @@ import { startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded
 import { priorRecoveryApiReceipt, unresolvedRecoveryToolInvocation } from "./recovery-effect-receipts.js";
 import { recordRunnerApiOutcome, runnerCallOutcomeMiddleware } from "../middleware/runner-call-outcome.js";
 import { RUNNER_API_CALL_HEADER } from "./native-runtime/runner-api-client.js";
+import { readOwnerRetryInput, selectOwnerRetryInput } from "./owner-retry-input.js";
+import { createPostgresRunDispatchAdapter } from "../modules/run-dispatch/adapters/postgres.js";
+import { readQueuedRunInputInvalidity } from "./issue-queued-comment-authority.js";
+import { withCommentNonDelivery } from "./comment-non-delivery.js";
 import { requestTaskRetry } from "./task-retry.js";
 import { HttpError } from "../errors.js";
 import { NativeChatReviewPresentationContentionError } from "./native-runtime/native-chat-review-presentation.js";
@@ -49,6 +53,161 @@ describe("durable task Retry admission", () => {
       contextSnapshot: { issueId }, finishedAt: new Date() });
     return { db, companyId, issueId, actorId: "board", observedRunId: runId, idempotencyKey: randomUUID() };
   }
+  async function seedStoppedInput() {
+    const input = await seed();
+    const [comment] = await db.insert(issueComments).values({ companyId: input.companyId, issueId: input.issueId,
+      body: "停止前的新指示", authorType: "user", authorUserId: input.actorId,
+      createdAt: new Date(Date.now() - 2000), updatedAt: new Date(Date.now() - 2000) }).returning();
+    const stoppedAt = new Date(Date.now() - 1000);
+    const [source] = await db.update(heartbeatRuns).set({ status: "cancelled", runtimeMode: "legacy",
+      contextSnapshot: { issueId: input.issueId, wakeCommentId: comment.id, wakeCommentIds: [comment.id] },
+      resultJson: { cancellation: { source: "operator", expected: true, initiator: { type: "user", id: input.actorId },
+        reason: "Stop", recordedAt: stoppedAt.toISOString() },
+        commentNonDelivery: { reason: "input_before_owner_stop", commentIds: [comment.id] } },
+      finishedAt: stoppedAt }).where(eq(heartbeatRuns.id, input.observedRunId)).returning();
+    return { input: { ...input, actorSource: "local_implicit" as const }, comment, source };
+  }
+  it("delivers the same person's undelivered pre-Stop input on their manual Retry exactly once", async () => {
+    const { input, comment, source } = await seedStoppedInput();
+    expect((await withCommentNonDelivery(db, input.companyId, input.issueId, [comment]))[0].nonDelivery).toBeDefined();
+    await db.update(issues).set({ status: "todo" }).where(eq(issues.id, input.issueId));
+    await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } }).where(eq(agents.id, source.agentId));
+    await db.insert(heartbeatRuns).values({ companyId: input.companyId, agentId: source.agentId, status: "running" });
+    const receipt = await requestTaskRetry({ ...input, actorSource: "local_implicit", humanInitiated: true });
+    await db.update(issueComments).set({ body: "編輯後的新指示", updatedAt: new Date() }).where(eq(issueComments.id, comment.id));
+    await heartbeatService(db).resumeTaskRetry(input.companyId, receipt.requestId!);
+    const [queued] = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, input.companyId), eq(heartbeatRuns.status, "queued")));
+    expect(queued, JSON.stringify(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, input.companyId)))).toBeDefined();
+    expect(queued.contextSnapshot?.wakeCommentIds).toEqual([comment.id]);
+    expect(await readQueuedRunInputInvalidity(db, queued, input.issueId)).toBeNull();
+    const continuation = await buildExecutionContinuation({ db, companyId: input.companyId, issueId: input.issueId,
+      agentId: source.agentId, runId: queued.id, context: queued.contextSnapshot!, summary: null, exposeLowTrustRaw: false });
+    expect(continuation.messages.find(message => message.id === comment.id)?.body).toBe("編輯後的新指示");
+    expect(await createPostgresRunDispatchAdapter(db).cancelStaleQueuedRun({ companyId: input.companyId, runId: queued.id,
+      expectedStatus: "queued", now: new Date(), definiteInputOnly: true })).toMatchObject({ outcome: "not_stale" });
+    await db.update(heartbeatRuns).set({ status: "succeeded", startedAt: new Date(), finishedAt: new Date() }).where(eq(heartbeatRuns.id, queued.id));
+    expect((await withCommentNonDelivery(db, input.companyId, input.issueId, [comment]))[0].nonDelivery).toBeUndefined();
+    expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, source.id)))[0].resultJson).toEqual(source.resultJson);
+    // A repeated explicit click cannot deliver the consumed message again.
+    expect(await selectOwnerRetryInput(db, { companyId: input.companyId, issueId: input.issueId,
+      agentId: source.agentId, sourceRunId: source.id, actorId: input.actorId })).toBeNull();
+  });
+  it.each(["other_author", "agent_comment", "system_comment", "deleted", "delivered", "delivered_then_edited",
+    "earlier_stop", "later_stop", "different_agent", "different_issue", "different_company", "unrelated_source"])(
+    "does not revive pre-Stop input outside the exact manual Retry authority: %s", async state => {
+      const { input, comment, source } = await seedStoppedInput();
+      if (state === "other_author") await db.update(issueComments).set({ authorUserId: "another-person" }).where(eq(issueComments.id, comment.id));
+      if (["agent_comment", "system_comment"].includes(state)) await db.update(issueComments).set({ authorType: state === "agent_comment" ? "agent" : "system" }).where(eq(issueComments.id, comment.id));
+      if (state === "deleted") await db.update(issueComments).set({ deletedAt: new Date() }).where(eq(issueComments.id, comment.id));
+      if (state.startsWith("delivered")) {
+        await db.insert(heartbeatRuns).values({ companyId: input.companyId, agentId: source.agentId, issueId: input.issueId,
+          status: "succeeded", startedAt: new Date(), finishedAt: new Date(),
+          contextSnapshot: { issueId: input.issueId, wakeCommentIds: [comment.id] } });
+        if (state === "delivered_then_edited") await db.update(issueComments).set({ updatedAt: new Date(Date.now() + 1000), body: "edited" }).where(eq(issueComments.id, comment.id));
+      }
+      if (state.endsWith("_stop")) {
+        const at = new Date(state === "earlier_stop" ? comment.createdAt.getTime() + 100 : Date.now());
+        await db.insert(heartbeatRuns).values({ companyId: input.companyId, agentId: source.agentId, issueId: input.issueId,
+          status: "cancelled", finishedAt: at, resultJson: { cancellation: { source: "operator", expected: true,
+            initiator: { type: "user" }, reason: "another Stop", recordedAt: at.toISOString() } }, contextSnapshot: { issueId: input.issueId } });
+      }
+      if (state === "unrelated_source") await db.update(heartbeatRuns).set({ status: "failed", resultJson: null }).where(eq(heartbeatRuns.id, source.id));
+      const scope = { companyId: input.companyId, issueId: input.issueId, agentId: source.agentId, sourceRunId: source.id, actorId: input.actorId };
+      expect(await selectOwnerRetryInput(db, { ...scope,
+        ...(state === "different_agent" ? { agentId: randomUUID() } : {}),
+        ...(state === "different_issue" ? { issueId: randomUUID() } : {}),
+        ...(state === "different_company" ? { companyId: randomUUID() } : {}),
+      })).toBeNull();
+    });
+
+  it.each(["manual", "automatic", "agent_grant", "other_person", "historical"])(
+    "only a new personal board click can persist the Stop input authorization: %s", async state => {
+      const { input, comment, source } = await seedStoppedInput();
+      const receipt = await requestTaskRetry({ ...input,
+        humanInitiated: state !== "agent_grant" && state !== "historical",
+        ...(state === "automatic" ? { initiatedBy: "restart_recovery" as const } : {}),
+        ...(state === "other_person" ? { actorId: "another-person" } : {}),
+      });
+      const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, receipt.requestId!));
+      if (state !== "manual") {
+        expect((wake.payload?.taskRetry as Record<string, unknown>).ownerStoppedInput).toBeUndefined();
+        return;
+      }
+      expect(await readOwnerRetryInput(db, { companyId: input.companyId, issueId: input.issueId,
+        agentId: source.agentId, requestId: wake.id })).toEqual({ stopRunId: source.id, commentIds: [comment.id] });
+      // Latest edited content retains admission; it is re-read by wake assembly.
+      await db.update(issueComments).set({ body: "編輯後的新指示", updatedAt: new Date() }).where(eq(issueComments.id, comment.id));
+      expect(await readOwnerRetryInput(db, { companyId: input.companyId, issueId: input.issueId,
+        agentId: source.agentId, requestId: wake.id })).toMatchObject({ commentIds: [comment.id] });
+      // A caller cannot grant a different carrier authority by copying context.
+      expect(await readOwnerRetryInput(db, { companyId: input.companyId, issueId: input.issueId,
+        agentId: source.agentId, requestId: wake.id, runId: randomUUID() })).toBeNull();
+    });
+
+  it("recovers only the same Stop through its rejected Retry carrier, and never crosses another Stop", async () => {
+    const { input, comment, source } = await seedStoppedInput();
+    const [carrier] = await db.insert(heartbeatRuns).values({ companyId: input.companyId, agentId: source.agentId,
+      issueId: input.issueId, status: "cancelled", finishedAt: new Date(), retryOfRunId: source.id,
+      contextSnapshot: { issueId: input.issueId, previousRunId: source.id, wakeCommentIds: [comment.id] },
+      resultJson: { commentNonDelivery: { reason: "input_before_owner_stop", commentIds: [comment.id] } } }).returning();
+    const receipt = await requestTaskRetry({ ...input, observedRunId: carrier.id, humanInitiated: true });
+    expect(await readOwnerRetryInput(db, { companyId: input.companyId, issueId: input.issueId,
+      agentId: source.agentId, requestId: receipt.requestId! })).toMatchObject({ stopRunId: source.id, commentIds: [comment.id] });
+    await db.update(heartbeatRuns).set({ resultJson: { cancellation: { source: "operator", expected: true,
+      initiator: { type: "user" }, reason: "new Stop", recordedAt: new Date().toISOString() } } }).where(eq(heartbeatRuns.id, carrier.id));
+    expect(await readOwnerRetryInput(db, { companyId: input.companyId, issueId: input.issueId,
+      agentId: source.agentId, requestId: receipt.requestId! })).toBeNull();
+  });
+  it.each(["valid", "changed_author", "deleted_after_click", "later_stop_after_click", "wrong_generation", "automatic_child", "first_turn_delivered_then_edited", "own_accepted_turn", "mixed_new_input", "mixed_foreign_pre_stop"])(
+    "revalidates the personal Retry at queue claim and dispatch: %s", async state => {
+      const { input, comment, source } = await seedStoppedInput();
+      const receipt = await requestTaskRetry({ ...input, humanInitiated: true });
+      const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, receipt.requestId!));
+      const saved = (wake.payload!.taskRetry as Record<string, unknown>).ownerStoppedInput;
+      const [run] = await db.insert(heartbeatRuns).values({ companyId: input.companyId, agentId: source.agentId,
+        issueId: input.issueId, status: "queued", wakeupRequestId: wake.id,
+        contextSnapshot: { issueId: input.issueId, taskRetryRequestId: wake.id, ownerRetryStoppedInput: saved,
+          wakeCommentId: comment.id, wakeCommentIds: [comment.id] } }).returning();
+      await db.update(agentWakeupRequests).set({ status: "coalesced", runId: run.id }).where(eq(agentWakeupRequests.id, wake.id));
+      if (state === "changed_author") await db.update(issueComments).set({ authorUserId: "other-user" }).where(eq(issueComments.id, comment.id));
+      if (state === "deleted_after_click") await db.update(issueComments).set({ deletedAt: new Date() }).where(eq(issueComments.id, comment.id));
+      if (state === "later_stop_after_click") {
+        const at = new Date();
+        await db.insert(heartbeatRuns).values({ companyId: input.companyId, agentId: source.agentId, issueId: input.issueId,
+          status: "cancelled", finishedAt: at, resultJson: { cancellation: { source: "operator", expected: true,
+            initiator: { type: "user" }, reason: "Stop after click", recordedAt: at.toISOString() } }, contextSnapshot: { issueId: input.issueId } });
+      }
+      if (state === "wrong_generation") await db.update(agentWakeupRequests).set({ payload: { ...wake.payload,
+        taskRetry: { ...(wake.payload!.taskRetry as object), generationId: randomUUID() } } }).where(eq(agentWakeupRequests.id, wake.id));
+      if (state === "first_turn_delivered_then_edited") {
+        const acceptedId = randomUUID();
+        await db.insert(heartbeatRuns).values({ id: acceptedId, companyId: input.companyId, agentId: source.agentId,
+          issueId: input.issueId, status: "failed", contextSnapshot: { issueId: input.issueId,
+            firstTurnQueuedInput: { schema: "paperclip.first-turn-queued-input.v1", runId: acceptedId,
+              commentIds: [comment.id], claimedAt: new Date().toISOString() } } });
+        await db.insert(heartbeatRunEvents).values({ companyId: input.companyId, agentId: source.agentId, runId: acceptedId,
+          seq: 1, eventType: "turn.accepted", stream: "system", level: "info" });
+        await db.update(issueComments).set({ body: "edited after acceptance", updatedAt: new Date(Date.now() + 1000) }).where(eq(issueComments.id, comment.id));
+      }
+      if (state === "own_accepted_turn") {
+        await db.update(heartbeatRuns).set({ contextSnapshot: { ...run.contextSnapshot,
+          firstTurnQueuedInput: { schema: "paperclip.first-turn-queued-input.v1", runId: run.id,
+            commentIds: [comment.id], claimedAt: new Date().toISOString() } } }).where(eq(heartbeatRuns.id, run.id));
+        await db.insert(heartbeatRunEvents).values({ companyId: input.companyId, agentId: source.agentId, runId: run.id,
+          seq: 1, eventType: "turn.accepted", stream: "system", level: "info" });
+      }
+      if (state.startsWith("mixed_")) {
+        const [other] = await db.insert(issueComments).values({ companyId: input.companyId, issueId: input.issueId,
+          authorType: "user", authorUserId: "other-user", body: "other input",
+          createdAt: state === "mixed_new_input" ? new Date() : comment.createdAt }).returning();
+        run.contextSnapshot = { ...run.contextSnapshot, wakeCommentIds: [comment.id, other.id] };
+      }
+      const invalid = await readQueuedRunInputInvalidity(db, state === "automatic_child" ? { ...run, id: randomUUID(),
+        wakeupRequestId: null, retryOfRunId: run.id } : run, input.issueId);
+      if (["valid", "own_accepted_turn", "mixed_new_input"].includes(state)) expect(invalid).toBeNull();
+      else expect(invalid).toMatchObject({ state: "invalid" });
+    });
+
   // Exercise the preparation-only certificate with the host's real settlement
   // shape; a bootstrap flag alone is not a settled preparation receipt.
   async function recordPreparationSettlement(run: typeof heartbeatRuns.$inferSelect) {

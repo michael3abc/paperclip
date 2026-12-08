@@ -48,7 +48,10 @@ Final run replies ending in textual tool calls retain server-owned
 with an inert, collapsed raw suffix; never execute or retry it. See
 `docs/agents/ui-features.md`.
 Gate release grants no input authority: each saved comment needs its own receipt
-(invalid input cancels without a hold or retry; pre-Stop input is never replayed).
+(invalid input cancels without a hold or retry). Owner 2026-12-08 (HOM-411 TODO
+#325, HOM-1126): a new personal board Retry may deliver that same person's
+undelivered input from its exact Stop once; agent/automatic retries and earlier
+Stops never acquire this exception. Recheck saved authority at queue/dispatch.
 Unsafe archives and retained unsaved files keep their scoped file hold until
 verified repair, completed recovery or a fresh-workspace readiness receipt.
 Missing input receipts are unknown: warn and dispatch under ordinary admission;
@@ -61,7 +64,7 @@ ordinary admission; only an explicit continuation refusal creates a recovery wai
 Missing, reassigned or terminal tasks are explicit continuation refusals, never
 the no-source outcome of completed recovery.
 Recorded Owner Stop still bounds saved input when cleanup proof is pending;
-only a later authorized message can renew its admission.
+only a later authorized message or the exact personal board Retry above can renew its admission.
 See `docs/agents/execution-semantics.md` for retry and input rules.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.

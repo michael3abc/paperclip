@@ -69,6 +69,27 @@ describeEmbeddedPostgres("issue queued-comment dispatch routes", () => {
   beforeAll(() => { db = h.db; });
   const { testProcesses, app, seedQueue, commitNativeSuccess, promoteQueue, seedDispatchIdentity } = h;
 
+  it.each(["queue-owner", "other-operator"])("only the personal board Retry route carries the clicker's pre-Stop input: %s", async userId => {
+    const f = await seedQueue();
+    const at = new Date();
+    await db.update(agentWakeupRequests).set({ status: "cancelled", finishedAt: at }).where(eq(agentWakeupRequests.id, f.wakeId));
+    await db.update(heartbeatRuns).set({ status: "cancelled", runtimeMode: "legacy", startedAt: null, finishedAt: at,
+      contextSnapshot: { issueId: f.issueId, wakeCommentIds: f.commentIds, wakeCommentId: f.commentIds[1] },
+      resultJson: { cancellation: { source: "operator", expected: true, initiator: { type: "user", id: "queue-owner" },
+        reason: "Stop", recordedAt: at.toISOString() } } }).where(eq(heartbeatRuns.id, f.runId));
+    await db.update(issues).set({ status: "todo", executionRunId: null }).where(eq(issues.id, f.issueId));
+    await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } }).where(eq(agents.id, f.agentId));
+    await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.agentId, status: "running" });
+    const response = await request(app(f.companyId, userId)).post(`/api/issues/${f.issueId}/retry`)
+      .send({ observedRunId: f.runId, idempotencyKey: randomUUID() });
+    expect(response.status, JSON.stringify(response.body)).toBe(202);
+    const [wake] = await db.select().from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, f.companyId), eq(agentWakeupRequests.reason, "task_retry")));
+    expect(wake.runId).toBeTruthy();
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, wake.runId!));
+    if (userId === "queue-owner") expect(run.contextSnapshot?.wakeCommentIds).toEqual(expect.arrayContaining(f.commentIds));
+    else expect(run.contextSnapshot?.wakeCommentIds).toBeUndefined();
+  });
+
   it("projects durable non-delivery beside the exact saved comment across read routes", async () => {
     const f = await seedQueue();
     const rejectionId = randomUUID();

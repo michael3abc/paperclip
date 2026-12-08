@@ -6,21 +6,12 @@ import { queuedCommentIdsFromRunContext } from "./issue-queued-comment-queue.js"
 import { noRetainedExecutionPredicate } from "./pre-dispatch-execution-evidence.js";
 import { buildExecutionContinuation } from "./execution-continuation.js";
 import { recordedUserStop, runStopPresentationJson, userStopBoundaryAt } from "./run-cancellation.js";
+import { runCommentIds } from "../lib/queued-comment-context.js";
+import { readOwnerRetryInput } from "./owner-retry-input.js";
 
 const readNonEmptyString = (value: unknown) => typeof value === "string" && value.trim() ? value : null;
 
-export function runCommentIds(context: Record<string, unknown>) {
-  const ids = new Set(queuedCommentIdsFromRunContext(context));
-  for (const key of ["wakeCommentId", "commentId", "latestCommentId"]) {
-    const id = readNonEmptyString(context[key]);
-    if (id) ids.add(id);
-  }
-  for (const key of ["wakeCommentIds", "commentIds"]) {
-    const list = context[key];
-    if (Array.isArray(list)) for (const id of list) if (typeof id === "string" && id.trim()) ids.add(id);
-  }
-  return ids;
-}
+export { runCommentIds } from "../lib/queued-comment-context.js";
 
 /** A terminal run releases resources, but cannot revive input cancelled by Stop.
  * Page only relevant Stop records; a delayed final save must not hide a newer
@@ -101,6 +92,17 @@ export async function readQueuedRunInputInvalidity(db: Db, run: typeof heartbeat
     if (comment.companyId !== run.companyId) return invalid("comment_company_mismatch");
     if (comment.issueId !== issueId) return invalid("comment_issue_mismatch");
     if (comment.deletedAt) return invalid("comment_deleted");
+  }
+  if (context.ownerRetryStoppedInput) {
+    const retryInput = typeof context.taskRetryRequestId === "string" ? await readOwnerRetryInput(db, {
+      companyId: run.companyId, issueId, agentId: run.agentId, requestId: context.taskRetryRequestId, runId: run.id,
+    }) : null;
+    for (const id of ids) {
+      if (retryInput?.commentIds.includes(id)) continue;
+      if (await inputPostdatesUserStop(db, run, issueId, { wakeCommentIds: [id] }, at) === false)
+        return invalid("input_before_owner_stop");
+    }
+    return null;
   }
   if (ids.length && await inputPostdatesUserStop(db, run, issueId, context, at) === false) {
     const explicit = parseObject(context.explicitUserContinuation);
@@ -212,9 +214,14 @@ export async function readValidCarrierInputsForRecovery(db: Db, run: typeof hear
   const proof = await readQueuedCommentInputReceipts(db, run, issueId);
   if (!proof) return [];
   const saved = [];
+  const context = parseObject(run.contextSnapshot);
+  const retryInput = context.ownerRetryStoppedInput && typeof context.taskRetryRequestId === "string"
+    ? await readOwnerRetryInput(db, { companyId: run.companyId, issueId, agentId: run.agentId,
+      requestId: context.taskRetryRequestId, runId: run.id }) : null;
   for (const [commentId, receipt] of proof.receipts) {
     if (receipt.requestedByActorType !== "user" ||
-        !await inputPostdatesUserStop(db, run, issueId, { wakeCommentIds: [commentId] })) continue;
+        (!retryInput?.commentIds.includes(commentId) &&
+          !await inputPostdatesUserStop(db, run, issueId, { wakeCommentIds: [commentId] }))) continue;
     saved.push({ commentId, receipt });
   }
   return saved;
