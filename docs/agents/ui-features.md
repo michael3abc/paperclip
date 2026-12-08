@@ -18,8 +18,13 @@ keeps idle viewers alive and detects lost peers.
 
 The viewer declares `aria-modal="true"`, so task archive/navigation shortcuts
 remain blocked while the dialog owns the keyboard, including view-only mode.
-noVNC starts view-only. **接手** enables input only after the returned status says
-this user controls the session; **交回** restores agent control. Status failures
+noVNC starts view-only. When connected and ready under agent control, a primary
+mouse press or single touch on the canvas takes control, refetches status, and
+replays that first click only after the returned status confirms this user owns
+input. The canvas then receives keyboard focus. Pending operations cannot issue
+another takeover; failure, disconnect, or a replaced viewer cannot replay input.
+Another human's control is never taken by a canvas press; the explicit **接手**
+button remains available. **交回** restores agent control. Status failures
 disable input. The companion independently filters keyboard, pointer and clipboard
 input by controller user ID. **關閉瀏覽器** closes the session and all viewers;
 closing only the dialog disconnects the viewer and preserves control ownership.
@@ -50,6 +55,8 @@ see it. The dialog and the tab share `TaskBrowserViewer` and one status query
   single-use ticket and starts view-only. Input follows the same "this user
   controls" rule as the dialog. The view fits the panel width; **放大至原始大小**
   shows the original size.
+- Viewer controls wrap within the panel width; long button labels can wrap, and
+  short panels scroll vertically so **接手** and **交回** remain reachable.
 - The panel is not modal, so the viewer container carries
   `data-task-browser-viewer` and is part of
   `KEYBOARD_SHORTCUT_TEXT_INPUT_SELECTOR`; keystrokes there never trigger task or

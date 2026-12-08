@@ -18,7 +18,19 @@ vi.mock("@/lib/page-visibility", () => ({ usePageVisibility: () => ({ visible: p
 class Rfb extends EventTarget {
   viewOnly = false; scaleViewport = false; resizeSession = true;
   disconnect = vi.fn();
-  constructor(readonly target: HTMLElement, readonly url: string) { super(); sockets.push(this); }
+  readonly canvas = document.createElement("canvas");
+  inputs: Array<{ type: string; x: number; y: number }> = [];
+  constructor(readonly target: HTMLElement, readonly url: string) {
+    super(); sockets.push(this); this.canvas.tabIndex = 0; target.append(this.canvas);
+    this.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100 } as DOMRect);
+    this.canvas.addEventListener("mousedown", event => {
+      if (!this.viewOnly) this.inputs.push({ type: event.type, x: event.clientX, y: event.clientY });
+      // The pinned noVNC captures mouseup on window and proxies it to its canvas.
+      window.addEventListener("mouseup", up => {
+        if (!this.viewOnly) this.inputs.push({ type: up.type, x: up.clientX, y: up.clientY });
+      }, { once: true });
+    });
+  }
 }
 let sockets: Rfb[], root: Root, container: HTMLDivElement, client: QueryClient, value: TaskBrowserStatus;
 beforeEach(() => {
@@ -54,6 +66,89 @@ async function open() {
   expect(sockets).toHaveLength(1);
   await act(async () => sockets[0].dispatchEvent(new Event("connect")));
 }
+function pressCanvas() {
+  sockets[0].canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 41, clientY: 29 }));
+}
+it("takes agent control on the first canvas press, replays it once and focuses input", async () => {
+  await open();
+  expect(document.body.textContent).toContain("點擊畫面即可接手操作。");
+  await act(async () => pressCanvas());
+  expect(taskBrowserApi.control).toHaveBeenCalledExactlyOnceWith("task", { mode: "human" });
+  expect(sockets[0].viewOnly).toBe(false);
+  expect(sockets[0].inputs).toEqual([{ type: "mousedown", x: 41, y: 29 }, { type: "mouseup", x: 41, y: 29 }]);
+  expect(document.activeElement).toBe(sockets[0].canvas);
+  await act(async () => sockets[0].canvas.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })));
+  expect(sockets[0].inputs).toHaveLength(2);
+});
+it("takes control on a touch and suppresses the original touch gesture", async () => {
+  await open();
+  const event = new TouchEvent("touchstart", { bubbles: true, cancelable: true,
+    touches: [{ clientX: 41, clientY: 29 } as Touch] });
+  const originalGesture = vi.fn(); sockets[0].canvas.addEventListener("touchstart", originalGesture);
+  await act(async () => { sockets[0].canvas.dispatchEvent(event); });
+  expect(event.defaultPrevented).toBe(true); expect(originalGesture).not.toHaveBeenCalled();
+  expect(taskBrowserApi.control).toHaveBeenCalledExactlyOnceWith("task", { mode: "human" });
+  expect(sockets[0].inputs).toHaveLength(2); expect(sockets[0].viewOnly).toBe(false);
+});
+it.each(["control", "status", "denied"])("does not replay a first click after %s failure", async failure => {
+  await open();
+  if (failure === "control") vi.mocked(taskBrowserApi.control).mockRejectedValueOnce(new Error("failed"));
+  if (failure === "status") vi.mocked(taskBrowserApi.status).mockRejectedValueOnce(new Error("offline"));
+  if (failure === "denied") vi.mocked(taskBrowserApi.control).mockResolvedValueOnce({ ok: true });
+  await act(async () => pressCanvas());
+  expect(sockets[0].viewOnly).toBe(true); expect(sockets[0].inputs).toHaveLength(0);
+  if (failure !== "denied") {
+    await act(async () => pressCanvas()); expect(taskBrowserApi.control).toHaveBeenCalledTimes(1);
+    expect(document.body.querySelector("[role='alert']")).toBeTruthy();
+  }
+});
+it("does not take control while closing is pending", async () => {
+  await open(); let finish!: () => void;
+  vi.mocked(taskBrowserApi.close).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: true }); }));
+  await click("關閉瀏覽器"); await act(async () => pressCanvas());
+  expect(taskBrowserApi.control).not.toHaveBeenCalled(); expect(sockets[0].viewOnly).toBe(true);
+  await act(async () => finish());
+});
+it("does not take another human's control by pressing the canvas", async () => {
+  value.session!.control = { mode: "human", isMe: false, since: "now" };
+  await open(); await act(async () => pressCanvas());
+  expect(taskBrowserApi.control).not.toHaveBeenCalled(); expect(sockets[0].viewOnly).toBe(true);
+});
+it("deduplicates repeated presses while takeover is pending", async () => {
+  await open(); let finish!: () => void;
+  vi.mocked(taskBrowserApi.control).mockImplementationOnce(() => new Promise(resolve => { finish = () => {
+    value.session!.control = { mode: "human", isMe: true, since: "later" }; resolve({ ok: true });
+  }; }));
+  await act(async () => { pressCanvas(); pressCanvas(); });
+  expect(taskBrowserApi.control).toHaveBeenCalledTimes(1); expect(sockets[0].viewOnly).toBe(true);
+  await act(async () => pressCanvas()); expect(taskBrowserApi.control).toHaveBeenCalledTimes(1);
+  await act(async () => finish()); expect(sockets[0].inputs).toHaveLength(2);
+});
+it("preserves the clicked remote position when the canvas moves and scales during takeover", async () => {
+  await open(); let finish!: () => void;
+  vi.mocked(taskBrowserApi.control).mockImplementationOnce(() => new Promise(resolve => { finish = () => {
+    value.session!.control = { mode: "human", isMe: true, since: "later" }; resolve({ ok: true });
+  }; }));
+  await act(async () => pressCanvas());
+  sockets[0].canvas.getBoundingClientRect = () => ({ left: 10, top: 20, width: 400, height: 200, right: 410, bottom: 220 } as DOMRect);
+  await act(async () => finish());
+  expect(sockets[0].inputs).toEqual([{ type: "mousedown", x: 92, y: 78 }, { type: "mouseup", x: 92, y: 78 }]);
+});
+it("does not replay a pending takeover into a viewer that disconnected", async () => {
+  await open(); let finish!: () => void;
+  vi.mocked(taskBrowserApi.control).mockImplementationOnce(() => new Promise(resolve => { finish = () => {
+    value.session!.control = { mode: "human", isMe: true, since: "later" }; resolve({ ok: true });
+  }; }));
+  await act(async () => pressCanvas());
+  await act(async () => sockets[0].dispatchEvent(new Event("disconnect")));
+  await act(async () => finish()); expect(sockets[0].inputs).toHaveLength(0);
+  await click("重新連線"); await act(async () => sockets[1].dispatchEvent(new Event("connect")));
+  expect(sockets[1].inputs).toHaveLength(0);
+});
+it.each(["disconnect", "securityfailure"])("ignores canvas presses after %s", async event => {
+  await open(); await act(async () => sockets[0].dispatchEvent(new Event(event)));
+  await act(async () => pressCanvas()); expect(taskBrowserApi.control).not.toHaveBeenCalled();
+});
 it("does no work without human admin eligibility", async () => {
   await mount(false); expect(taskBrowserApi.status).not.toHaveBeenCalled(); expect(container.textContent).toBe("");
 });
@@ -138,7 +233,7 @@ describe("side-panel tab content (HOM-1101)", () => {
     expect(container.textContent).toContain("測試頁面");
     expect(document.querySelector("[role='dialog']")).toBeNull();
     await act(async () => sockets[0].dispatchEvent(new Event("connect")));
-    await click("接手"); expect(sockets[0].viewOnly).toBe(false);
+    await act(async () => pressCanvas()); expect(sockets[0].viewOnly).toBe(false);
     await click("原始大小"); expect(sockets[0].scaleViewport).toBe(false);
   });
   it("keeps page and task shortcuts out of the focused viewer, view-only included", async () => {
