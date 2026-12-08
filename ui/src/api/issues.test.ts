@@ -74,7 +74,7 @@ describe("issuesApi.list", () => {
   it.each([
     { queueId: null, targetRunId: null, revision: "empty" },
     { queueId: "queue-1", targetRunId: "new-run", revision: "changed" },
-  ])("rejects a changed or empty queue before interruption", async queue => {
+  ])("rejects a changed or empty queue before interruption ($queueId / $targetRunId)", async queue => {
     mockApi.get.mockResolvedValueOnce(queue);
     await expect(issuesApi.interruptLatestQueuedComments("issue-1", "old-run")).rejects.toThrow("queued messages changed");
     expect(mockApi.post).not.toHaveBeenCalled();

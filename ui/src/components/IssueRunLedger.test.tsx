@@ -14,9 +14,10 @@ describe("IssueRunLedger non-delivery", () => {
     ["retry_source_cancelled", "retry_source_cancelled", "重試鏈已被取消"],
     ["queued_input_authority_invalid", "invalid_input", "未通過交付檢查"],
   ])("explains %s / %s", (stopReason, reason, text) => {
-    const run = { runId: "6fdd9a34-772f-4825-9280-566c9717f666", agentId: "agent", status: "cancelled",
+    const run: RunForIssue = { runId: "6fdd9a34-772f-4825-9280-566c9717f666", agentId: "agent", status: "cancelled", adapterType: "codex_local",
+      invocationSource: "retry", usageJson: null,
       createdAt: "2026-12-08T03:57:51Z", startedAt: null, finishedAt: "2026-12-08T03:57:54Z",
-      resultJson: { stopReason, commentNonDeliveryReason: reason } } as RunForIssue;
+      resultJson: { stopReason, commentNonDeliveryReason: reason } };
     const html = renderToStaticMarkup(<MemoryRouter><IssueRunLedgerContent runs={[run]} issueStatus="in_progress"
       childIssues={[]} agentMap={new Map()} /></MemoryRouter>);
     expect(html).toContain(text);
