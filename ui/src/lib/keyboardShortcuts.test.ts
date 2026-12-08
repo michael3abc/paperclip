@@ -63,6 +63,19 @@ describe("keyboardShortcuts helpers", () => {
     expect(isKeyboardShortcutTextInputTarget(button)).toBe(false);
   });
 
+  it("treats the task-browser viewer and its noVNC canvas as keystroke owners", () => {
+    const wrapper = document.createElement("div");
+    wrapper.innerHTML = `<div data-task-browser-viewer="true"><div><canvas tabindex="-1" id="vnc-canvas"></canvas></div></div><button id="outside">Outside</button>`;
+    expect(isKeyboardShortcutTextInputTarget(wrapper.querySelector("#vnc-canvas"))).toBe(true);
+    expect(isKeyboardShortcutTextInputTarget(wrapper.querySelector("#outside"))).toBe(false);
+    for (const key of ["e", "j", "g"]) {
+      expect(resolveInboxQuickArchiveKeyAction({
+        armed: true, defaultPrevented: false, key, metaKey: false, ctrlKey: false, altKey: false,
+        target: wrapper.querySelector("#vnc-canvas"), hasOpenDialog: false,
+      })).toBe("ignore");
+    }
+  });
+
   it("reports when a modal dialog is open", () => {
     const root = document.createElement("div");
     root.innerHTML = `<div role="dialog" aria-modal="true"></div>`;

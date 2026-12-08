@@ -5,6 +5,8 @@ import { TaskAttachmentPanel } from "./TaskAttachmentPanel";
 import { focusPlanPane, scheduleTaskPaneScroll } from "./task-pane-focus";
 import { useQueryView } from "@/components/QueryView";
 import { useTaskBrowsers } from "@/hooks/useTaskBrowsers";
+import { TaskBrowserTabContent, isActiveTaskBrowserSession, useTaskBrowserStatus } from "@/components/TaskBrowser";
+import { claimTaskBrowserArrival } from "@/lib/task-browser-arrivals";
 import { notifyTaskPluginPanelClosed, taskPluginPanelActivationKey, taskPluginPanelId, type TaskPluginPanel } from "@/hooks/useTaskPluginPanels";
 import { PluginSlotMount } from "@/plugins/slots";
 import { TaskBrowserPanel } from "./TaskBrowserPanel";
@@ -27,6 +29,7 @@ import {
 } from "@paperclipai/shared";
 import {
   Globe,
+  Monitor,
   AppWindow,
   Box,
   FileCode2,
@@ -92,6 +95,8 @@ import { useLocation, useNavigate } from "@/lib/router";
 import {
   readTaskSidePanelState,
   taskPanelBrowserTab,
+  taskPanelTaskBrowserTab,
+  TASK_BROWSER_TAB_ID,
   taskPanelPluginTab,
   taskPanelAgentTasksTab,
   taskPanelArtifactsTab,
@@ -126,6 +131,8 @@ export interface TaskSidePanelProps {
   dismissedPluginPanelKeys?: Set<string>;
   openBrowserId?: string | null;
   onBrowserOpened?: () => void;
+  /** Signed-in human instance admin: may see the Linux task browser tab (HOM-1101). */
+  taskBrowserEnabled?: boolean;
   accountScope: string;
   childIssues?: Issue[];
   issueLinkState?: unknown;
@@ -165,6 +172,7 @@ const EMPTY_PLUGIN_PANELS: TaskPluginPanel[] = [];
 function tabIcon(tab: SidePanelTabRecord<TaskSidePanelTabPayload>): ReactNode {
   switch (tab.payload.kind) {
     case "browser": return <Globe />;
+    case "task-browser": return <Monitor />;
     case "plugin-panel": return <AppWindow />;
     case "properties": return <SlidersHorizontal />;
     case "subtasks": return <ListTree />;
@@ -288,6 +296,7 @@ function TaskSidePanelForScope({
   dismissedPluginPanelKeys,
   openBrowserId,
   onBrowserOpened,
+  taskBrowserEnabled = false,
   issue,
   documentEditor,
   accountScope,
@@ -435,6 +444,24 @@ function TaskSidePanelForScope({
       onBrowserOpened?.();
     }
   }, [openBrowserId, controller.activeTabId, onBrowserOpened, accountScope, issue.companyId, issue.id, fileTabsEnabled]);
+  // Linux task browser (HOM-1101): one singleton tab. A new active session opens it
+  // once; each takeover request opens and selects it once. Closed tabs stay closed.
+  const taskBrowserStatus = useTaskBrowserStatus(issue.id, taskBrowserEnabled);
+  const taskBrowserSession = taskBrowserStatus.data?.session;
+  const taskBrowserActive = isActiveTaskBrowserSession(taskBrowserSession);
+  const taskBrowserTakeover = taskBrowserActive ? taskBrowserSession.takeoverRequest : null;
+  useEffect(() => {
+    if (!taskBrowserEnabled || !isActiveTaskBrowserSession(taskBrowserSession)) return;
+    const arrivedSession = claimTaskBrowserArrival(accountScope, issue.companyId, issue.id, "session", taskBrowserSession.id);
+    const request = taskBrowserSession.takeoverRequest;
+    const arrivedTakeover = request
+      ? claimTaskBrowserArrival(accountScope, issue.companyId, issue.id, "takeover", `${taskBrowserSession.id}:${request.at}`)
+      : false;
+    if (!arrivedSession && !arrivedTakeover) return;
+    if (coordinatorWorkspaceEnabled) userInteractedRef.current = true;
+    setLauncherOpen(false);
+    controller.openTab(taskPanelTaskBrowserTab(), arrivedTakeover);
+  }, [taskBrowserEnabled, taskBrowserSession, accountScope, issue.companyId, issue.id, coordinatorWorkspaceEnabled, controller.openTab]);
   const activeTab = controller.tabs.find((tab) => tab.id === controller.activeTabId) ?? null;
   const activeKind = activeTab?.payload.kind;
   const showsArtifact = activeKind === "artifacts" || activeKind === "issue-document"
@@ -685,16 +712,17 @@ function TaskSidePanelForScope({
     const document = tab.payload.kind === "issue-document" && (!tab.payload.documentIssueId || tab.payload.documentIssueId === issue.id) ? documentByKey.get(tab.payload.documentKey) : null;
     const browserIndex = browsersQuery.data?.findIndex((browser) => tab.payload.kind === "browser" && (browser.id === tab.payload.browserId || browser.sessionId === tab.payload.browserId)) ?? -1;
     const browserLabel = browserIndex >= 0 && (browsersQuery.data?.length ?? 0) > 1 ? `Browser ${browserIndex + 1}` : null;
+    const takeoverLabel = tab.payload.kind === "task-browser" && taskBrowserTakeover ? "瀏覽器 · 請你接手" : null;
     return {
       id: tab.id,
       type: tab.type,
-      label: browserLabel ?? (tab.payload.kind === "subtasks" && tasksTab ? "Tasks" : document ? documentDisplayTitle(document) : tab.label),
+      label: takeoverLabel ?? browserLabel ?? (tab.payload.kind === "subtasks" && tasksTab ? "Tasks" : document ? documentDisplayTitle(document) : tab.label),
       ariaLabel: tab.payload.kind === "subtasks" ? taskLabel : tab.ariaLabel,
       closable: true,
       contentMode: tab.contentMode,
       icon: tabIcon(tab),
     };
-  }), [controller.tabs, documentByKey, taskCount, taskLabel, tasksTab, browsersQuery.data, issue.id]);
+  }), [controller.tabs, documentByKey, taskCount, taskLabel, tasksTab, browsersQuery.data, issue.id, taskBrowserTakeover]);
 
   const launcherSections = useMemo<SidePanelLauncherSection[]>(() => {
     const todoLauncherItem: SidePanelLauncherItem = { id: "todo", label: "TODO", description: "This agent's goal and checklist", icon: <ListTodo />, alreadyOpen: controller.tabs.some((tab) => tab.id === "todo") };
@@ -711,6 +739,9 @@ function TaskSidePanelForScope({
       { id: "artifacts", label: "Artifacts", icon: <Box />, alreadyOpen: controller.tabs.some((tab) => tab.id === "artifacts") },
     ];
     primary.push({ id: "progress", label: "Progress", description: "Job progress and ETA", icon: <ChartNoAxesCombined />, alreadyOpen: controller.tabs.some(tab => tab.id === "progress") });
+    if (taskBrowserEnabled && taskBrowserActive) {
+      primary.push({ id: TASK_BROWSER_TAB_ID, label: "瀏覽器", description: taskBrowserTakeover ? "Agent 請你接手" : taskBrowserSession?.pageTitle || "Agent 目前的瀏覽器", icon: <Monitor />, alreadyOpen: controller.tabs.some(tab => tab.id === TASK_BROWSER_TAB_ID) });
+    }
     if (terminalUserId) {
       for (const host of terminalHosts.data ?? []) {
         primary.push({ id: `terminal-host:${host.id}`, label: `Terminal: ${host.label}`, description: "Open a shell on this host", icon: <SquareTerminal /> });
@@ -774,11 +805,12 @@ function TaskSidePanelForScope({
       });
     }
     return sections;
-  }, [terminalUserId, terminalHosts.data, terminalHosts.error, openTerminals, issue.companyId, pluginPanels, browsersQuery.data, conversationAgentId, taskCount, taskLabel, tasksTab?.hasError, controller.tabs, documents, fileTabsEnabled, planDocument, recentFilesQuery.data, recentFilesView.kind, recentFilesQuery.isLoading, subtasksAvailable]);
+  }, [taskBrowserEnabled, taskBrowserActive, taskBrowserTakeover, taskBrowserSession?.pageTitle, terminalUserId, terminalHosts.data, terminalHosts.error, openTerminals, issue.companyId, pluginPanels, browsersQuery.data, conversationAgentId, taskCount, taskLabel, tasksTab?.hasError, controller.tabs, documents, fileTabsEnabled, planDocument, recentFilesQuery.data, recentFilesView.kind, recentFilesQuery.isLoading, subtasksAvailable]);
 
   function selectLauncherItem(item: SidePanelLauncherItem) {
     markInteracted();
-    if (item.id.startsWith("browser:")) controller.openTab(taskPanelBrowserTab(item.id.slice(8)));
+    if (item.id === TASK_BROWSER_TAB_ID) controller.openTab(taskPanelTaskBrowserTab());
+    else if (item.id.startsWith("browser:")) controller.openTab(taskPanelBrowserTab(item.id.slice(8)));
     else if (item.id.startsWith("plugin:")) {
       const panel = pluginPanels.find(panel => taskPluginPanelId(panel) === item.id);
       if (panel) {
@@ -886,6 +918,9 @@ function TaskSidePanelForScope({
     content = <SidePanelLauncher sections={launcherSections} onSelect={selectLauncherItem} />;
   } else if (activeTab.payload.kind === "browser") {
     content = null; // Mounted below independently of the selected tab.
+  } else if (activeTab.payload.kind === "task-browser") {
+    // Mounted only while selected: leaving the tab disconnects the viewer.
+    content = <TaskBrowserTabContent issueId={issue.id} enabled={taskBrowserEnabled} />;
   } else if (activeTab.payload.kind === "plugin-panel") {
     const panel = pluginPanels.find(panel => taskPluginPanelId(panel) === activeTab.id);
     content = panel ? (

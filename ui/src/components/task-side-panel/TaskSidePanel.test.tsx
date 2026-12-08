@@ -18,6 +18,8 @@ import {
 import type { TaskPluginPanel } from "@/hooks/useTaskPluginPanels";
 import { closeHostTerminal, getHostTerminals, retainHostTerminalsOf } from "@/lib/host-terminal-store";
 import { TaskSidePanel } from "./TaskSidePanel";
+import { taskBrowserApi } from "@/api/task-browser";
+import { resetTaskBrowserArrivalsForTest } from "@/lib/task-browser-arrivals";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -120,6 +122,30 @@ vi.mock("./TaskAttachmentPanel", () => ({ TaskAttachmentPanel: ({ attachmentId }
 vi.mock("../task-progress/TaskProgressPanel", () => ({ TaskProgressPanel: ({ issueRef }: { issueRef: string }) => <div>Progress content {issueRef}</div> }));
 vi.mock("./TaskTodoPanel", () => ({ TaskTodoPanel: ({ issue }: { issue: { id: string } }) => <div>TODO content {issue.id}</div> }));
 
+// Linux task browser tab (HOM-1101): status and the noVNC loader are fixtures.
+const taskBrowserFixture = vi.hoisted(() => ({
+  status: { configured: true, session: null } as { configured: boolean; session: null | Record<string, unknown> },
+  sockets: [] as { disconnect: ReturnType<typeof vi.fn> }[],
+}));
+vi.mock("@/api/task-browser", () => ({
+  taskBrowserApi: {
+    status: vi.fn(async () => structuredClone(taskBrowserFixture.status)),
+    ticket: vi.fn(async () => ({ ticket: "one-use", wsPath: "/api/issues/task-1/browser-session/vnc?ticket=one-use", expiresAt: "later" })),
+    control: vi.fn(async () => ({ ok: true })), close: vi.fn(async () => ({ ok: true })),
+  },
+}));
+vi.mock("@/lib/task-browser-rfb", () => ({ loadBrowserRfb: async () => class extends EventTarget {
+  viewOnly = false; scaleViewport = false; resizeSession = true; disconnect = vi.fn();
+  constructor() { super(); taskBrowserFixture.sockets.push(this); }
+} }));
+vi.mock("@/lib/page-visibility", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/page-visibility")>()),
+  usePageVisibility: () => ({ visible: true, focused: true }),
+}));
+function browserSession(overrides: Record<string, unknown> = {}) {
+  return { id: "session-1", state: "ready", control: { mode: "agent", isMe: false, since: "now" }, takeoverRequest: null, createdAt: "now", pageTitle: "登入頁", ...overrides };
+}
+
 const terminalFixture = vi.hoisted(() => ({
   allowed: false,
   list: vi.fn(async () => [{ id: "local", label: "Local" }, { id: "remote", label: "Remote" }]),
@@ -180,6 +206,10 @@ describe("TaskSidePanel", () => {
     window.localStorage.clear();
     browserFixture.data = [];
     browserFixture.control.mockClear();
+    taskBrowserFixture.status = { configured: true, session: null };
+    taskBrowserFixture.sockets = [];
+    vi.mocked(taskBrowserApi.status).mockClear();
+    resetTaskBrowserArrivalsForTest();
     fixture.documents = [];
     fixture.plan = null;
     routeFixture.location.search = "";
@@ -438,6 +468,94 @@ describe("TaskSidePanel", () => {
     await render(panel({ fileTabsEnabled: true, openAttachment: { id: "file-1", title: "notes.txt", requestId: 1 } }));
     expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain("notes.txt");
     expect(routeFixture.navigate).toHaveBeenCalledWith(expect.objectContaining({ search: "" }), expect.anything());
+  });
+
+  describe("Linux task browser tab (HOM-1101)", () => {
+    const tabIds = () => Array.from(container.querySelectorAll('[role="tab"]')).map((tab) => tab.getAttribute("data-side-panel-tab-target"));
+    const selected = () => container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target");
+    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    async function openLauncher() {
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open a new tab"]')?.click());
+      return Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]'));
+    }
+
+    it("does nothing for a viewer who is not an eligible human admin", async () => {
+      taskBrowserFixture.status = { configured: true, session: browserSession() };
+      await render(panel()); await settle();
+      expect(taskBrowserApi.status).not.toHaveBeenCalled();
+      expect(tabIds()).not.toContain("task-browser");
+      expect((await openLauncher()).some((item) => item.textContent?.includes("瀏覽器"))).toBe(false);
+    });
+
+    it("offers no browser tab while eligible but no session is active", async () => {
+      await render(panel({ taskBrowserEnabled: true })); await settle();
+      expect(taskBrowserApi.status).toHaveBeenCalled();
+      expect(tabIds()).not.toContain("task-browser");
+      expect((await openLauncher()).some((item) => item.textContent?.includes("瀏覽器"))).toBe(false);
+    });
+
+    it.each([false, true])("opens the tab once for a new active session without taking selection (conversation: %s)", async (conversation) => {
+      taskBrowserFixture.status = { configured: true, session: browserSession({ state: "starting" }) };
+      const overrides = conversation ? { issue: issue({ conversationAgentId: "agent-1" }) } : {};
+      await render(panel({ taskBrowserEnabled: true, ...overrides })); await settle();
+      expect(tabIds()).toContain("task-browser");
+      expect(selected()).not.toBe("task-browser");
+      expect(container.querySelector("#side-panel-tab-task-browser")?.textContent).toContain("瀏覽器");
+      expect(container.querySelector("#side-panel-tab-task-browser")?.textContent).not.toContain("請你接手");
+      // The Owner closes it: the same session never reopens it, even after a remount.
+      await act(async () => container.querySelector<HTMLButtonElement>("#side-panel-tab-task-browser")?.click());
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label^="Close 瀏覽器"]')?.click());
+      expect(tabIds()).not.toContain("task-browser");
+      await render(<div />);
+      await render(panel({ taskBrowserEnabled: true, ...overrides })); await settle();
+      expect(tabIds()).not.toContain("task-browser");
+      // A different session is a new arrival.
+      taskBrowserFixture.status = { configured: true, session: browserSession({ id: "session-2" }) };
+      await render(<div />);
+      await render(panel({ taskBrowserEnabled: true, ...overrides })); await settle();
+      expect(tabIds()).toContain("task-browser");
+    });
+
+    it("selects the tab, marks it and shows the reason once per takeover request", async () => {
+      taskBrowserFixture.status = { configured: true, session: browserSession({ takeoverRequest: { reason: "請登入", at: "t1" } }) };
+      await render(panel({ taskBrowserEnabled: true })); await settle();
+      expect(selected()).toBe("task-browser");
+      expect(container.querySelector("#side-panel-tab-task-browser")?.textContent).toContain("瀏覽器 · 請你接手");
+      expect(container.textContent).toContain("Agent 請你接手：請登入");
+      expect(taskBrowserFixture.sockets).toHaveLength(1);
+      // Switch away: the viewer disconnects, and the same request does not pull selection back.
+      await act(async () => container.querySelector<HTMLButtonElement>("#side-panel-tab-properties")?.click());
+      expect(selected()).toBe("properties");
+      expect(taskBrowserFixture.sockets[0]!.disconnect).toHaveBeenCalled();
+      await render(panel({ taskBrowserEnabled: true })); await settle();
+      expect(selected()).toBe("properties");
+      expect(container.querySelector("#side-panel-tab-task-browser")?.textContent).toContain("請你接手");
+      // Returning mints a fresh ticket and connection.
+      await act(async () => container.querySelector<HTMLButtonElement>("#side-panel-tab-task-browser")?.click()); await settle();
+      expect(taskBrowserApi.ticket).toHaveBeenCalledTimes(2); expect(taskBrowserFixture.sockets).toHaveLength(2);
+      // A later request in the same session switches again.
+      await act(async () => container.querySelector<HTMLButtonElement>("#side-panel-tab-properties")?.click());
+      taskBrowserFixture.status = { configured: true, session: browserSession({ takeoverRequest: { reason: "請驗證", at: "t2" } }) };
+      await render(<div />);
+      await render(panel({ taskBrowserEnabled: true })); await settle();
+      expect(selected()).toBe("task-browser");
+      expect(container.textContent).toContain("Agent 請你接手：請驗證");
+    });
+
+    it("lets the Owner open the tab from + and reports a closed browser without reopening it", async () => {
+      taskBrowserFixture.status = { configured: true, session: browserSession() };
+      await render(panel({ taskBrowserEnabled: true })); await settle();
+      await act(async () => container.querySelector<HTMLButtonElement>("#side-panel-tab-task-browser")?.click());
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label^="Close 瀏覽器"]')?.click());
+      const item = (await openLauncher()).find((entry) => entry.textContent?.includes("瀏覽器"));
+      expect(item).toBeTruthy();
+      await act(async () => item!.click()); await settle();
+      expect(selected()).toBe("task-browser");
+      taskBrowserFixture.status = { configured: true, session: null };
+      await act(async () => { await queryClient.invalidateQueries({ queryKey: ["task-browser", "task-1"] }); }); await settle();
+      expect(container.textContent).toContain("瀏覽器已關閉");
+      expect(tabIds()).toContain("task-browser");
+    });
   });
 
   it("keeps a live browser mounted across tab switches and only hides it on close", async () => {

@@ -6,6 +6,10 @@ export const KEYBOARD_SHORTCUT_TEXT_INPUT_SELECTOR = [
   "[contenteditable='plaintext-only']",
   "[role='textbox']",
   "[role='combobox']",
+  // The task-browser viewer forwards keystrokes to the remote page (HOM-1101).
+  // The side-panel tab is not modal, so the viewer container is its own guard,
+  // including while noVNC is view-only.
+  "[data-task-browser-viewer='true']",
 ].join(", ");
 
 const PAGE_SEARCH_SHORTCUT_SELECTOR = "[data-page-search-target='true']";
