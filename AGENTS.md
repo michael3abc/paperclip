@@ -302,6 +302,12 @@ modal: its viewer container is a shortcut-guard target and connects only while
 selected and visible. No configuration disables the feature. See `docs/agents/ui-features.md`,
 `docs/api/issues.md` and `doc/instance-configuration.md` (HOM-1057).
 
+Task-browser canvas presses take control only from the agent while connected,
+ready and idle; replay the first click only after refreshed status confirms this
+user owns input. Never auto-take another human's control or replay into a replaced
+viewer. Keep controls wrapped within narrow panels. See `docs/agents/ui-features.md`
+(HOM-1106).
+
 Conversation Tasks includes TODO (HOM-1103 / HOM-411 prototype): keep GOAL, NEEDS YOU,
 WORKING, TODO and FINISHED EARLIER in order, reuse TODO mutations and one live-work
 query owner, and migrate saved conversation TODO tabs to Tasks. Standalone TODO

@@ -67,11 +67,20 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [fit, setFit] = useState(true);
+  const operationPending = useRef(false);
+  const replaying = useRef(false);
+  const suppressMouseUp = useRef(false);
+  const [firstClick, setFirstClick] = useState<{
+    socket: BrowserRfb; canvas: HTMLCanvasElement; x: number; y: number; width: number; height: number;
+  } | null>(null);
   const target = useRef<HTMLDivElement>(null);
   const rfb = useRef<BrowserRfb | null>(null);
   const session = status.data?.session;
   const active = isActiveTaskBrowserSession(session);
-  const canInput = connect && connection === "connected" && !status.error && !error && !busy
+  const inputReady = enabled && connect && connection === "connected" && !status.error && !error && !busy
+    && session?.state === "ready";
+  const canTakeOver = inputReady && session.control.mode === "agent";
+  const canInput = inputReady
     && session?.state === "ready" && session.control.mode === "human" && session.control.isMe;
 
   useEffect(() => {
@@ -116,17 +125,86 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
   }, [connect, enabled, issueId, session?.id, session?.state, attempt]);
   useEffect(() => { if (rfb.current) rfb.current.viewOnly = !canInput; }, [canInput]);
   useEffect(() => { if (rfb.current) rfb.current.scaleViewport = fit; }, [fit, connection]);
+  useEffect(() => {
+    if (!firstClick || !canInput) return;
+    setFirstClick(null);
+    if (rfb.current !== firstClick.socket || !target.current?.contains(firstClick.canvas)) return;
+    const { canvas } = firstClick;
+    const bounds = canvas.getBoundingClientRect();
+    const clientX = bounds.left + firstClick.x * bounds.width / firstClick.width;
+    const clientY = bounds.top + firstClick.y * bounds.height / firstClick.height;
+    // Companion noVNC 317a7e2824c0 handles canvas mousedown, then captures
+    // window mouseup and proxies it back to the canvas, releasing its overlay.
+    replaying.current = true;
+    try {
+      canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX, clientY }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0, clientX, clientY }));
+    } finally { replaying.current = false; }
+    canvas.focus();
+  }, [firstClick, canInput]);
+
+  useEffect(() => {
+    const viewport = target.current;
+    if (!viewport) return;
+    const press = (event: MouseEvent | TouchEvent) => {
+      if (replaying.current) return;
+      if (event instanceof MouseEvent && event.button !== 0) return;
+      if (!(event instanceof MouseEvent) && event.touches.length !== 1) return;
+      const canvas = event.target;
+      if (!(canvas instanceof HTMLCanvasElement)) return;
+      if (event instanceof MouseEvent) suppressMouseUp.current = canTakeOver || operationPending.current;
+      if (operationPending.current) { event.preventDefault(); event.stopPropagation(); return; }
+      if (!canTakeOver || !rfb.current) return;
+      const point = event instanceof MouseEvent ? event : event.touches[0];
+      const bounds = canvas.getBoundingClientRect();
+      if (!bounds.width || !bounds.height) return;
+      // Keep the same remote position if the status line or panel reflows.
+      const click = { socket: rfb.current, canvas, x: point.clientX - bounds.left, y: point.clientY - bounds.top,
+        width: bounds.width, height: bounds.height };
+      event.preventDefault(); event.stopPropagation();
+      void action(() => taskBrowserApi.control(issueId, { mode: "human" })).then(data => {
+        if (rfb.current === click.socket && data?.session?.id === session?.id
+          && data.session.state === "ready" && data.session.control.mode === "human" && data.session.control.isMe) {
+          setFirstClick(click);
+        }
+      });
+    };
+    const release = (event: MouseEvent) => {
+      if (!replaying.current && suppressMouseUp.current && event.button === 0) {
+        suppressMouseUp.current = false;
+        event.preventDefault(); event.stopPropagation();
+      }
+    };
+    // Capture before noVNC's native handlers; non-passive touchstart also
+    // suppresses the compatibility mouse click after a touch takeover.
+    viewport.addEventListener("mousedown", press, true);
+    viewport.addEventListener("mouseup", release, true);
+    viewport.addEventListener("touchstart", press, { capture: true, passive: false });
+    return () => {
+      viewport.removeEventListener("mousedown", press, true);
+      viewport.removeEventListener("mouseup", release, true);
+      viewport.removeEventListener("touchstart", press, true);
+    };
+  });
 
   async function action(operation: () => Promise<unknown>) {
+    if (operationPending.current) return;
+    operationPending.current = true; setFirstClick(null);
     if (rfb.current) rfb.current.viewOnly = true;
     setBusy(true); setError("");
-    try { await operation(); await status.refetch({ throwOnError: true }); }
+    try { await operation(); return (await status.refetch({ throwOnError: true })).data; }
     catch { setError("瀏覽器操作失敗；請重新整理狀態後確認控制權。"); }
-    finally { setBusy(false); }
+    finally { operationPending.current = false; setBusy(false); }
   }
   async function refreshStatus() {
-    const result = await status.refetch();
-    if (!result.error) setError("");
+    if (operationPending.current) return;
+    operationPending.current = true; setFirstClick(null);
+    if (rfb.current) rfb.current.viewOnly = true;
+    setBusy(true);
+    try {
+      const result = await status.refetch();
+      if (!result.error) setError("");
+    } finally { operationPending.current = false; setBusy(false); }
   }
   return <>
     {session?.takeoverRequest && <p className="text-sm font-medium">Agent 請你接手：{session.takeoverRequest.reason}</p>}
@@ -134,16 +212,16 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
       {!active ? "瀏覽器已關閉。" : session.state === "starting" ? "瀏覽器啟動中。"
         : !connect ? "已暫停連線；回到此分頁會重新連線。"
           : connection === "connecting" ? "正在連線…" : connection === "failed" ? "連線失效。"
-            : canInput ? "你已接手，可輸入。" : session.control.mode === "human" ? "另一位使用者已接手；目前僅供觀看。" : "目前僅供觀看。"}
+            : canInput ? "你已接手，可輸入。" : session.control.mode === "human" ? "另一位使用者已接手；目前僅供觀看。" : canTakeOver ? "點擊畫面即可接手操作。" : "目前僅供觀看。"}
     </p>
     {(error || status.error) && <p role="alert" className="text-sm text-destructive">{error || "無法取得瀏覽器狀態，已停止輸入；請重新整理。"}</p>}
-    <div className={viewportClassName} data-task-browser-viewer="true" aria-label="瀏覽器畫面" ref={target} />
-    <div className="flex flex-wrap items-center gap-2">
+    <div className={viewportClassName} data-task-browser-viewer="true" data-click-to-control={canTakeOver || undefined} aria-label="瀏覽器畫面" ref={target} />
+    <div className="task-browser-controls flex flex-wrap items-center gap-2">
       <Button variant="ghost" size="sm" onClick={() => setFit(value => !value)}>{fit ? "放大至原始大小" : "縮放至符合視窗"}</Button>
       <Button variant="outline" size="sm" disabled={busy} onClick={() => { void refreshStatus(); setAttempt(value => value + 1); }}>重新連線</Button>
       <Button variant="outline" size="sm" disabled={busy} onClick={() => void refreshStatus()}>重新整理狀態</Button>
     </div>
-    <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="task-browser-controls flex flex-wrap items-center justify-between gap-2">
       <Button variant="destructive" disabled={busy || !active} onClick={() => void action(() => taskBrowserApi.close(issueId))}>關閉瀏覽器</Button>
       {session?.control.mode === "human" && session.control.isMe
         ? <Button disabled={busy || !!status.error || !active} onClick={() => void action(() => taskBrowserApi.control(issueId, { mode: "agent" }))}>交回</Button>
@@ -198,7 +276,7 @@ export function TaskBrowserTabContent({ issueId, enabled }: { issueId: string; e
   }
   if (status.data.configured === false) return notice("任務瀏覽器未啟用。");
   if (!isActiveTaskBrowserSession(session)) return notice("瀏覽器已關閉。");
-  return <div className="flex h-full min-h-0 flex-col gap-2 p-2">
+  return <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-y-auto p-2">
     {session.pageTitle && <p className="truncate text-sm font-medium" title={session.pageTitle}>{session.pageTitle}</p>}
     <TaskBrowserViewer issueId={issueId} enabled={enabled} status={status} connect={visibility.visible}
       viewportClassName="task-browser-viewport task-browser-viewport-panel" />
