@@ -9,7 +9,7 @@ import { recordedUserStop, runStopPresentationJson, userStopBoundaryAt } from ".
 
 const readNonEmptyString = (value: unknown) => typeof value === "string" && value.trim() ? value : null;
 
-function runCommentIds(context: Record<string, unknown>) {
+export function runCommentIds(context: Record<string, unknown>) {
   const ids = new Set(queuedCommentIdsFromRunContext(context));
   for (const key of ["wakeCommentId", "commentId", "latestCommentId"]) {
     const id = readNonEmptyString(context[key]);

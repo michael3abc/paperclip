@@ -1,3 +1,4 @@
+import { commentNonDeliveryLabel, commentNonDeliverySchema } from "@paperclipai/shared";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AgentQueueWait } from "./AgentQueueWait";
 import { agentQueueWaitOf, isWaitingToStart } from "../lib/agent-queue-wait";
@@ -314,6 +315,12 @@ function livenessCopyForRun(run: LedgerRun) {
 function stopReasonLabel(run: RunForIssue) {
   const result = asRecord(run.resultJson);
   const stopReason = readString(result?.stopReason);
+  if (["queued_input_authority_invalid", "retry_input_superseded", "retry_source_cancelled"].includes(stopReason ?? "")) {
+    const reason = result?.commentNonDeliveryReason ?? asRecord(result?.commentNonDelivery)?.reason
+      ?? (stopReason === "queued_input_authority_invalid" ? "invalid_input" : stopReason);
+    const parsed = commentNonDeliverySchema.shape.reason.safeParse(reason);
+    return commentNonDeliveryLabel(parsed.success ? parsed.data : "invalid_input");
+  }
   const timeoutFired = result?.timeoutFired === true;
   const effectiveTimeoutSec = readNumber(result?.effectiveTimeoutSec);
   const timeoutText =

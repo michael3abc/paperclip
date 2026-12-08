@@ -1,3 +1,4 @@
+import { activityService } from "../services/activity.js";
 import { settleInterruptWork } from "./helpers/issue-queued-comments-harness.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { runningProcesses } from "../adapters/index.js";
@@ -67,6 +68,40 @@ describeEmbeddedPostgres("issue queued-comment dispatch routes", () => {
   let db!: QueuedCommentsDb;
   beforeAll(() => { db = h.db; });
   const { testProcesses, app, seedQueue, commitNativeSuccess, promoteQueue, seedDispatchIdentity } = h;
+
+  it("projects durable non-delivery beside the exact saved comment across read routes", async () => {
+    const f = await seedQueue();
+    const rejectionId = randomUUID();
+    await db.insert(heartbeatRuns).values({ id: rejectionId, companyId: f.companyId, agentId: f.agentId,
+      invocationSource: "retry", status: "cancelled", finishedAt: new Date(),
+      errorCode: "queued_input_authority_invalid", contextSnapshot: { issueId: f.issueId },
+      resultJson: { stopReason: "queued_input_authority_invalid", commentNonDelivery: {
+        reason: "input_before_owner_stop", commentIds: [f.commentIds[0]] } } });
+    for (const path of ["comments", "recent-comments", `comments/${f.commentIds[0]}`]) {
+      const response = await request(app(f.companyId)).get(`/api/issues/${f.issueId}/${path}`);
+      expect(response.status, JSON.stringify(response.body)).toBe(200);
+      const comments = Array.isArray(response.body) ? response.body : response.body.comments ?? [response.body];
+      expect(comments.find((c: { id: string }) => c.id === f.commentIds[0])).toMatchObject({
+        nonDelivery: { runId: rejectionId, reason: "input_before_owner_stop" } });
+      const ordinary = comments.find((c: { id: string }) => c.id === f.commentIds[1]);
+      if (ordinary) expect(ordinary).not.toHaveProperty("nonDelivery");
+    }
+    const runs = await activityService(db).runsForIssue(f.companyId, f.issueId, "queue-owner", 2, undefined, { skipLivenessBackfill: true });
+    const rejectedRun = runs.find(run => run.runId === rejectionId)!;
+    expect(rejectedRun.resultJson).toMatchObject({ commentNonDeliveryReason: "input_before_owner_stop" });
+    expect(rejectedRun.resultJson).not.toHaveProperty("commentNonDelivery");
+    const otherCompanyId = randomUUID();
+    await db.insert(companies).values({ id: otherCompanyId, name: "Other company", issuePrefix: "OTH" });
+    const foreign = await request(app(otherCompanyId)).get(`/api/issues/${f.issueId}/comments`);
+    expect([403, 404]).toContain(foreign.status);
+    // A successful later delivery wins over this historical refusal.
+    await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.agentId,
+      invocationSource: "on_demand", status: "succeeded", startedAt: new Date(), finishedAt: new Date(),
+      contextSnapshot: { issueId: f.issueId, wakeCommentIds: [f.commentIds[0]] } });
+    const delivered = await request(app(f.companyId)).get(`/api/issues/${f.issueId}/comments/${f.commentIds[0]}`);
+    expect(delivered.status).toBe(200);
+    expect(delivered.body).not.toHaveProperty("nonDelivery");
+  });
 
   it.each(["discard", "cancel"] as const)("cancels the deferred wake when the final message is discarded before promotion (%s)", async (mode) => {
     const seeded = await seedQueue();

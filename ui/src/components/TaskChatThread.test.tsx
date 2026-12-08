@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/hooks/useCoordinatorWorkspaceEnabled", () => ({
   useCoordinatorWorkspaceEnabled: () => ({ enabled: false, loaded: true }),
 }));
+import { MemoryRouter } from "react-router-dom";
+import { CommentThread } from "./CommentThread";
 import { ThemeProvider } from "@/context/ThemeContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
@@ -659,6 +661,35 @@ it.each((["task", "legacy"] as const).flatMap(surface =>
     vi.useRealTimers();
   }
 });
+
+it("keeps the saved non-delivery notice beside the Classic comment", () => {
+  const comment = (id: string) => ({ id, companyId: "company", issueId: "issue", authorType: "user" as const,
+    authorAgentId: null, authorUserId: "board", body: `Message ${id}`, presentation: null, metadata: null,
+    createdAt: new Date("2026-12-08T03:57:40Z"), updatedAt: new Date("2026-12-08T03:57:40Z") });
+  render(<MemoryRouter><CommentThread comments={[
+    { ...comment("rejected"), nonDelivery: { runId: "6fdd9a34-772f-4825-9280-566c9717f666", reason: "input_before_owner_stop" } }, comment("ordinary"),
+  ]} onAdd={async () => {}} /></MemoryRouter>);
+  expect(container.querySelector("#comment-rejected")?.querySelector('[data-testid="comment-non-delivery"]')?.textContent)
+    .toContain("這則訊息在你按停止之前送出");
+  expect(container.querySelector("#comment-ordinary")?.querySelector('[data-testid="comment-non-delivery"]')).toBeNull();
+});
+
+it.each(["input_before_owner_stop", "retry_input_superseded", "retry_source_cancelled", "invalid_input"] as const)(
+  "keeps the %s non-delivery notice next to only the affected saved message", reason => {
+    const comment = (id: string) => ({ id, companyId: "company", issueId: "issue", authorType: "user" as const,
+      authorAgentId: null, authorUserId: "board", body: `Message ${id}`, presentation: null, metadata: null,
+      createdAt: new Date("2026-12-08T03:57:40Z"), updatedAt: new Date("2026-12-08T03:57:40Z") });
+    const comments = [{ ...comment("rejected"), nonDelivery: { runId: "6fdd9a34-772f-4825-9280-566c9717f666", reason } }, comment("ordinary")];
+    const show = () => render(<TaskChatThread comments={comments} issueId="issue" issueStatus="done" onAdd={async () => {}} />);
+    show();
+    const notice = container.querySelector('[data-testid="comment-non-delivery"]');
+    expect(notice?.textContent).toContain("沒有交給 agent；需要處理請重新送出。");
+    expect(notice?.closest("[data-conversation-message]")?.textContent).toContain("Message rejected");
+    expect(container.querySelectorAll('[data-testid="comment-non-delivery"]')).toHaveLength(1);
+    show();
+    expect(container.querySelectorAll('[data-testid="comment-non-delivery"]')).toHaveLength(1);
+  },
+);
 
 it("marks a message the server recorded as a /swarm request, and no other", () => {
   const comment = (id: string, body: string, nativeCommand?: "swarm") => ({ id, companyId: "company", issueId: "issue", authorType: "user" as const,

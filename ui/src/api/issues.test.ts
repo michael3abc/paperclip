@@ -30,6 +30,16 @@ describe("issuesApi.list", () => {
     mockApi.patch.mockResolvedValue({});
   });
 
+  it("keeps validated non-delivery on comment reads and rejects malformed projections", async () => {
+    const comment = { id: "comment", nonDelivery: { runId: "6fdd9a34-772f-4825-9280-566c9717f666", reason: "input_before_owner_stop" } };
+    mockApi.get.mockResolvedValueOnce([comment]);
+    expect(await issuesApi.listComments("issue")).toEqual([comment]);
+    mockApi.get.mockResolvedValueOnce({ comments: [comment], hasMore: false });
+    expect((await issuesApi.recentComments("issue")).comments).toEqual([comment]);
+    mockApi.get.mockResolvedValueOnce({ ...comment, nonDelivery: { runId: "bad", reason: "unknown" } });
+    await expect(issuesApi.getComment("issue", "comment")).rejects.toThrow();
+  });
+
   it("encodes a linked comment id as one path component and forwards cancellation", async () => {
     const signal = new AbortController().signal;
     await issuesApi.getComment("issue-1", "../../health?raw=true#fragment", { signal });
@@ -64,7 +74,7 @@ describe("issuesApi.list", () => {
   it.each([
     { queueId: null, targetRunId: null, revision: "empty" },
     { queueId: "queue-1", targetRunId: "new-run", revision: "changed" },
-  ])("rejects a changed or empty queue before interruption", async queue => {
+  ])("rejects a changed or empty queue before interruption ($queueId / $targetRunId)", async queue => {
     mockApi.get.mockResolvedValueOnce(queue);
     await expect(issuesApi.interruptLatestQueuedComments("issue-1", "old-run")).rejects.toThrow("queued messages changed");
     expect(mockApi.post).not.toHaveBeenCalled();

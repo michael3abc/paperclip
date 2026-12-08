@@ -1,3 +1,4 @@
+import { CommentNonDeliveryNotice } from "./CommentNonDeliveryNotice";
 import { AgentIdentity } from "./AgentIdentity";
 import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
 import { AgentAvatar } from "@/components/AgentAvatar";
@@ -424,6 +425,7 @@ function CommentCard({
         <>
           <MarkdownBody className="text-sm" softBreaks externalReferences={externalReferences}>{comment.body}</MarkdownBody>
           <StandaloneSchemaBlockList markdown={comment.body} schemaBlocks={comment.schemaBlocks} />
+          {comment.nonDelivery ? <CommentNonDeliveryNotice notice={comment.nonDelivery} /> : null}
           <CommentKvLabelsBar kvLabels={comment.kvLabels} />
         </>
       )}
