@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type MouseEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Check,
@@ -72,13 +72,21 @@ function WorkspaceIcon({ company, inPopover = false }: { company: Company; inPop
   );
 }
 
+// A modified or non-primary click belongs to the browser: it opens the
+// company in a new tab or window and this tab keeps its company.
+function isBrowserHandledClick(event: MouseEvent<HTMLAnchorElement>) {
+  return event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+}
+
 function SortableCompanyItem({
   company,
+  href,
   isEditing,
   isSelected,
   onSelect,
 }: {
   company: Company;
+  href: string;
   isEditing: boolean;
   isSelected: boolean;
   onSelect: (company: Company) => void;
@@ -93,28 +101,23 @@ function SortableCompanyItem({
     isDragging,
   } = useSortable({ id: company.id, disabled: !isEditing });
 
-  return (
-    <DropdownMenuItem
-      ref={setNodeRef}
-      data-selected={isSelected || undefined}
-      style={{
-        transform: CSS.Transform.toString(transform),
-        transition,
-        zIndex: isDragging ? 10 : undefined,
-      }}
-      onSelect={(event) => {
-        if (isEditing) {
-          event.preventDefault();
-          return;
-        }
-        onSelect(company);
-      }}
-      className={cn(
-        ORGANIZATION_ROW_CLASS,
-        isEditing && "cursor-grab",
-        isDragging && "opacity-80",
-      )}
-    >
+  const itemProps = {
+    ref: setNodeRef,
+    "data-selected": isSelected || undefined,
+    style: {
+      transform: CSS.Transform.toString(transform),
+      transition,
+      zIndex: isDragging ? 10 : undefined,
+    },
+    className: cn(
+      ORGANIZATION_ROW_CLASS,
+      isEditing && "cursor-grab",
+      isDragging && "opacity-80",
+    ),
+  };
+
+  const content = (
+    <>
       <WorkspaceIcon company={company} inPopover />
       <span className="min-w-0 flex-1">
         <TruncatedText className="block truncate font-medium leading-(--organization-popover-name-line-height)">
@@ -146,6 +149,35 @@ function SortableCompanyItem({
           {isSelected ? <Check className="size-4 text-foreground" /> : null}
         </span>
       )}
+    </>
+  );
+
+  // While reordering, the row holds a drag handle button, which cannot sit
+  // inside a link, and selecting the row does nothing.
+  if (isEditing) {
+    return (
+      <DropdownMenuItem {...itemProps} onSelect={(event) => event.preventDefault()}>
+        {content}
+      </DropdownMenuItem>
+    );
+  }
+
+  // The row is a real link so the browser offers "Open link in new tab" on
+  // right-click and opens a new tab on middle or modified clicks. A plain click
+  // keeps the in-app company switch, which decides whether to leave the route.
+  return (
+    <DropdownMenuItem {...itemProps} asChild>
+      <Link
+        to={href}
+        disableIssueQuicklook
+        onClick={(event) => {
+          if (isBrowserHandledClick(event)) return;
+          event.preventDefault();
+          onSelect(company);
+        }}
+      >
+        {content}
+      </Link>
     </DropdownMenuItem>
   );
 }
@@ -330,6 +362,7 @@ function BuiltinCompanyMenu({ open: controlledOpen, onOpenChange, showChevron = 
                 <SortableCompanyItem
                   key={company.id}
                   company={company}
+                  href={`/${company.issuePrefix}${homePath}`}
                   isEditing={isEditingOrder}
                   isSelected={company.id === selectedCompany?.id}
                   onSelect={selectCompany}
