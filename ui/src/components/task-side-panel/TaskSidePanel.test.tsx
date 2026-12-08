@@ -11,6 +11,7 @@ import {
   taskPanelArtifactsTab,
   taskPanelDocumentTab,
   taskPanelPropertiesTab,
+  taskPanelTodoTab,
   taskPanelPluginTab,
   readTaskSidePanelState,
   writeTaskSidePanelState,
@@ -110,8 +111,8 @@ vi.mock("@/components/chat/AgentWorkPanels", () => ({
   AgentArtifactsPanel: ({ agentId }: { agentId: string }) => <div>{`Agent artifacts ${agentId}`}</div>,
 }));
 
-vi.mock("@/components/chat/MainAgentLiveWorkPanel", () => ({
-  MainAgentLiveWorkPanel: ({ agentId }: { agentId: string }) => <div>{`Live work ${agentId}`}</div>,
+vi.mock("./ConversationTasksTodoPanel", () => ({
+  ConversationTasksTodoPanel: ({ issue }: { issue: { id: string } }) => <div>Merged tasks {issue.id}</div>,
 }));
 
 vi.mock("@/components/WorkspaceFileBrowser", () => ({
@@ -597,10 +598,9 @@ describe("TaskSidePanel", () => {
     const selected = container.querySelector('[role="tab"][aria-selected="true"]');
     expect(selected?.getAttribute("data-side-panel-tab-target")).toBe("agent-tasks");
     expect(selected?.textContent).toContain("Tasks");
-    expect(container.textContent).toContain("Agent tasks agent-1 excluding task-1");
+    expect(container.textContent).toContain("Merged tasks task-1");
     expect(container.textContent).not.toContain("Artifacts content");
-    const live = container.querySelector('[data-testid="agent-task-list"]')?.previousElementSibling;
-    expect(live?.textContent).toBe("Live work agent-1");
+
   });
 
   it("keeps an Artifacts-only layout the user chose", async () => {
@@ -658,7 +658,7 @@ describe("TaskSidePanel", () => {
     expect(container.textContent).not.toContain("Artifacts content");
   });
 
-  it("offers the agent's TODO from the + launcher in an agent chat and keeps its document out of the document list", async () => {
+  it("offers Tasks with TODO included in a conversation and keeps the TODO document out of the launcher", async () => {
     fixture.documents = [
       { id: "doc-todo", key: "todo", title: "TODO", latestRevisionNumber: 4, updatedAt: new Date("2026-11-19T08:00:00Z") },
       { id: "doc-notes", key: "notes", title: "Notes", latestRevisionNumber: 1, updatedAt: new Date("2026-11-19T07:00:00Z") },
@@ -667,13 +667,36 @@ describe("TaskSidePanel", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open a new tab"]')?.click());
     const options = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]'));
     const labels = options.map((item) => item.textContent ?? "");
-    // TODO sits right after Tasks; the todo document is not offered as a plain document.
-    expect(labels.findIndex((label) => label.startsWith("TODO"))).toBe(labels.findIndex((label) => label.startsWith("Tasks")) + 1);
-    expect(labels.filter((label) => label.includes("TODO"))).toHaveLength(1);
-    expect(labels.some((label) => label.includes("Notes"))).toBe(true);
-    await act(async () => options.find((item) => item.textContent?.startsWith("TODO"))?.click());
-    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target")).toBe("todo");
+    expect(labels.some(label => label.startsWith("TODO"))).toBe(false);
+    expect(labels.some(label => label.includes("Notes"))).toBe(true);
+    await act(async () => options.find((item) => item.textContent?.startsWith("Tasks"))?.click());
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target")).toBe("agent-tasks");
+    expect(container.textContent).toContain("Merged tasks task-1");
+  });
+
+  it.each([false, true])("migrates a persisted conversation TODO tab into one Tasks tab (coordinator=%s)", async (enabled) => {
+    coordinator.enabled = enabled;
+    writeTaskSidePanelState("user-1", "company-1", "task-1", {
+      state: { tabs: [taskPanelTodoTab(), taskPanelAgentTasksTab()], activeTabId: "todo" },
+      launcherOpen: false, userInteracted: true, autoPlanHandled: true, updatedAt: 1,
+    });
+    await render(panel({ issue: issue({ conversationAgentId: "agent-1" }), streamlinedTabs: true }));
+    expect(container.querySelectorAll('[data-side-panel-tab-target="agent-tasks"][role="tab"]')).toHaveLength(1);
+    expect(container.querySelector('[data-side-panel-tab-target="todo"][role="tab"]')).toBeNull();
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target")).toBe("agent-tasks");
+    expect(container.textContent).toContain("Merged tasks task-1");
+  });
+
+  it("retains the standalone task TODO launcher and persisted tab", async () => {
+    fixture.documents = [{ id: "doc-todo", key: "todo", title: "TODO" }] as never;
+    writeTaskSidePanelState("user-1", "company-1", "task-1", {
+      state: { tabs: [taskPanelTodoTab()], activeTabId: "todo" },
+      launcherOpen: false, userInteracted: true, autoPlanHandled: true, updatedAt: 1,
+    });
+    await render(panel({ streamlinedTabs: true }));
     expect(container.textContent).toContain("TODO content task-1");
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open a new tab"]')?.click());
+    expect(Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).some(item => item.textContent?.startsWith("TODO"))).toBe(true);
   });
 
   it("opens Progress from the launcher and keeps the reserved document out of ordinary documents", async () => {
@@ -688,7 +711,7 @@ describe("TaskSidePanel", () => {
     expect(container.textContent).toContain("Progress content task-1");
   });
 
-  it("places conversation progress before main-agent live work in Tasks and opens Progress deep links", async () => {
+  it("opens merged Tasks and retains Progress deep links", async () => {
     writeTaskSidePanelState("local-board", "company-1", "task-1", {
       state: { tabs: [taskPanelAgentTasksTab()], activeTabId: "agent-tasks" }, launcherOpen: false,
       userInteracted: true, autoPlanHandled: true, updatedAt: 1,
@@ -697,7 +720,7 @@ describe("TaskSidePanel", () => {
     // Opening Tasks from the launcher also covers instances without a restored Tasks tab.
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open a new tab"]')?.click());
     await act(async () => Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).find(item => item.textContent?.startsWith("Tasks"))?.click());
-    expect(container.textContent?.indexOf("Progress content task-1")).toBeLessThan(container.textContent?.indexOf("Live work agent-1") ?? -1);
+    expect(container.textContent).toContain("Merged tasks task-1");
     await render(panel({ documentDeepLink: { requestId: 9, documentKey: "progress" }, streamlinedTabs: true }));
     expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target")).toBe("progress");
   });

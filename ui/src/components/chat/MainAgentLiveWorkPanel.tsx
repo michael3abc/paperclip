@@ -1,5 +1,5 @@
 import { RunCancelButton } from "../RunCancelButton";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Bot, CheckCircle2, CircleDashed, CircleX, Loader2, Wrench } from "lucide-react";
 import type { HeartbeatRun } from "@paperclipai/shared";
@@ -65,7 +65,7 @@ function SubagentCard({ subagent }: { subagent: MainAgentSubagent }) {
     <li data-testid="main-agent-subagent" className="rounded-lg border border-border bg-card p-3">
       <div className="flex min-w-0 items-start gap-2">
         <span className="mt-0.5"><SubagentStatusIcon status={subagent.status} /></span>
-        <span className="min-w-0 flex-1 line-clamp-2 text-sm font-medium">{subagent.title}</span>
+        <span className="min-w-0 flex-1"><span className="block text-xs font-medium text-muted-foreground">Subagent</span><span className="line-clamp-2 text-sm font-medium">{subagent.title}</span></span>
       </div>
       {meta && <div className="mt-1 pl-5.5 text-xs text-muted-foreground">{meta}</div>}
       {subagent.runtime && <div data-testid="subagent-runtime" className="mt-1 break-words pl-5.5 text-xs text-muted-foreground"
@@ -89,7 +89,12 @@ function SubagentCard({ subagent }: { subagent: MainAgentSubagent }) {
   );
 }
 
-export function MainAgentLiveWorkPanel({ companyId, agentId }: { companyId: string; agentId: string }) {
+export function MainAgentLiveWorkPanel({ companyId, agentId, renderSlots }: {
+  companyId: string;
+  agentId: string;
+  /** One query/transcript owner places current and historical cards in separate sections. */
+  renderSlots?: (slots: { working: ReactNode; finished: ReactNode }) => ReactNode;
+}) {
   const refetchInterval = useVisibilityRefetchInterval({ visibleMs: 3000 });
   const agentQuery = useQuery({
     queryKey: queryKeys.agents.detail(agentId),
@@ -124,8 +129,10 @@ export function MainAgentLiveWorkPanel({ companyId, agentId }: { companyId: stri
 
   const active = !!run && ACTIVE_STATUSES.has(run.status);
   const elapsed = useElapsed(toIso(run?.startedAt), run?.status === "running", toIso(run?.finishedAt));
-  if (runsQuery.isPending) return <p role="status" className="text-sm text-muted-foreground">Loading agent activity…</p>;
-  if (!run) return null;
+  const place = (working: ReactNode, finished: ReactNode = null) => renderSlots ? renderSlots({ working, finished }) : working ?? finished;
+  if (runsQuery.isPending) return place(<p role="status" className="text-sm text-muted-foreground">Loading agent activity…</p>);
+  if (runsQuery.isError && !run) return place(<p role="alert" className="text-sm text-destructive">Could not load agent activity.</p>);
+  if (!run) return place(null);
 
   const issue = issueQuery.data;
   const doing = active
@@ -135,15 +142,16 @@ export function MainAgentLiveWorkPanel({ companyId, agentId }: { companyId: stri
   const doneSteps = work.steps.filter((step) => step.status === "completed").length;
   const runningSubagents = work.subagents.filter((subagent) => subagent.status === "running").length;
 
-  return (
+  const panel = (
     <section aria-label="Agent live work" className="space-y-3">
       <div
         data-testid="main-agent-current"
         className={cn("rounded-xl border p-3", active ? "border-blue-500/30 bg-blue-500/[0.04]" : "border-border bg-card")}
       >
-        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <Bot className="h-3.5 w-3.5" />
           <span className="font-medium uppercase tracking-(--tracking-caps)">{active ? "Now" : "Last run"}</span>
+          <span>Main agent</span>
           <StatusBadge status={run.status} />
           {(active || run.status === "scheduled_retry" || (Boolean(run.stopSettlement) || ["cancelled", "timed_out"].includes(run.status))) &&
             <RunCancelButton key={run.id} runId={run.id} issueId={run.issueId} companyId={companyId}
@@ -185,4 +193,5 @@ export function MainAgentLiveWorkPanel({ companyId, agentId }: { companyId: stri
       )}
     </section>
   );
+  return place(active ? panel : null, active ? null : panel);
 }

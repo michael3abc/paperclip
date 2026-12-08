@@ -40,7 +40,7 @@ const SETTLED_TASK_STATUSES = new Set(["done", "cancelled"]);
 type LinkedTask = Pick<Issue, "id" | "identifier" | "title" | "status"> & Partial<Pick<Issue, "blockerAttention">>;
 type OpenState = "next" | "waiting" | "queued";
 
-function SectionTitle({ children, count, className }: { children: ReactNode; count?: number; className?: string }) {
+export function SectionTitle({ children, count, className }: { children: ReactNode; count?: number; className?: string }) {
   return (
     <h3 className={cn("flex items-center gap-1.5 text-xs font-medium uppercase tracking-(--tracking-caps) text-muted-foreground", className)}>
       {children}
@@ -57,13 +57,13 @@ const ROW_MARKDOWN = "[&_.paperclip-markdown-issue-ref>svg]:hidden";
  * Item text is the agent's markdown: links open, task identifiers such as HOM-389 link to their task, code and
  * emphasis render as elsewhere in the app. Long text is held to two lines (2 × leading-5) until "more" is clicked.
  */
-function ItemText({ value, className }: { value: string; className?: string }) {
+function ItemText({ value, className, compact = false }: { value: string; className?: string; compact?: boolean }) {
   const [open, setOpen] = useState(false);
   const long = todoDisplayText(value).length > 96;
   return (
     <div className={cn("min-w-0", ROW_MARKDOWN, className)}>
       <div className={cn(long && !open && "max-h-10 overflow-hidden")}>
-        <MarkdownBody className="text-sm! leading-5!" softBreaks={false} linkIssueReferences>{todoMarkdownText(value)}</MarkdownBody>
+        <MarkdownBody className={compact ? "text-xs! leading-5!" : "text-sm! leading-5!"} softBreaks={false} linkIssueReferences>{todoMarkdownText(value)}</MarkdownBody>
       </div>
       {long && (
         <button type="button" className="text-xs text-muted-foreground underline-offset-2 hover:underline" onClick={() => setOpen(!open)}>
@@ -121,7 +121,20 @@ function FinishedRow({ item }: { item: TodoItem }) {
   );
 }
 
-export function TaskTodoPanel({ issue }: { issue: Pick<Issue, "id"> & Partial<Pick<Issue, "identifier">> }) {
+export interface TodoPanelSections {
+  goal: ReactNode;
+  needsYou: ReactNode;
+  todo: ReactNode;
+  finished: ReactNode;
+  notice: ReactNode;
+  workingItems: Array<{ item: TodoItem; task: LinkedTask; details: ReactNode }>;
+}
+
+export function TaskTodoPanel({ issue, renderSections }: {
+  issue: Pick<Issue, "id"> & Partial<Pick<Issue, "identifier">>;
+  /** Conversation Tasks reuses the same document, linked reads and mutation state. */
+  renderSections?: (sections: TodoPanelSections) => ReactNode;
+}) {
   const queryClient = useQueryClient();
   const todoQuery = useIssueTodoDocument(issue.id);
   const document = todoQuery.data ?? null;
@@ -219,10 +232,14 @@ export function TaskTodoPanel({ issue }: { issue: Pick<Issue, "id"> & Partial<Pi
     return next;
   });
 
-  if (todoQuery.isPending) return <p role="status" className="text-sm text-muted-foreground">Loading TODO…</p>;
-  if (todoQuery.isError) return <p role="alert" className="text-sm text-destructive">Could not load the TODO.</p>;
+  const renderNotice = (notice: ReactNode) => renderSections
+    ? renderSections({ goal: null, needsYou: null, todo: null, finished: null, notice, workingItems: [] })
+    : notice;
+  if (todoQuery.isPending) return renderNotice(<p role="status" className="text-sm text-muted-foreground">Loading TODO…</p>);
+  if (todoQuery.isError) return renderNotice(<p role="alert" className="text-sm text-destructive">Could not load the TODO.</p>);
   if (!document) {
-    return (
+    if (renderSections) return renderNotice(null);
+    return renderNotice(
       <div className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground" data-testid="todo-empty">
         <p className="font-medium text-foreground">No TODO yet</p>
         <p className="mt-1">The agent writes its goal and checklist here when it takes on work.</p>
@@ -230,7 +247,7 @@ export function TaskTodoPanel({ issue }: { issue: Pick<Issue, "id"> & Partial<Pi
     );
   }
   if (!parsed || !view) {
-    return (
+    return renderNotice(
       <div className="space-y-3" data-testid="todo-legacy">
         <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
           This TODO is in the earlier text format. It becomes a structured list the next time the agent edits it.
@@ -251,189 +268,195 @@ export function TaskTodoPanel({ issue }: { issue: Pick<Issue, "id"> & Partial<Pi
     return "next";
   };
   const openRows = view.open.map((item) => ({ item, state: openState(item) }));
-  const visibleOpen = showAllOpen ? openRows : openRows.slice(0, TODO_OPEN_VISIBLE);
+  const cancelButton = (item: TodoItem) => requested.has(item.id) ? (
+    <span className="shrink-0 pt-0.5 text-xs text-muted-foreground">Cancel requested</span>
+  ) : (
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      className="shrink-0 text-muted-foreground hover:text-destructive"
+      aria-expanded={confirming === item.id}
+      onClick={() => setConfirming(confirming === item.id ? null : item.id)}
+    >
+      Cancel
+    </Button>
+  );
+  const cancelConfirmation = (item: TodoItem) => confirming === item.id && (
+    <div className="ml-6.5 mt-2 rounded-lg border bg-muted/40 p-2.5 text-xs" role="group" aria-label={`Cancel item ${item.id}`}>
+      <p className="text-muted-foreground">
+        Ask the agent to cancel this item? It stops {linkedTask(item) ? <span className="font-mono text-foreground">{item.task}</span> : "the work"} behind it and carries on with the rest.
+      </p>
+      {cancel.isError && <p role="alert" className="mt-1 text-destructive">Could not send the request. Try again.</p>}
+      <div className="mt-2 flex gap-2">
+        <Button type="button" variant="destructive" size="xs" disabled={cancel.isPending} onClick={() => cancel.mutate(item)}>
+          {cancel.isPending ? "Sending…" : "Cancel item"}
+        </Button>
+        <Button type="button" variant="outline" size="xs" disabled={cancel.isPending} onClick={() => setConfirming(null)}>Keep</Button>
+      </div>
+    </div>
+  );
+  const waitingRows = renderSections ? openRows.filter(({ state }) => state === "waiting") : [];
+  const pendingRows = renderSections ? openRows.filter(({ state }) => state !== "waiting") : openRows;
+  const visibleOpen = showAllOpen ? pendingRows : pendingRows.slice(0, TODO_OPEN_VISIBLE);
   const percent = view.created > 0 ? Math.round((view.closed / view.created) * 100) : 0;
 
-  return (
-    <div className="space-y-4" data-testid="todo-panel">
-      <section aria-label="Goal" className="rounded-xl border bg-card p-3">
-        <div className="flex items-center justify-between gap-3">
-          <SectionTitle><Target className="h-3.5 w-3.5" />Goal</SectionTitle>
-          {view.created > 0 && (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="todo-progress">
-              <span className="font-mono">{view.closed}/{view.created}</span>
-              <span className="h-1.5 w-16 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin={0} aria-valuemax={view.created} aria-valuenow={view.closed}>
-                <span className="block h-full rounded-full bg-emerald-500" style={{ width: `${percent}%` }} />
-              </span>
-            </div>
-          )}
-        </div>
-        {parsed.goal
-          ? <ItemText value={parsed.goal} className="mt-2 font-medium" />
-          : <p className="mt-2 text-sm text-muted-foreground">The agent has not written a goal yet.</p>}
-        {parsed.stop && (
-          <p className="mt-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-            <span className="font-medium text-foreground/80">Stop when</span> {todoDisplayText(parsed.stop)}
-          </p>
+  const goal = (
+    <section aria-label="Goal" className="rounded-xl border bg-card p-3">
+      <div className="flex items-center justify-between gap-3">
+        <SectionTitle><Target className="h-3.5 w-3.5" />Goal</SectionTitle>
+        {view.created > 0 && (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="todo-progress">
+            <span className="font-mono">{view.closed}/{view.created}</span>
+            <span className="h-1.5 w-16 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin={0} aria-valuemax={view.created} aria-valuenow={view.closed}>
+              <span className="block h-full rounded-full bg-emerald-500" style={{ width: `${percent}%` }} />
+            </span>
+          </div>
         )}
-        <p className="mt-2 text-xs text-muted-foreground">Updated {relativeTime(document.updatedAt)}</p>
-      </section>
-
-      {view.owner.length > 0 && (() => {
-        const staged = view.owner
-          .filter((item) => !ownerSent.has(item.id) && drafts.has(item.id))
-          .map((item) => ({ item, answer: drafts.get(item.id)! }));
-        const waiting = view.owner.filter((item) => !ownerSent.has(item.id)).length;
-        return (
-        <section aria-label="Needs you" className="rounded-xl border border-amber-500/40 bg-amber-500/[0.07] p-3" data-testid="todo-owner">
-          <SectionTitle count={view.owner.length} className="text-amber-700 dark:text-amber-300"><Hand className="h-3.5 w-3.5" />Needs you</SectionTitle>
-          <ul className="mt-2 space-y-3">
-            {view.owner.map((item) => {
-              const sent = ownerSent.has(item.id);
-              const draft = drafts.get(item.id) ?? EMPTY_TODO_ANSWER;
-              const showNote = noteOpen.has(item.id) || draft.note.length > 0;
-              return (
-                <li key={item.id} data-testid={`todo-owner-${item.id}`}>
-                  <div className="flex items-start gap-2.5">
-                    <OpenGlyph task={linkedTask(item) ? tasks.get(item.task!) : undefined} />
-                    <div className="min-w-0 flex-1">
-                      <ItemText value={item.text} />
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                        <span className="font-mono">#{item.id}</span>
-                        {chipFor(item) && <TaskChip reference={item.task!} task={tasks.get(item.task!)} />}
-                      </div>
-                    </div>
-                    {sent && <span className="shrink-0 pt-0.5 text-xs text-muted-foreground">Answered</span>}
-                  </div>
-                  {!sent && (
-                    <div className="ml-6.5 mt-2 space-y-2 text-xs" role="group" aria-label={`Answer item ${item.id}`}>
-                      <div className="flex flex-wrap gap-1.5">
-                        {item.options.length > 0 ? item.options.map((option) => (
-                          <Button
-                            key={option}
-                            type="button"
-                            variant={draft.choice === option ? "default" : "outline"}
-                            size="xs"
-                            aria-pressed={draft.choice === option}
-                            onClick={() => patchDraft(item.id, { choice: draft.choice === option ? null : option, decision: null })}
-                          >
-                            {option}
-                          </Button>
-                        )) : (
-                          <>
-                            <Button type="button" variant={draft.decision === "approve" ? "default" : "outline"} size="xs" aria-pressed={draft.decision === "approve"}
-                              onClick={() => patchDraft(item.id, { decision: draft.decision === "approve" ? null : "approve" })}>
-                              Approve
-                            </Button>
-                            <Button type="button" variant={draft.decision === "decline" ? "destructive" : "outline"} size="xs" aria-pressed={draft.decision === "decline"}
-                              onClick={() => patchDraft(item.id, { decision: draft.decision === "decline" ? null : "decline" })}>
-                              Decline
-                            </Button>
-                          </>
-                        )}
-                        <Button type="button" variant="ghost" size="xs" aria-expanded={showNote} onClick={() => toggleNote(item.id)}>
-                          {item.options.length > 0 ? "Other / note" : "Note"}
-                        </Button>
-                      </div>
-                      {showNote && (
-                        <Textarea
-                          value={draft.note}
-                          onChange={(event) => patchDraft(item.id, { note: event.target.value })}
-                          placeholder={item.options.length > 0 ? "Another answer, or a note on your choice." : "Optional note for the agent."}
-                          aria-label={`Note for item ${item.id}`}
-                          className="min-h-16 bg-background"
-                        />
-                      )}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-          {waiting > 0 && (
-            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-amber-500/30 pt-2.5 text-xs" data-testid="todo-owner-submit">
-              <Button
-                type="button"
-                size="xs"
-                disabled={submit.isPending || staged.length === 0}
-                onClick={() => submit.mutate(staged)}
-              >
-                {submit.isPending ? "Sending…" : staged.length === 0 ? "Submit answers" : `Submit ${staged.length} ${staged.length === 1 ? "answer" : "answers"}`}
-              </Button>
-              {staged.length > 0 && (
-                <Button type="button" variant="ghost" size="xs" disabled={submit.isPending}
-                  onClick={() => { submit.reset(); setDrafts((current) => { const next = new Map(current); staged.forEach(({ item }) => next.delete(item.id)); return next; }); }}>
-                  Clear
-                </Button>
-              )}
-              <span className="text-muted-foreground">
-                {staged.length === 0 ? "Answer one or more items, then submit once." : `${waiting - staged.length} not answered yet. The agent is told once, when you submit.`}
-              </span>
-              {submit.isError && <p role="alert" className="w-full text-destructive">Could not send. Try again.</p>}
-            </div>
-          )}
-        </section>
-        );
-      })()}
-
-      <section aria-label="To do" className="space-y-2">
-        <SectionTitle count={view.open.length}>To do</SectionTitle>
-        {view.open.length === 0 ? (
-          <p className="rounded-xl border border-dashed px-3 py-3 text-sm text-muted-foreground">Nothing open. The agent picks the next direction from here.</p>
-        ) : (
-          <ul className="divide-y rounded-xl border bg-card">
-            {visibleOpen.map(({ item, state }) => (
-              <li key={item.id} className="px-3 py-2.5" data-testid={`todo-open-${item.id}`} data-state={state}>
+      </div>
+      {parsed.goal
+        ? <ItemText value={parsed.goal} className="mt-2 font-medium" />
+        : <p className="mt-2 text-sm text-muted-foreground">The agent has not written a goal yet.</p>}
+      {parsed.stop && (
+        <p className="mt-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          <span className="font-medium text-foreground/80">Stop when</span> {todoDisplayText(parsed.stop)}
+        </p>
+      )}
+      <p className="mt-2 text-xs text-muted-foreground">Updated {relativeTime(document.updatedAt)}</p>
+    </section>
+  );
+  const needsYou = view.owner.length > 0 && (() => {
+    const staged = view.owner
+      .filter((item) => !ownerSent.has(item.id) && drafts.has(item.id))
+      .map((item) => ({ item, answer: drafts.get(item.id)! }));
+    const waiting = view.owner.filter((item) => !ownerSent.has(item.id)).length;
+    return (
+      <section aria-label="Needs you" className="rounded-xl border border-amber-500/40 bg-amber-500/[0.07] p-3" data-testid="todo-owner">
+        <SectionTitle count={view.owner.length} className="text-amber-700 dark:text-amber-300"><Hand className="h-3.5 w-3.5" />Needs you</SectionTitle>
+        <ul className="mt-2 space-y-3">
+          {view.owner.map((item) => {
+            const sent = ownerSent.has(item.id);
+            const draft = drafts.get(item.id) ?? EMPTY_TODO_ANSWER;
+            const showNote = noteOpen.has(item.id) || draft.note.length > 0;
+            return (
+              <li key={item.id} data-testid={`todo-owner-${item.id}`}>
                 <div className="flex items-start gap-2.5">
                   <OpenGlyph task={linkedTask(item) ? tasks.get(item.task!) : undefined} />
                   <div className="min-w-0 flex-1">
-                    <ItemText value={item.text} className={cn(state === "next" && "font-medium")} />
+                    <ItemText value={item.text} />
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                       <span className="font-mono">#{item.id}</span>
-                      {state === "next" && <span className="rounded-full bg-blue-500/10 px-1.5 py-0.5 font-medium text-blue-700 dark:text-blue-300">Next</span>}
                       {chipFor(item) && <TaskChip reference={item.task!} task={tasks.get(item.task!)} />}
                     </div>
                   </div>
-                  {requested.has(item.id) ? (
-                    <span className="shrink-0 pt-0.5 text-xs text-muted-foreground">Cancel requested</span>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      className="shrink-0 text-muted-foreground hover:text-destructive"
-                      aria-expanded={confirming === item.id}
-                      onClick={() => setConfirming(confirming === item.id ? null : item.id)}
-                    >
-                      Cancel
-                    </Button>
-                  )}
+                  {sent && <span className="shrink-0 pt-0.5 text-xs text-muted-foreground">Answered</span>}
                 </div>
-                {confirming === item.id && (
-                  <div className="ml-6.5 mt-2 rounded-lg border bg-muted/40 p-2.5 text-xs" role="group" aria-label={`Cancel item ${item.id}`}>
-                    <p className="text-muted-foreground">
-                      Ask the agent to cancel this item? It stops {linkedTask(item) ? <span className="font-mono text-foreground">{item.task}</span> : "the work"} behind it and carries on with the rest.
-                    </p>
-                    {cancel.isError && <p role="alert" className="mt-1 text-destructive">Could not send the request. Try again.</p>}
-                    <div className="mt-2 flex gap-2">
-                      <Button type="button" variant="destructive" size="xs" disabled={cancel.isPending} onClick={() => cancel.mutate(item)}>
-                        {cancel.isPending ? "Sending…" : "Cancel item"}
+                {!sent && (
+                  <div className="ml-6.5 mt-2 space-y-2 text-xs" role="group" aria-label={`Answer item ${item.id}`}>
+                    <div className="flex flex-wrap gap-1.5">
+                      {item.options.length > 0 ? item.options.map((option) => (
+                        <Button
+                          key={option}
+                          type="button"
+                          variant={draft.choice === option ? "default" : "outline"}
+                          size="xs"
+                          aria-pressed={draft.choice === option}
+                          onClick={() => patchDraft(item.id, { choice: draft.choice === option ? null : option, decision: null })}
+                        >
+                          {option}
+                        </Button>
+                      )) : (
+                        <>
+                          <Button type="button" variant={draft.decision === "approve" ? "default" : "outline"} size="xs" aria-pressed={draft.decision === "approve"}
+                            onClick={() => patchDraft(item.id, { decision: draft.decision === "approve" ? null : "approve" })}>
+                            Approve
+                          </Button>
+                          <Button type="button" variant={draft.decision === "decline" ? "destructive" : "outline"} size="xs" aria-pressed={draft.decision === "decline"}
+                            onClick={() => patchDraft(item.id, { decision: draft.decision === "decline" ? null : "decline" })}>
+                            Decline
+                          </Button>
+                        </>
+                      )}
+                      <Button type="button" variant="ghost" size="xs" aria-expanded={showNote} onClick={() => toggleNote(item.id)}>
+                        {item.options.length > 0 ? "Other / note" : "Note"}
                       </Button>
-                      <Button type="button" variant="outline" size="xs" disabled={cancel.isPending} onClick={() => setConfirming(null)}>Keep</Button>
                     </div>
+                    {showNote && (
+                      <Textarea
+                        value={draft.note}
+                        onChange={(event) => patchDraft(item.id, { note: event.target.value })}
+                        placeholder={item.options.length > 0 ? "Another answer, or a note on your choice." : "Optional note for the agent."}
+                        aria-label={`Note for item ${item.id}`}
+                        className="min-h-16 bg-background"
+                      />
+                    )}
                   </div>
                 )}
               </li>
-            ))}
-          </ul>
-        )}
-        {openRows.length > TODO_OPEN_VISIBLE && (
-          <Button type="button" variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setShowAllOpen(!showAllOpen)}>
-            {showAllOpen ? "Show fewer" : `Show ${openRows.length - TODO_OPEN_VISIBLE} more`}
-          </Button>
+            );
+          })}
+        </ul>
+        {waiting > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-amber-500/30 pt-2.5 text-xs" data-testid="todo-owner-submit">
+            <Button
+              type="button"
+              size="xs"
+              disabled={submit.isPending || staged.length === 0}
+              onClick={() => submit.mutate(staged)}
+            >
+              {submit.isPending ? "Sending…" : staged.length === 0 ? "Submit answers" : `Submit ${staged.length} ${staged.length === 1 ? "answer" : "answers"}`}
+            </Button>
+            {staged.length > 0 && (
+              <Button type="button" variant="ghost" size="xs" disabled={submit.isPending}
+                onClick={() => { submit.reset(); setDrafts((current) => { const next = new Map(current); staged.forEach(({ item }) => next.delete(item.id)); return next; }); }}>
+                Clear
+              </Button>
+            )}
+            <span className="text-muted-foreground">
+              {staged.length === 0 ? "Answer one or more items, then submit once." : `${waiting - staged.length} not answered yet. The agent is told once, when you submit.`}
+            </span>
+            {submit.isError && <p role="alert" className="w-full text-destructive">Could not send. Try again.</p>}
+          </div>
         )}
       </section>
+    );
+  })();
 
+  const todo = (
+    <section aria-label="To do" className="space-y-2">
+      <SectionTitle count={pendingRows.length}>{renderSections ? "TODO" : "To do"}</SectionTitle>
+      {pendingRows.length === 0 ? (
+        <p className="rounded-xl border border-dashed px-3 py-3 text-sm text-muted-foreground">Nothing open. The agent picks the next direction from here.</p>
+      ) : (
+        <ul className="divide-y rounded-xl border bg-card">
+          {visibleOpen.map(({ item, state }) => (
+            <li key={item.id} className="px-3 py-2.5" data-testid={`todo-open-${item.id}`} data-state={state}>
+              <div className="flex items-start gap-2.5">
+                <OpenGlyph task={linkedTask(item) ? tasks.get(item.task!) : undefined} />
+                <div className="min-w-0 flex-1">
+                  <ItemText value={item.text} className={cn(state === "next" && "font-medium")} />
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    <span className="font-mono">#{item.id}</span>
+                    {state === "next" && <span className="rounded-full bg-blue-500/10 px-1.5 py-0.5 font-medium text-blue-700 dark:text-blue-300">Next</span>}
+                    {chipFor(item) && <TaskChip reference={item.task!} task={tasks.get(item.task!)} />}
+                  </div>
+                </div>
+                {cancelButton(item)}
+              </div>
+              {cancelConfirmation(item)}
+            </li>
+          ))}
+        </ul>
+      )}
+      {pendingRows.length > TODO_OPEN_VISIBLE && (
+        <Button type="button" variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setShowAllOpen(!showAllOpen)}>
+          {showAllOpen ? "Show fewer" : `Show ${pendingRows.length - TODO_OPEN_VISIBLE} more`}
+        </Button>
+      )}
+    </section>
+  );
+  const finished = (
+    <>
       {view.recent.length > 0 && (
         <section aria-label="Recently finished" className="space-y-2" data-testid="todo-recent">
           <SectionTitle>Recently finished</SectionTitle>
@@ -449,6 +472,22 @@ export function TaskTodoPanel({ issue }: { issue: Pick<Issue, "id"> & Partial<Pi
           <ul className="mt-2 divide-y rounded-xl border bg-card">{view.earlier.map((item) => <FinishedRow key={item.id} item={item} />)}</ul>
         </details>
       )}
-    </div>
+    </>
   );
+  if (renderSections) return renderSections({
+    goal, needsYou, todo, finished, notice: null,
+    workingItems: waitingRows.map(({ item }) => {
+      const task = tasks.get(linkedTask(item)!)!;
+      return { item, task, details: <div key={item.id} className="px-3 pb-2.5" data-testid={`todo-working-${item.id}`}>
+        <div className="flex items-start gap-2.5">
+          <div className="min-w-0 flex-1 text-muted-foreground">
+            {todoDisplayText(item.text) !== task.title && <ItemText value={item.text} compact />}
+          </div>
+          {cancelButton(item)}
+        </div>
+        {cancelConfirmation(item)}
+      </div> };
+    }),
+  });
+  return <div className="space-y-4" data-testid="todo-panel">{goal}{needsYou}{todo}{finished}</div>;
 }

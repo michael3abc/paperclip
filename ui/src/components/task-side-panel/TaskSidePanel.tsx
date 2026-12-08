@@ -1,4 +1,3 @@
-import { CoordinatorConversationTasksPanel } from "@/components/coordinator/CoordinatorConversationTasksPanel";
 import { useCoordinatorWorkspaceEnabled } from "@/hooks/useCoordinatorWorkspaceEnabled";
 import { TextAttachmentContext } from "@/context/TextAttachmentContext";
 import { TaskAttachmentPanel } from "./TaskAttachmentPanel";
@@ -49,8 +48,8 @@ import { fileResourcesApi } from "@/api/file-resources";
 import { IssueProperties } from "@/components/IssueProperties";
 import { PROPERTIES_PANE_HEADER_SLOT_ID } from "@/components/PropertiesPanel";
 import { WorkspaceFileBrowser } from "@/components/WorkspaceFileBrowser";
-import { AgentArtifactsPanel, AgentTasksPanel } from "@/components/chat/AgentWorkPanels";
-import { MainAgentLiveWorkPanel } from "@/components/chat/MainAgentLiveWorkPanel";
+import { AgentArtifactsPanel } from "@/components/chat/AgentWorkPanels";
+import { ConversationTasksTodoPanel } from "./ConversationTasksTodoPanel";
 import { useHostTerminalAccess } from "@/hooks/useHostTerminalAccess";
 import { hostTerminalsApi } from "@/api/host-terminals";
 import { closeHostTerminal, openHostTerminal, useHostTerminals } from "@/lib/host-terminal-store";
@@ -370,6 +369,16 @@ function TaskSidePanelForScope({
       : restored?.tabs ?? (conversationAgentId
       ? [taskPanelAgentTasksTab()]
       : issue.conversationAgentId ? [taskPanelArtifactsTab()] : [taskPanelPropertiesTab()]);
+    // Retire saved TODO tabs in conversations, keeping one Tasks tab and its selection.
+    if (conversationAgentId) {
+      const seen = new Set<string>();
+      tabs = tabs.map(tab => tab.payload.kind === "todo" ? taskPanelAgentTasksTab() : tab)
+        .filter(tab => {
+          if (seen.has(tab.id)) return false;
+          seen.add(tab.id);
+          return true;
+        });
+    }
     // A tab saved while Agent Chat was on has nothing to render without it;
     // a chat left with no tabs falls back to its Agent-Chat-off default.
     if (!conversationAgentId) {
@@ -388,7 +397,7 @@ function TaskSidePanelForScope({
     } else if (!coordinatorWorkspaceEnabled && !subtasksDismissedRef.current) {
       tabs = insertSubtasksAfterProperties(tabs);
     }
-    const requestedActive = restored?.activeTabId ?? "properties";
+    const requestedActive = conversationAgentId && restored?.activeTabId === "todo" ? "agent-tasks" : restored?.activeTabId ?? "properties";
     return {
       tabs,
       activeTabId: tabs.some((tab) => tab.id === requestedActive)
@@ -727,13 +736,12 @@ function TaskSidePanelForScope({
   const launcherSections = useMemo<SidePanelLauncherSection[]>(() => {
     const todoLauncherItem: SidePanelLauncherItem = { id: "todo", label: "TODO", description: "This agent's goal and checklist", icon: <ListTodo />, alreadyOpen: controller.tabs.some((tab) => tab.id === "todo") };
     const primary: SidePanelLauncherItem[] = conversationAgentId ? [
-      { id: "agent-tasks", label: "Tasks", description: "Tasks this agent worked on", icon: <ListChecks />, alreadyOpen: controller.tabs.some((tab) => tab.id === "agent-tasks") },
-      todoLauncherItem,
+      { id: "agent-tasks", label: "Tasks", description: "Goal, needs you, working, to do and finished", icon: <ListChecks />, alreadyOpen: controller.tabs.some((tab) => tab.id === "agent-tasks") },
       { id: "artifacts", label: "Artifacts", description: "Files this agent produced", icon: <Box />, alreadyOpen: controller.tabs.some((tab) => tab.id === "artifacts") },
       { id: "properties", label: "Properties", icon: <SlidersHorizontal />, alreadyOpen: controller.tabs.some((tab) => tab.id === "properties") },
     ] : [
       { id: "properties", label: "Properties", icon: <SlidersHorizontal />, alreadyOpen: controller.tabs.some((tab) => tab.id === "properties") },
-      // A task shows the TODO entry once its agent has written one; a chat always offers it.
+      // A standalone task offers TODO once its agent has written one.
       ...(documents.some((document) => document.key === TODO_DOCUMENT_KEY) ? [todoLauncherItem] : []),
       ...(subtasksAvailable ? [{ id: "subtasks", label: taskLabel, description: tasksTab?.hasError ? "Could not load all tasks" : `${taskCount} total`, icon: <ListTree />, alreadyOpen: controller.tabs.some((tab) => tab.id === "subtasks") }] : []),
       { id: "artifacts", label: "Artifacts", icon: <Box />, alreadyOpen: controller.tabs.some((tab) => tab.id === "artifacts") },
@@ -841,7 +849,7 @@ function TaskSidePanelForScope({
     else if (item.id === "artifacts") controller.openTab(taskPanelArtifactsTab());
     else if (item.id === "agent-tasks") controller.openTab(taskPanelAgentTasksTab());
     else if (item.id === "progress") controller.openTab(taskPanelProgressTab());
-    else if (item.id === "todo") controller.openTab(taskPanelTodoTab());
+    else if (item.id === "todo") controller.openTab(conversationAgentId ? taskPanelAgentTasksTab() : taskPanelTodoTab());
     else if (item.id === "files") {
       controller.openTab(taskPanelFilesTab());
       viewer.openBrowse();
@@ -967,23 +975,10 @@ function TaskSidePanelForScope({
     );
   } else if (activeTab.payload.kind === "progress") {
     content = <TaskProgressPanel issueRef={issue.id} />;
-  } else if (activeTab.payload.kind === "todo") {
-    content = <TaskTodoPanel issue={issue} />;
-  } else if (activeTab.payload.kind === "agent-tasks") {
-    content = conversationAgentId ? (
-      <div className="space-y-4">
-        <TaskProgressPanel issueRef={issue.id} hideEmpty />
-        <MainAgentLiveWorkPanel companyId={issue.companyId} agentId={conversationAgentId} />
-        <details open className="group" data-testid="agent-task-list">
-          <summary className="cursor-pointer select-none text-xs font-medium uppercase tracking-(--tracking-caps) text-muted-foreground">Task list</summary>
-          <div className="mt-3">
-            {coordinatorWorkspaceEnabled
-              ? <CoordinatorConversationTasksPanel conversationIssueId={issue.id} />
-              : <AgentTasksPanel companyId={issue.companyId} agentId={conversationAgentId} excludeIssueId={issue.id} />}
-          </div>
-        </details>
-      </div>
-    ) : null;
+  } else if (activeTab.payload.kind === "todo" || activeTab.payload.kind === "agent-tasks") {
+    content = conversationAgentId
+      ? <ConversationTasksTodoPanel issue={issue} agentId={conversationAgentId} coordinatorWorkspaceEnabled={coordinatorWorkspaceEnabled} />
+      : activeTab.payload.kind === "todo" ? <TaskTodoPanel issue={issue} /> : null;
   } else if (activeTab.payload.kind === "artifacts" && conversationAgentId) {
     content = (
       <div className="space-y-4">
