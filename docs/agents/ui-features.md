@@ -360,8 +360,10 @@ Agent Chat 的 Tasks 依序顯示 PROGRESS / NEEDS YOU / WORKING / TODO / RECENT
 GOAL 卡與進度條，goal 只留在文件給 agent。PROGRESS 卡只在有未結束 track 時出現在最上方；
 有進行中的 track 時 WORKING 不宣稱空閒。批次回答與取消沿用 TaskTodoPanel；WORKING 合併
 open TODO 連結的未結束任務，以及本對話建立的 in_progress 任務，按 issueId／identifier
-去重並將 in_progress 排前。WORKING 任務卡用藍色 in-progress 轉圈；blocked、in_queue、
-in_review、idle 這類在等人的狀態保留原本圖示，其他狀態的無障礙標籤為「Working (狀態)」。
+去重並將 in_progress 排前。Handoff 與精簡任務列表都包含 server 計算的 `displayStatus`。
+WORKING 卡按 `displayStatus` 顯示圖示，只有 `in_progress` 使用藍色轉圈。
+原始狀態為 `in_progress`、投影為 `todo` 時顯示靜態 TODO 圖示，標題為「Not running」。
+blocked、in_queue、in_review、idle 與 monitoring 按各自狀態顯示。
 NOW 與縮排、明確標示的 Subagent 卡在任務卡之前；同一組 live-work
 查詢在閒置時把 Last run 移到 RECENTLY FINISHED。未開始的 TODO 保留 Next／Show more。
 完成區只留 RECENTLY FINISHED 一個標題（Owner 2026-12-09）：Last run 與六小時內完成的 TODO

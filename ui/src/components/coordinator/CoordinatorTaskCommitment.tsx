@@ -11,7 +11,7 @@ import { StatusIcon } from "@/components/StatusIcon";
 import { CoordinatorRelativeTime } from "./CoordinatorRelativeTime";
 import { useCoordinatorWorkspaceEnabled } from "@/hooks/useCoordinatorWorkspaceEnabled";
 import { runtimeIdentityLabel } from "@/lib/main-agent-work";
-import { resolveTaskStatusPresentation, taskStatusIconProps } from "@/lib/task-status-presentation";
+import { taskStatusIconProps } from "@/lib/task-status-presentation";
 
 // Presentation-only memory. It contains no task text or authority, and prevents
 // revisiting a conversation from replaying its task-creation celebration.
@@ -121,20 +121,15 @@ export function CoordinatorTaskMotion({
 }
 
 
-// Statuses that still need their own glyph inside WORKING: they wait on someone, so a spinner would misstate them.
-const WORKING_KEEPS_GLYPH = new Set(["blocked", "in_queue", "in_review", "idle"]);
-
 function WorkingTaskIcon({ task }: { task: Parameters<typeof taskStatusIconProps>[0] }) {
-  const presentation = resolveTaskStatusPresentation(taskStatusIconProps(task));
-  if (WORKING_KEEPS_GLYPH.has(presentation.glyphStatus)) return <StatusIcon {...taskStatusIconProps(task)} size="lg" />;
-  const title = presentation.glyphStatus === "in_progress" ? presentation.ariaLabel : `Working (${presentation.ariaLabel})`;
-  return <StatusGlyph status="in_progress" size="lg" title={title} />;
+  const props = taskStatusIconProps(task);
+  if (task.status === "in_progress" && (!props.displayStatus || props.displayStatus === "todo")) {
+    return <StatusGlyph status="todo" size="lg" title="Not running" />;
+  }
+  return <StatusIcon {...props} size="lg" />;
 }
 
-/** A server-confirmed task identity. This is also shared by native create_task
- * handoffs, so both creation paths settle into the same card. In the conversation
- * WORKING section (`working`) the card shows the blue working spinner unless the
- * task is waiting on someone. */
+/** Server-confirmed task identity, shared by native and suggested task handoffs. */
 export function CoordinatorCreatedTaskLink({ task, createdAt, working = false }: {
   createdAt?: Date | string | null;
   working?: boolean;

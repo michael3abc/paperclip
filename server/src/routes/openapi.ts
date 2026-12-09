@@ -25,7 +25,7 @@ import {
 import { MUSE_ASSET_VERSION, museStopBoundarySchema, museDetectorCleanupAttestationSchema, createGrokInvitationSchema, configureGrokRoutineSchema, verifyGrokRoutineSchema, recoverGrokRoutineSchema, pairGrokBindingSchema, stopGrokWorkSchema, retryGrokDeliverySchema, updateFastResponseSchema } from "@paperclipai/shared";
 import { slackTestMessageSchema, slackTestMessageResultSchema, slackManagerAuthorizationSchema, slackSetupOptionsSchema, slackManagedProvisionSchema, slackManagedResultSchema, slackRegistrationSchema, slackSetupActionSchema, slackInstallAuthorizationSchema, slackRegistrationStateSchema, slackAppConfigurationSchema, slackAvatarStateSchema, slackAccountStateSchema } from "@paperclipai/shared";
 import { experimentalApiMetadata } from "./experimental-api-metadata.js";
-import { LINK_PREVIEW_BATCH_LIMIT, ATTENTION_SOURCE_KINDS } from "@paperclipai/shared";
+import { ISSUE_STATUSES, ISSUE_DISPLAY_STATUSES, LINK_PREVIEW_BATCH_LIMIT, ATTENTION_SOURCE_KINDS } from "@paperclipai/shared";
 import { agentCaseHandoffSchema, caseWorkflowDocumentTextSchema, doneCaseHandoffSchema, createWorkflowSchema, updateWorkflowSchema, listWorkflowsSchema, readWorkflowQuerySchema } from "@paperclipai/shared";
 import {
   experimentalApiDocs,
@@ -9444,7 +9444,7 @@ registry.registerPath({
   tags: ["issues"],
   summary: "List tasks created from your conversation",
   description:
-    "Requires a board user who owns the conversation and has current issue read access. Returns a ConversationTaskHandoffPage for the current conversation session, newest first, omitting tasks the user can no longer read. Each runtimeIdentity contains basis (run/configured/unknown), runId, harness, model and billingRoute (nullable), plus routeDescription (nullable): the CC Pocket subscription-first route, its reason and the expected subscription return, from the latest invocation only. It uses only that task's latest run invocation/usage evidence, or explicitly labelled current assignment settings before execution; unavailable historical values remain null. Accepts only cursor and limit; the default page size is 40. This read does not create tasks or wake agents.",
+    "Requires a board user who owns the conversation and has current issue read access. Returns a ConversationTaskHandoffPage for the current conversation session, newest first, omitting tasks the user can no longer read. Each item includes canonical status and server-projected displayStatus, which reflects live execution. Each runtimeIdentity contains basis (run/configured/unknown), runId, harness, model and billingRoute (nullable), plus routeDescription (nullable): the CC Pocket subscription-first route, its reason and the expected subscription return, from the latest invocation only. It uses only that task's latest run invocation/usage evidence, or explicitly labelled current assignment settings before execution; unavailable historical values remain null. Accepts only cursor and limit; the default page size is 40. This read does not create tasks or wake agents.",
   request: {
     params: z.object({ id: z.string() }),
     query: z.object({
@@ -9453,7 +9453,29 @@ registry.registerPath({
     }).strict(),
   },
   responses: {
-    200: r.ok(),
+    200: r.ok(z.object({
+      items: z.array(z.object({
+        id: z.string(),
+        issueId: z.uuid(),
+        identifier: z.string().nullable(),
+        title: z.string(),
+        status: z.enum(ISSUE_STATUSES),
+        displayStatus: z.enum(ISSUE_DISPLAY_STATUSES),
+        createdAt: z.iso.datetime(),
+        sourceRunId: z.uuid().nullable(),
+        suggestionInteractionId: z.uuid().nullable(),
+        completionReportCommentId: z.uuid().nullable().optional(),
+        runtimeIdentity: z.object({
+          basis: z.enum(["run", "configured", "unknown"]),
+          runId: z.uuid().nullable(),
+          harness: z.string().nullable(),
+          model: z.string().nullable(),
+          billingRoute: z.string().nullable(),
+          routeDescription: z.string().nullable().optional(),
+        }).optional(),
+      })),
+      nextCursor: z.string().nullable(),
+    })),
     400: r.badRequest,
     401: r.unauthorized,
     403: r.forbidden,

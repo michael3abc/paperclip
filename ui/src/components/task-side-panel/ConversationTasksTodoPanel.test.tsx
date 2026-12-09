@@ -37,8 +37,8 @@ const items = [
   { id: 7, text: "Settled link stays queued", status: "open", task: "HOM-3" },
 ];
 const body = (rows = items) => [{ type: "todo", v: 1, goal: "Deliver the prototype", stop: "Checks pass", nextId: 20 }, ...rows].map(value => JSON.stringify(value)).join("\n");
-function handoff(id: number, status: string) {
-  return { id: `handoff-${id}`, issueId: `task-${id}`, identifier: `HOM-${id}`, title: `Task ${id}`, status, createdAt: now.toISOString() } as ConversationTaskHandoff;
+function handoff(id: number, status: ConversationTaskHandoff["status"]) {
+  return { id: `handoff-${id}`, issueId: `task-${id}`, identifier: `HOM-${id}`, title: `Task ${id}`, status, displayStatus: status, createdAt: now.toISOString() } as ConversationTaskHandoff;
 }
 let root: Root;
 let host: HTMLDivElement;
@@ -102,13 +102,21 @@ describe("ConversationTasksTodoPanel", () => {
     expect(finished().textContent).not.toContain("Nothing finished recently.");
   });
 
+  it("shows a static Not running glyph for a handoff awaiting Retry", async () => {
+    fixture.handoffs = [handoff(2, "in_progress"), { ...handoff(5, "in_progress"), displayStatus: "todo" }];
+    await render();
+    const glyph = working().querySelector('a[href="/issues/HOM-5"] svg[role="img"]');
+    expect(glyph?.getAttribute("aria-label")).toBe("Not running");
+    expect(glyph?.getAttribute("class")).not.toContain("animate-spin");
+  });
+
   it.each([
-    ["todo", "Working (Todo)", true, {}],
-    ["in_progress", "Working (Monitoring)", true, { displayStatus: "monitoring" }],
+    ["todo", "Todo", false, {}],
+    ["in_progress", "Monitoring", false, { displayStatus: "monitoring" }],
     ["in_review", "In Review", false, {}],
     ["in_review", "Idle", false, { externalConversationState: "waiting" }],
     ["blocked", "Blocked", false, {}],
-  ])("shows a %s task in WORKING as %s (spinner=%s)", async (status, label, spins, extra) => {
+  ] as const)("shows a %s task in WORKING as %s (spinner=%s)", async (status, label, spins, extra) => {
     fixture.handoffs = [];
     fixture.get.mockImplementation(async (ref: string) => ref === "HOM-3" ? { ...handoff(3, "done"), id: "task-3" } : { ...handoff(1, status), ...extra, id: "task-1" });
     await render();

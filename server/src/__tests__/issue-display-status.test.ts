@@ -61,6 +61,10 @@ describeEmbeddedPostgres("Execution-backed task presentation", () => {
       payload: { version: 1, prompt: "Authorize the connection" } }).returning();
     const app = routeApp(ctx.db, f.actor, issueRoutes);
     expect((await request(app).get(`/api/issues/${f.issueId}`).expect(200)).body).toMatchObject({ status: "in_progress", displayStatus: "in_review" });
+    for (const view of ["compact", "index", "rows"]) {
+      const list = await request(app).get(`/api/companies/${f.companyId}/issues?view=${view}`).expect(200);
+      expect(list.body).toMatchObject([{ id: f.issueId, status: "in_progress", displayStatus: "in_review" }]);
+    }
     const summary = await request(app).get(`/api/companies/${f.companyId}/issues/summaries?ids=${f.issueId}`).expect(200);
     expect(summary.body[0]).toMatchObject({ displayStatus: "in_review" });
     const result = await companySearchService(ctx.db).search(f.companyId, companySearchQuerySchema.parse({ q: "deployment", displayStatus: "in_review" }));

@@ -29,7 +29,8 @@ import { RUNNER_REVISION_MISMATCH_CODE } from "../runner-revision-mismatch.js";
 import { recoveryRunContextColumn, recoveryRunVersionColumn } from "./run-context-read.js";
 import { recoveryRunResultColumn } from "./run-result-read.js";
 import { readLegacyDispositionSource } from "./legacy-disposition-read.js";
-import { findRetrySupersedingInput } from "../automatic-retry-authority.js";
+import { findRetrySupersedingInput, withUndeliveredWorkerInstructions } from "../automatic-retry-authority.js";
+import { maybePostWorkerTaskStalledNotice } from "./worker-task-stalled-notice.js";
 import { isAgentAwaitingSetup } from "../../modules/agent-lifecycle/index.js";
 import { onboardingFirstTaskAwaitingUserSql } from "./onboarding-first-task-wait.js";
 import { isAiAuthenticationBlocked } from "../ai-auth-failure.js";
@@ -3489,7 +3490,11 @@ export function recoveryService(
     const sourceRun = input.latestRun?.id ? await db.select()
       .from(heartbeatRuns).where(and(eq(heartbeatRuns.id, input.latestRun.id), eq(heartbeatRuns.companyId, input.issue.companyId)))
       .limit(1).then(rows => rows[0]) : null;
-    if (sourceRun && await findRetrySupersedingInput(db, sourceRun)) return null;
+    if (sourceRun && (await findRetrySupersedingInput(db, sourceRun)).supersedingCommentId) {
+      await maybePostWorkerTaskStalledNotice(db, { companyId: input.issue.companyId, issueId: input.issue.id,
+        run: sourceRun, errorCode: "retry_input_superseded" });
+      return null;
+    }
     const timing = dispositionRepairDelayMs(input.attempt, input.fingerprint);
     const now = new Date();
     const retryAt = new Date(now.getTime() + timing.delayMs);
@@ -3572,7 +3577,12 @@ export function recoveryService(
             const [currentSource] = sourceRun ? await tx.select().from(heartbeatRuns).where(and(
               eq(heartbeatRuns.id, sourceRun.id), eq(heartbeatRuns.companyId, input.issue.companyId),
             )).limit(1) : [];
-            if (currentSource && await findRetrySupersedingInput(tx as unknown as Db, currentSource)) return null;
+            const retryInput = currentSource ? await findRetrySupersedingInput(tx as unknown as Db, currentSource) : null;
+            if (currentSource && retryInput?.supersedingCommentId) {
+              await maybePostWorkerTaskStalledNotice(tx as unknown as Db, { companyId: input.issue.companyId,
+                issueId: input.issue.id, run: currentSource, errorCode: "retry_input_superseded" });
+              return null;
+            }
             await notifyScheduledRetryDispatch(tx, { companyId: input.issue.companyId, issueId: input.issue.id });
             const wakeup = await tx
               .insert(agentWakeupRequests)
@@ -3615,7 +3625,7 @@ export function recoveryService(
                 scheduledRetryAttempt: input.attempt,
                 scheduledRetryReason: ISSUE_DISPOSITION_REPAIR_RETRY_REASON,
                 responsibleUserId: sourceRun?.responsibleUserId ?? null,
-                contextSnapshot: context,
+                contextSnapshot: retryInput ? withUndeliveredWorkerInstructions(context, retryInput.undeliveredInstructionIds) : context,
                 updatedAt: now,
               })
               .returning()
@@ -4117,7 +4127,11 @@ export function recoveryService(
     }
     // Inspect the original successful source, never the repair's prepared
     // envelope, which may already contain later comments as task history.
-    if (await findRetrySupersedingInput(db, run)) return { kind: "skip" as const, reason: "retry_input_superseded" };
+    if ((await findRetrySupersedingInput(db, run)).supersedingCommentId) {
+      if (!dispatchRunId) await maybePostWorkerTaskStalledNotice(db, { companyId: issue.companyId,
+        issueId: issue.id, run, errorCode: "retry_input_superseded" });
+      return { kind: "skip" as const, reason: "retry_input_superseded" };
+    }
     const [agent, pause, budget, stop, active, routine, goal, latest, durableWait, workspaceChildren] = await Promise.all([
       getAgent(run.agentId),
       isAutomaticRecoverySuppressedByPauseHold(db, issue.companyId, issue.id, treeControlSvc),

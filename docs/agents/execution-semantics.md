@@ -239,6 +239,25 @@ retain the fork failure scheduler and never restore automatic blocked recovery.
 - New human or project-main input supersedes automatic retry of a failed
   predecessor. Fresh explicit comments keep their own input receipt and never merge
   into a retry/continuation envelope. Save comments and reopen under the issue lock.
+  A `worker_instruction` receipt belongs to the comment with the same ID.
+  Receipts on the same company/task/worker retry lineage are inputs already
+  assigned to that lineage. An acknowledged instruction is excluded from the
+  superseding check. Rejected, uncertain or still-sending instructions are also
+  excluded and travel in the retry's `wakeCommentIds` and `commentIds`.
+- An automatic `retry_input_superseded` or `retry_source_cancelled` denial
+  describes a past admission check. Each new attempt checks for independent
+  input again and walks through those denials to any actual Stop or other
+  authority-revoking gate. Explicit task-control attribution, Owner Stop,
+  cancel and pause retain their existing authority.
+- A main-dispatched worker task in `todo` or `in_progress` can notify the main
+  after a non-operator automatic continuation refusal leaves no queued or running
+  run, or after the fifth transient failure. Paperclip saves one system notice
+  and one `worker_task_stalled` wake receipt in the main's current Chat, using the
+  current handoff or the creating project main. The receipt key identifies the
+  source task, error code and episode. Another provider attempt opens a new
+  refusal episode and success resets transient-streak notices. The wake uses
+  ordinary Chat admission, including pause and input checks. The notice leaves
+  task disposition to the main and the existing retry policy.
 - A board actor or the task project's main may supersede an issue-bound automatic
   retry with an explicit assignee/status change while it is `scheduled_retry` or
   `queued`. Cancel that retry with a status guard and release its execution lock

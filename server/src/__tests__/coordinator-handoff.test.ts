@@ -518,6 +518,20 @@ const support = externalDatabase ? { supported: true } : await getEmbeddedPostgr
     }
   });
 
+  it("projects the live state of an in-progress worker handoff", async () => {
+    const f = await seed();
+    const { task } = await f.handoff();
+    const [worker] = await db.insert(agents).values({ companyId: f.companyId, name: "Worker", status: "idle" }).returning();
+    await db.update(issues).set({ status: "in_progress", assigneeAgentId: worker.id }).where(eq(issues.id, task.id));
+    const service = conversationDecisionReceiptsService(db);
+    const read = () => service.listCreatedTasks(f.companyId, f.conversationId, {
+      actor: { type: "board", userId: f.userId, source: "session", ignoreInstanceAdmin: true }, userId: f.userId,
+    });
+    expect((await read()).items).toMatchObject([{ issueId: task.id, status: "in_progress", displayStatus: "todo" }]);
+    await db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: worker.id, issueId: task.id, scopeKind: "issue", status: "queued" });
+    expect((await read()).items).toMatchObject([{ issueId: task.id, status: "in_progress", displayStatus: "in_progress" }]);
+  });
+
   async function attach(f: Awaited<ReturnType<typeof seed>>, taskId: string) {
     const assetId = randomUUID(), attachmentId = randomUUID(), sha256 = "a".repeat(64);
     await db.insert(assets).values({ id: assetId, companyId: f.companyId, provider: "local_disk", objectKey: assetId,

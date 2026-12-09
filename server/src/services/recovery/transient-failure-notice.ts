@@ -6,6 +6,7 @@
 import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { heartbeatRuns, issueComments, type Db } from "@paperclipai/db";
 import { logger } from "../../middleware/logger.js";
+import { maybePostWorkerTaskStalledNotice } from "./worker-task-stalled-notice.js";
 import { issueService } from "../issues.js";
 import { keyValueRow, runLinkRow, systemNoticePresentation } from "./notice-format.js";
 import {
@@ -62,6 +63,7 @@ export async function maybePostTransientFailureStreakNotice(db: Db, input: {
   consecutiveFailures: number;
 }): Promise<boolean> {
   if (!input.issueId || input.consecutiveFailures !== TRANSIENT_FAILURE_NOTICE_THRESHOLD) return false;
+  await maybePostWorkerTaskStalledNotice(db, { ...input, errorCode: input.run.errorCode ?? "unknown", transientStreak: true });
   const key = transientFailureNoticeKey(input.run.errorCode);
   try {
     if (await hasStreakNotice(db, { companyId: input.companyId, issueId: input.issueId, key })) return false;

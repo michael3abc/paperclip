@@ -1,3 +1,4 @@
+import { maybePostWorkerTaskStalledNotice } from "../../../services/recovery/worker-task-stalled-notice.js";
 import { runCommentIds, readQueuedRunInputAuthority, readQueuedRunInputInvalidity, readValidCarrierInputsForRecovery } from "../../../services/issue-queued-comment-authority.js";
 import { notifyExecutionRunWork } from "../../../services/execution-control-notifications.js";
 import { notifyDeferredExecutionWork, notifyDeferredWakesForIssue } from "../../../services/deferred-execution-notifications.js";
@@ -10,7 +11,7 @@ import { queuedCommentIdsFromRunContext, withQueuedCommentIdsInRunContext, withQ
 import { notifyExternalAgentSettlement } from "../../external-agents/index.js";
 import { notifyUnsafeWorkspaceExportRecovery } from "../../../services/unsafe-workspace-export-notifications.js";
 import { notifyCancelledWorkspacePreservation } from "../../../services/cancelled-workspace-preservation-notifications.js";
-import { cancelledRunRejectsAutomaticRetry, findRetrySupersedingInput, findCancelledRetryAncestor } from "../../../services/automatic-retry-authority.js";
+import { cancelledRunRejectsAutomaticRetry, findRetrySupersedingInput, findCancelledRetryAncestor, withUndeliveredWorkerInstructions } from "../../../services/automatic-retry-authority.js";
 import { notifyInstructionCollection } from "../../../services/instruction-collection-notifications.js";
 import { notifyScheduledRetryCancellation } from "../../../services/scheduled-retry-cancellation-notifications.js";
 import { readClaimedNativeStopRecovery } from "../../../services/native-runtime/native-cancellation-request.js";
@@ -437,7 +438,8 @@ export function createPostgresRunDispatchAdapter(
       )).limit(1);
       facts.cancelledRetrySourceId = retrySource ? await findCancelledRetryAncestor(dbOrTx, retrySource) : null;
       if (facts.cancelledRetrySourceId) return { agentFound: true, facts };
-      facts.supersedingInputCommentId = retrySource ? await findRetrySupersedingInput(dbOrTx, retrySource) : null;
+      const retryInput = retrySource ? await findRetrySupersedingInput(dbOrTx, retrySource) : null;
+      facts.supersedingInputCommentId = retryInput?.supersedingCommentId ?? null;
       if (facts.supersedingInputCommentId) return { agentFound: true, facts };
     }
 
@@ -965,6 +967,8 @@ export function createPostgresRunDispatchAdapter(
       },
     });
 
+    await maybePostWorkerTaskStalledNotice(tx, { companyId: row.companyId, issueId: input.issueId, run: row,
+      errorCode: input.errorCode, sourceRunId: readNonEmptyString(input.details.sourceRunId) });
     return { applied: true, run: row };
   }
 
@@ -1484,12 +1488,16 @@ export function createPostgresRunDispatchAdapter(
         reason: "An earlier execution in this retry chain was cancelled; fresh input requires its own admission.",
         details: { issueId, sourceRunId: cancelledAncestorId },
       } };
-      const supersedingCommentId = retrySource ? await findRetrySupersedingInput(tx, retrySource) : null;
+      const retryInput = retrySource ? await findRetrySupersedingInput(tx, retrySource) : null;
+      const supersedingCommentId = retryInput?.supersedingCommentId;
       if (supersedingCommentId) return { issueId, facts: null, executionBlocker: null, decision: { stale: true as const,
         errorCode: "retry_input_superseded" as const,
         reason: "A newer independent input owns its own admission; the previous input cannot be replayed.",
         details: { issueId, sourceRunId: retrySourceId, supersedingCommentId },
       } };
+      if (retryInput && run.status === "queued" && !run.startedAt) {
+        run.contextSnapshot = withUndeliveredWorkerInstructions(contextSnapshot, retryInput.undeliveredInstructionIds);
+      }
     }
     const inputAuthority = await readQueuedRunInputAuthority(tx, run, issueId);
     if (inputAuthority.state === "invalid") return {
@@ -1634,6 +1642,7 @@ export function createPostgresRunDispatchAdapter(
           ? cancelStaleRunInTx(tx, run, issueId, invalidInputDecision(issueId, invalid.reason), input.expectedStatus, input.now)
           : { outcome: "not_stale" as const };
       }
+      const previousContext = run.contextSnapshot;
       const { issueId, facts, decision, executionBlocker } = await decideCurrentRunStaleness(tx, run, input.now, publications);
       if (!decision.stale || !issueId) {
         if (input.expectedStatus === "queued" && facts?.isInteractionWake) {
@@ -1646,6 +1655,12 @@ export function createPostgresRunDispatchAdapter(
               aiConnectionNonAssigneeCommentWake: facts.issueAssigneeAgentId !== run.agentId,
             },
           }).where(and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.companyId, run.companyId)));
+        }
+        if (run.contextSnapshot && run.contextSnapshot !== previousContext) {
+          await tx.update(heartbeatRuns).set({ contextSnapshot: run.contextSnapshot }).where(and(
+            eq(heartbeatRuns.companyId, run.companyId), eq(heartbeatRuns.id, run.id),
+          ));
+          return { outcome: "not_stale" as const, contextSnapshot: run.contextSnapshot };
         }
         return { outcome: "not_stale" as const };
       }
@@ -1663,7 +1678,13 @@ export function createPostgresRunDispatchAdapter(
         if (deferred) return deferred;
       }
       const cancelled = await cancelStaleRunInTx(tx, run, issueId, decision, input.expectedStatus, input.now);
-      if (cancelled.outcome === "cancelled" && executionBlocker) await settleOlderRunHold(tx, run, issueId, executionBlocker, input.now);
+      if (cancelled.outcome === "cancelled") {
+        if (executionBlocker) await settleOlderRunHold(tx, run, issueId, executionBlocker, input.now);
+        if (run.retryOfRunId || run.contextSnapshot?.retryOfRunId || run.contextSnapshot?.dispositionRepairSourceRunId) {
+          await maybePostWorkerTaskStalledNotice(tx, { companyId: run.companyId, issueId, run,
+            errorCode: decision.errorCode, sourceRunId: readNonEmptyString(parseObject(decision.details).sourceRunId) });
+        }
+      }
       return cancelled;
     };
 
