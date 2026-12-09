@@ -23,6 +23,7 @@ import { agentRouteRef, cn } from "@/lib/utils";
 import { agentDetailHref } from "@/pages/agent-detail-navigation";
 import { useStreamlinedTaskChatPresentation } from "./presentation-mode";
 import { MarkdownBody } from "@/components/MarkdownBody";
+import { chatReplayContent } from "@/lib/analytics/privacy";
 import {
   ImageGalleryModal,
   type GalleryMediaItem,
@@ -57,6 +58,8 @@ import { safeNavigableUrl } from "@/lib/safe-url";
 
 interface TaskChatBubbleProps {
   item: TaskChatMessageItem;
+  /** The text on screen is not whole yet (it is still typing), so replays mask it. */
+  replayPartial?: boolean;
   /** Requeues a blocked task after a no-live-execution-path recovery notice. */
   onTryAgainNoLiveExecutionPath?: () => Promise<void> | void;
   tryAgainNoLiveExecutionPathPending?: boolean;
@@ -157,9 +160,11 @@ function uniqueAttachmentRefs(refs: AttachmentRef[]): AttachmentRef[] {
   );
 }
 
-export function TaskChatMessageBody({ item, text = item.text, testId, onImageClick, children }: {
+export function TaskChatMessageBody({ item, text = item.text, testId, onImageClick, replayPartial = false, children }: {
   item: TaskChatMessageItem;
   text?: string;
+  /** The text on screen is not whole yet, so replays mask it (see `chatReplayContent`). */
+  replayPartial?: boolean;
   testId?: string;
   onImageClick?: (src: string) => void;
   children?: ReactNode;
@@ -181,7 +186,8 @@ export function TaskChatMessageBody({ item, text = item.text, testId, onImageCli
       )}
     >
       <MarkdownBody className={cn("paperclip-chat-markdown", ownMessage && "paperclip-markdown-on-accent")}
-        softBreaks linkIssueReferences onImageClick={onImageClick}>
+        softBreaks linkIssueReferences onImageClick={onImageClick}
+        replayContent={chatReplayContent({ sourceChannel: item.sourceChannel, partial: replayPartial || item.streaming })}>
         {text}
       </MarkdownBody>
       {children}
@@ -203,6 +209,7 @@ function TaskChatBubbleContent({
   attachments = [],
   onTryAgainNoLiveExecutionPath,
   tryAgainNoLiveExecutionPathPending,
+  replayPartial = false,
 }: TaskChatBubbleProps) {
   const readRef = useAgentChatRead(item.id, item.createdAtIso, item.author === "agent" && !item.optimistic);
   const streamlined = useStreamlinedTaskChatPresentation();
@@ -337,7 +344,7 @@ function TaskChatBubbleContent({
         />
       ) : null}
       {bodyText.length > 0 ? (
-        <TaskChatMessageBody item={item} text={bodyText} onImageClick={openImage}>
+        <TaskChatMessageBody item={item} text={bodyText} onImageClick={openImage} replayPartial={replayPartial}>
           <StandaloneSchemaBlockList markdown={item.text} schemaBlocks={item.schemaBlocks} />
           <CommentKvLabelsBar kvLabels={item.kvLabels} />
         </TaskChatMessageBody>
@@ -467,7 +474,7 @@ function TaskChatBubbleContent({
       {item.unexecutedToolCallText ? <UnexecutedToolCallNotice notice={item.unexecutedToolCallText}
         raw={item.text.slice(item.unexecutedToolCallText.start)} /> : null}
       {item.optimistic ? (
-        <span className="flex items-center gap-1 px-1 text-(length:--text-micro) text-muted-foreground">
+        <span className="flex min-h-7 items-center gap-1 px-1 text-(length:--text-micro) text-muted-foreground">
           <span>{item.optimistic === "queued" ? "Queued" : "Sending…"}</span>
           {item.optimistic === "queued" ? queuedAction : null}
         </span>

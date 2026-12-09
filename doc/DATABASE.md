@@ -2,6 +2,9 @@
 
 How to run Paperclip against PostgreSQL, change the schema, and write migrations.
 
+HOM-1177 adds no migrations. The packages/db tree and 536-entry journal match
+HOM-1137 at `da08fa7669`, so the existing empty and 532→536 qualification applies.
+
 HOM-1137 retains upstream `0521_clear_gargoyle` and `0522_shallow_luke_cage`.
 The fifteen fork migrations move from 0521–0535 to 0523–0537 with identical SQL
 and journal `when`. The top-level registry includes upstream 0519–0522 and fork

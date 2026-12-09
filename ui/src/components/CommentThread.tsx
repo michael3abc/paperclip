@@ -1,7 +1,7 @@
 import { CommentNonDeliveryNotice } from "./CommentNonDeliveryNotice";
 import { UnexecutedToolCallNotice } from "./UnexecutedToolCallNotice";
 import { AgentIdentity } from "./AgentIdentity";
-import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
+import { ANALYTICS_MASK_CLASS, chatReplayContent } from "@/lib/analytics/privacy";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { memo, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -424,7 +424,8 @@ function CommentCard({
         <div className="text-sm italic text-muted-foreground">Comment deleted</div>
       ) : (
         <>
-          <MarkdownBody className="text-sm" softBreaks externalReferences={externalReferences}>{comment.metadata?.unexecutedToolCallText
+          <MarkdownBody className="text-sm" softBreaks externalReferences={externalReferences}
+            replayContent={chatReplayContent({ sourceChannel: comment.metadata?.sourceChannel, partial: Boolean(comment.metadata?.unexecutedToolCallText) })}>{comment.metadata?.unexecutedToolCallText
             ? comment.body.slice(0, comment.metadata.unexecutedToolCallText.start) : comment.body}</MarkdownBody>
           {comment.metadata?.unexecutedToolCallText ? <UnexecutedToolCallNotice notice={comment.metadata.unexecutedToolCallText}
             raw={comment.body.slice(comment.metadata.unexecutedToolCallText.start)} /> : null}

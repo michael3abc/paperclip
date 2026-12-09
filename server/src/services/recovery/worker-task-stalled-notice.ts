@@ -38,7 +38,7 @@ export async function maybePostWorkerTaskStalledNotice(db: Db, input: StallInput
   const { companyId, issueId, errorCode } = input;
   if (!issueId || !isUuidLike(issueId) || INTENTIONAL_REFUSALS.has(errorCode)) return;
   try {
-    await db.transaction(async transaction => {
+    return await db.transaction(async transaction => {
       const tx = transaction as unknown as Db;
       const [issue] = await tx.select().from(issues).where(and(
         eq(issues.companyId, companyId), eq(issues.id, issueId),
@@ -137,6 +137,7 @@ export async function maybePostWorkerTaskStalledNotice(db: Db, input: StallInput
             wakeCommentId: commentId, wakeCommentIds: [commentId], responsibleUserId: conversation.conversationUserId } },
       }).returning({ id: agentWakeupRequests.id });
       await notifyDeferredExecutionWork(tx, { companyId, requestId: wake.id });
+      return true;
     });
   } catch (err) {
     logger.warn({ err, issueId, runId: input.run.id, errorCode }, "worker stall notice could not be saved");

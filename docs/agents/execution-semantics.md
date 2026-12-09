@@ -202,6 +202,15 @@ failures, and one notice is allowed after an hour open.
 
 ## Inactivity
 
+A native worker task still in progress after an unproductive successful run can
+automatically continue after 30 minutes of inactivity by default. The two-attempt
+episode uses exponential idle backoff and the shared automatic-run allowance.
+Durable waits, such as an LRH wait or a pending interaction, are checked in the
+candidate read and again under the issue lock. Disposition repair owns its saved
+2/5-attempt episode, including exhaustion. Main Chat, Owner Stop, cancel and
+pause remain authoritative. Exhaustion uses the existing worker stall notice
+with its one-notice receipt and delivery recheck. The task remains in progress.
+
 30 minutes without any new run event: the adapter interrupts and fails the run with
 `inactivity_timeout` (transient). As a fallback the server cancels any run silent for
 35 minutes, which also frees its PM slot. Output-silence watchdog signals are

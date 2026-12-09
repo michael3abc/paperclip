@@ -10,6 +10,8 @@ import { createRunDispatch, isResolvedInteractionContinuationWakeContext, type P
 import { createPostgresWakeQueueAdapter } from "../../modules/wake-queue/adapters/postgres.js";
 import { createReleaseIssueExecution } from "../../modules/wake-queue/application/use-cases.js";
 import { evaluateAgentInvokabilityFromDb } from "../agent-invokability.js";
+import { recoveryService } from "../recovery/service.js";
+import { STRANDED_SUCCEEDED_IN_PROGRESS_SOURCE } from "../recovery/stranded-succeeded-in-progress.js";
 import * as legacy from "../heartbeat.js";
 import { createHeartbeatRunState } from "./run-state.js";
 import { pendingCaseHandoffForRun } from "./case-handoff-lifecycle.js";
@@ -743,6 +745,48 @@ describePostgres("heartbeat retry module database wiring", () => {
       conversationId: chat.id, agentId: main.id, sessionGeneration: chat.conversationSessionGeneration });
     return { main, chat };
   }
+
+  it("HOM-1177 continues a stranded success twice and posts one existing main Chat notice", async () => {
+    const { run, agent, issue } = await fixture();
+    const { main, chat } = await mainChat(run);
+    const first = new Date(Date.now() - 8 * 60 * 60_000);
+    await db.update(heartbeatRuns).set({
+      status: "succeeded", runtimeMode: "native", nativeIssueId: issue.id,
+      errorCode: null, resultJson: {}, createdAt: first, finishedAt: first,
+    }).where(eq(heartbeatRuns.id, run.id));
+    await db.update(issues).set({ executionRunId: null, checkoutRunId: null, updatedAt: first })
+      .where(eq(issues.id, issue.id));
+
+    const enqueueWakeup = vi.fn<Parameters<typeof recoveryService>[1]["enqueueWakeup"]>(async (agentId, options) => {
+      expect(agentId).toBe(agent.id);
+      expect(options?.contextSnapshot?.source).toBe(STRANDED_SUCCEEDED_IN_PROGRESS_SOURCE);
+      const at = new Date(first.getTime() + Number(options?.contextSnapshot?.strandedSucceededAttempt) * 60 * 60_000);
+      const [successor] = await db.insert(heartbeatRuns).values({
+        companyId: run.companyId, agentId, runtimeMode: "native", status: "succeeded",
+        issueId: issue.id, nativeIssueId: issue.id, scopeKind: "issue", contextSnapshot: options?.contextSnapshot,
+        createdAt: at, finishedAt: at, startedAt: at,
+      }).returning();
+      return successor!;
+    });
+    const recovery = recoveryService(db, { enqueueWakeup });
+    const sweep = () => recovery.reconcileStrandedAssignedIssues({
+      companyId: run.companyId, issueId: issue.id, skipRelatedRecovery: true,
+    });
+
+    expect(await sweep()).toMatchObject({ continuationRequeued: 1, escalated: 0 });
+    expect(await sweep()).toMatchObject({ continuationRequeued: 1, escalated: 0 });
+    expect(await sweep()).toMatchObject({ continuationRequeued: 0, escalated: 1 });
+    expect(await sweep()).toMatchObject({ continuationRequeued: 0, escalated: 0 });
+    expect(enqueueWakeup).toHaveBeenCalledTimes(2);
+    expect(enqueueWakeup.mock.calls.map(([, options]) => options?.contextSnapshot?.strandedSucceededAttempt))
+      .toEqual([1, 2]);
+    expect(await db.select().from(issueComments).where(eq(issueComments.issueId, chat.id)))
+      .toEqual([expect.objectContaining({ body: expect.stringContaining("stranded_succeeded_attempts_exhausted") })]);
+    expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, main.id)))
+      .toEqual([expect.objectContaining({ reason: "worker_task_stalled" })]);
+    const [task] = await db.select().from(issues).where(eq(issues.id, issue.id));
+    expect(task).toMatchObject({ status: "in_progress", assigneeAgentId: agent.id });
+  });
 
   it.each(["acknowledged", "rejected", "uncertain", "sending"] as const)(
     "HOM-1145 retries inactivity after a %s worker instruction receipt", async deliveryStatus => {

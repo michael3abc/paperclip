@@ -1,5 +1,6 @@
 import { maybePostWorkerTaskStalledNotice, readWorkerTaskStallNoticeState, settleResolvedWorkerStallNotice,
   WORKER_TASK_STALLED_WAKE_REASON } from "../recovery/worker-task-stalled-notice.js";
+import { canRecoverStrandedSucceeded, STRANDED_SUCCEEDED_IN_PROGRESS_SOURCE } from "../recovery/stranded-succeeded-in-progress.js";
 import { readOwnerRetryInput } from "../owner-retry-input.js";
 import { liftTaskRetryInterruptionBlock } from "../interruption-block-release.js";
 import { loadBridgeWorkerCapacity } from "./bridge-worker-routing.js";
@@ -4143,6 +4144,11 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           // Under the issue lock, so overlapping sweeps cannot both continue
           // the same run. A skipped, failed or cancelled wake is no successor.
           const successorRunId = issueStateGuard?.withoutSuccessorOfRunId;
+          if (source === "automation" && opts.requestedByActorType === "system" &&
+              enrichedContextSnapshot.source === STRANDED_SUCCEEDED_IN_PROGRESS_SOURCE &&
+              (!successorRunId || !await canRecoverStrandedSucceeded(tx as unknown as Db, issue, successorRunId))) {
+            return { kind: "skipped" as const };
+          }
           if (successorRunId && (
             await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
               eq(heartbeatRuns.companyId, issue.companyId), eq(heartbeatRuns.retryOfRunId, successorRunId),

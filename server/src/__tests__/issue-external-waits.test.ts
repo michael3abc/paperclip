@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 import { eq } from "drizzle-orm";
-import { authUsers, agents, agentWakeupRequests, companies, createDb, heartbeatRuns, issueComments, issues } from "@paperclipai/db";
+import { authUsers, agents, agentWakeupRequests, companies, createDb, heartbeatRuns, issueComments, issueRecoveryActions, issues } from "@paperclipai/db";
 import { recoveryPostgresSupport, startRecoveryPostgres } from "./helpers/recovery-postgres.js";
 import { issueExternalWaitService } from "../services/issue-external-waits.js";
 import { hasIssueExternalWait } from "../services/issue-external-wait-path.js";
@@ -83,6 +83,71 @@ suite("LRH external waits", () => {
     const queue = createHeartbeatQueue(db, deps);
     return { ...f, queue, deps, svc: issueExternalWaitService(db, queue.trackWakeup) };
   }
+  async function seedStrandedSuccess(f: Awaited<ReturnType<typeof fixture>>) {
+    const at = new Date(Date.now() - 60 * 60_000);
+    await db.update(issues).set({ updatedAt: at }).where(eq(issues.id, f.issue.id));
+    const [run] = await db.insert(heartbeatRuns).values({
+      companyId: f.issue.companyId, agentId: f.agent.id, runtimeMode: "native",
+      issueId: f.issue.id, nativeIssueId: f.issue.id, scopeKind: "issue",
+      status: "succeeded", livenessState: "no_progress", createdAt: at, finishedAt: at,
+      contextSnapshot: { issueId: f.issue.id },
+    }).returning();
+    return run!;
+  }
+
+  it.each(["before candidate evaluation", "before locked admission"])(
+    "HOM-1177 skips stranded succeeded work when an LRH wait is saved %s",
+    async phase => {
+      const f = await queueFixture();
+      await seedStrandedSuccess(f);
+      if (phase === "before candidate evaluation") await f.svc.register(f.issue, f.actor, f.body);
+      const enqueueWakeup = vi.fn(async (...args: Parameters<typeof f.queue.trackWakeup>) => {
+        await f.svc.register(f.issue, f.actor, f.body);
+        return f.queue.trackWakeup(...args);
+      });
+      const recovery = recoveryService(db, { enqueueWakeup });
+      expect(await recovery.reconcileStrandedAssignedIssues({
+        companyId: f.issue.companyId, issueId: f.issue.id, skipRelatedRecovery: true,
+      })).toMatchObject({ continuationRequeued: 0, escalated: 0 });
+      expect(enqueueWakeup).toHaveBeenCalledTimes(phase === "before locked admission" ? 1 : 0);
+      expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, f.issue.companyId))).toHaveLength(1);
+      expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.issue.companyId))).toEqual([]);
+    },
+  );
+
+  it.each([
+    { status: "active", attempts: 1, max: 2 },
+    { status: "resolved", attempts: 2, max: 2 },
+    { status: "resolved", attempts: 5, max: 5 },
+  ])("HOM-1177 leaves a $status disposition repair at $attempts/$max attempts with its original owner", async ({ status, attempts, max }) => {
+    const f = await fixture();
+    const run = await seedStrandedSuccess(f);
+    await db.insert(issueRecoveryActions).values({
+      companyId: f.issue.companyId, sourceIssueId: f.issue.id, kind: "deliberate_wait_without_target",
+      cause: "deliberate_wait_without_target", status, ownerAgentId: f.agent.id,
+      nextAction: "Record the next disposition", fingerprint: run.id,
+      attemptCount: attempts, maxAttempts: max, evidence: { latestRunId: run.id },
+    });
+    const enqueueWakeup = vi.fn(noWake);
+    expect(await recoveryService(db, { enqueueWakeup }).reconcileStrandedAssignedIssues({
+      companyId: f.issue.companyId, issueId: f.issue.id, skipRelatedRecovery: true,
+    })).toMatchObject({ continuationRequeued: 0, escalated: 0 });
+    expect(enqueueWakeup).not.toHaveBeenCalled();
+  });
+
+  it("HOM-1177 does not continue a successful run after a recorded Owner Stop", async () => {
+    const f = await fixture();
+    const run = await seedStrandedSuccess(f);
+    await db.update(heartbeatRuns).set({ resultJson: { cancellation: {
+      source: "operator", expected: true, initiator: { type: "user" }, reason: "Stopped by board",
+      recordedAt: new Date().toISOString(),
+    } } }).where(eq(heartbeatRuns.id, run.id));
+    const enqueueWakeup = vi.fn(noWake);
+    expect(await recoveryService(db, { enqueueWakeup }).reconcileStrandedAssignedIssues({
+      companyId: f.issue.companyId, issueId: f.issue.id, skipRelatedRecovery: true,
+    })).toMatchObject({ continuationRequeued: 0, escalated: 0 });
+    expect(enqueueWakeup).not.toHaveBeenCalled();
+  });
   it("completes once, including jobs armed before registration, and retains comment provenance", async () => {
     const f = await queueFixture();
     const [comment] = await db.insert(issueComments).values({ companyId: f.issue.companyId, issueId: f.issue.id,

@@ -68,6 +68,11 @@ the no-source outcome of completed recovery.
 Recorded Owner Stop still bounds saved input when cleanup proof is pending;
 only a later authorized message or the exact personal board Retry above can renew its admission.
 See `docs/agents/execution-semantics.md` for retry and input rules.
+HOM-1177 gives a stranded native success on an in-progress worker task two
+automatic continuations after idle backoff. Candidate and locked checks keep
+external waits, disposition repair ownership/exhaustion, main Chats and Owner
+controls authoritative. Exhaustion uses the existing deduplicated worker stall
+notice and leaves task and agent status unchanged.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.
 Scheduled disposition-repair supersession proofs cover slots 2 through the saved
@@ -151,6 +156,7 @@ node scripts/agent-preflight.mjs   # prepare a new or updated worktree
 pnpm dev                           # API and UI at http://localhost:3100
 ```
 
+For JavaScript-only work, use `node scripts/agent-preflight.mjs --deps-only` to skip the Rust and Runner builds.
 Leave `DATABASE_URL` unset to use the embedded database. See "Agent worktree
 preflight", "Start Dev", "Quick Health Checks", and "Database in Dev" in
 `doc/DEVELOPING.md`.
@@ -217,6 +223,11 @@ host workers retain their own PATH command and subscription policy. See
 `doc/DEVELOPING.md` for callback semantics and the Sunday live-acceptance gap.
 
 ## 6. Database Change Workflow
+
+HOM-1177 merges main `749366f60c` and upstream `5a7a7a9420` on HOM-1137.
+The 536-entry journal and all `packages/db` inputs stay byte-identical to
+`da08fa7669`. Reuse HOM-1137's upgrade evidence. Thursday's sync stays on its
+branch and undeployed.
 
 HOM-1137 adds fixed upstream `e536e82e7b` and main `4afa9e2b92` to HOM-1092.
 Retain upstream 0519–0522 and move fork 0521–0535 to 0523–0537 with SQL bytes
@@ -332,6 +343,9 @@ returns consistent HTTP errors. See [`rules/api-route-expectations.mdc`](rules/a
 Connected-account saved sign-ins cannot be deleted or disabled while referenced
 by an active connection/grant; see `docs/api/secrets.md`. Responsibility rollups
 include routine agent IDs and the dashboard routine filter; see `doc/PRODUCT.md`.
+Slack accounts for MCP tools and Slackbot chat endpoints keep their saved
+identities. New Slack setup excludes Composio. Grok uses the browser sign-in card;
+the fork's `agy_local` subscription retains its isolated local sign-in.
 
 ## 9. UI Expectations
 
