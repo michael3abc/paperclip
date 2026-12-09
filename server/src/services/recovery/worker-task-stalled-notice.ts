@@ -16,7 +16,9 @@ import { issueLinkRow, keyValueRow, runLinkRow, systemNoticePresentation } from 
 
 export const WORKER_TASK_STALLED_WAKE_REASON = "worker_task_stalled";
 
-const INTENTIONAL_REFUSALS = new Set(["issue_paused", "issue_cancelled", "issue_reassigned", "input_before_owner_stop"]);
+// main_blocker_owns_recovery already wakes the main through its own recovery action.
+const INTENTIONAL_REFUSALS = new Set(["issue_paused", "issue_cancelled", "issue_reassigned", "input_before_owner_stop",
+  "main_blocker_owns_recovery"]);
 
 type StallInput = {
   companyId: string;
