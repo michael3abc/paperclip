@@ -121,7 +121,6 @@ vi.mock("@/components/WorkspaceFileBrowser", () => ({
 
 vi.mock("./TaskAttachmentPanel", () => ({ TaskAttachmentPanel: ({ attachmentId }: { attachmentId: string }) => <div>Text file {attachmentId}</div> }));
 vi.mock("../task-progress/TaskProgressPanel", () => ({ TaskProgressPanel: ({ issueRef }: { issueRef: string }) => <div>Progress content {issueRef}</div> }));
-vi.mock("./TaskTodoPanel", () => ({ TaskTodoPanel: ({ issue }: { issue: { id: string } }) => <div>TODO content {issue.id}</div> }));
 
 // Linux task browser tab (HOM-1101): status and the noVNC loader are fixtures.
 const taskBrowserFixture = vi.hoisted(() => ({
@@ -687,16 +686,19 @@ describe("TaskSidePanel", () => {
     expect(container.textContent).toContain("Merged tasks task-1");
   });
 
-  it("retains the standalone task TODO launcher and persisted tab", async () => {
-    fixture.documents = [{ id: "doc-todo", key: "todo", title: "TODO" }] as never;
+  it("retires a standalone task's persisted TODO tab into its read-only TODO document", async () => {
+    fixture.documents = [{ id: "doc-todo", key: "todo", title: "TODO", latestRevisionNumber: 2, updatedAt: new Date("2026-11-19T08:00:00Z") }] as never;
     writeTaskSidePanelState("user-1", "company-1", "task-1", {
       state: { tabs: [taskPanelTodoTab()], activeTabId: "todo" },
       launcherOpen: false, userInteracted: true, autoPlanHandled: true, updatedAt: 1,
     });
     await render(panel({ streamlinedTabs: true }));
-    expect(container.textContent).toContain("TODO content task-1");
+    expect(container.querySelector('[data-side-panel-tab-target="todo"][role="tab"]')).toBeNull();
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target")).toBe("document:todo");
+    expect(container.textContent).toContain("Document todo");
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open a new tab"]')?.click());
-    expect(Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).some(item => item.textContent?.startsWith("TODO"))).toBe(true);
+    const todoOptions = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).filter(item => item.textContent?.startsWith("TODO"));
+    expect(todoOptions).toHaveLength(1);
   });
 
   it("opens Progress from the launcher and keeps the reserved document out of ordinary documents", async () => {

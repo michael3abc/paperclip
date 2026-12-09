@@ -1,9 +1,10 @@
+import { maybePostWorkerTaskStalledNotice, WORKER_TASK_STALLED_WAKE_REASON } from "../recovery/worker-task-stalled-notice.js";
 import { readOwnerRetryInput } from "../owner-retry-input.js";
 import { liftTaskRetryInterruptionBlock } from "../interruption-block-release.js";
 import { loadBridgeWorkerCapacity } from "./bridge-worker-routing.js";
 import { bridgeWorkerCapacities } from "../bridge-worker-routing.js";
 import { MAIN_BLOCKER_REASON, verifyMainBlockerWake } from "../recovery/main-blocker.js";
-import { findRetrySupersedingInput } from "../automatic-retry-authority.js";
+import { findRetrySupersedingInput, withUndeliveredWorkerInstructions } from "../automatic-retry-authority.js";
 import { verifyWorkspaceRecoveryWake, WORKSPACE_CREATOR_REASON, WORKSPACE_REPAIR_REASON, WORKSPACE_RESUME_REASON } from "../recovery/workspace-creator.js";
 import { createHeartbeatTimerPolicy } from "./timer-policy.js";
 import { assertIssueContinuationWake, findContinuationWakeReceipt } from "../issue-continuations.js";
@@ -1203,7 +1204,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     }
     if (!run.startedAt && !await canStartNewExternalBotWork(agent)) return null;
 
-    const context = parseObject(run.contextSnapshot);
+    let context = parseObject(run.contextSnapshot);
     const budgetBlock = await budgets.getInvocationBlock(
       run.companyId,
       run.agentId,
@@ -1466,6 +1467,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         );
         return null;
       }
+      if (staleness.outcome === "not_stale" && staleness.contextSnapshot) context = staleness.contextSnapshot;
     }
 
     const claimedAt = new Date();
@@ -2217,6 +2219,27 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     if ((await getSchedulingSuppression()).suppressed) return;
     await resumeExecutionWaitComments(scope);
     const cutoff = await getWorktreeExecutionCutoff();
+    const workerNotices = await db.select().from(agentWakeupRequests).where(and(
+      scope.companyId ? eq(agentWakeupRequests.companyId, scope.companyId) : undefined,
+      scope.requestId ? eq(agentWakeupRequests.id, scope.requestId) : undefined,
+      eq(agentWakeupRequests.status, "deferred_issue_execution"),
+      eq(agentWakeupRequests.reason, WORKER_TASK_STALLED_WAKE_REASON),
+      eq(agentWakeupRequests.requestedByActorType, "system"),
+      eq(agentWakeupRequests.requestedByActorId, WORKER_TASK_STALLED_WAKE_REASON),
+      cutoff ? gte(agentWakeupRequests.requestedAt, cutoff) : undefined,
+    )).orderBy(asc(agentWakeupRequests.updatedAt)).limit(50);
+    for (const wake of workerNotices) {
+      const { executionWait: _wait, [DEFERRED_WAKE_CONTEXT_KEY]: context, ...payload } = parseObject(wake.payload);
+      await enqueueWakeup(wake.agentId, {
+        source: "automation", triggerDetail: "system", reason: WORKER_TASK_STALLED_WAKE_REASON,
+        requestedByActorType: "system", requestedByActorId: WORKER_TASK_STALLED_WAKE_REASON,
+        payload, contextSnapshot: parseObject(context), allowRunCoalescing: false,
+      }, wake.id).catch(err => {
+        if (err instanceof PersistedExecutionWaitRefusal) return;
+        scope.onError?.(err);
+        logger.warn({ err, requestId: wake.id }, "worker stall notice wake could not be admitted");
+      });
+    }
     const pendingInterrupts = await db.select({ id: agentWakeupRequests.id, companyId: agentWakeupRequests.companyId })
       .from(agentWakeupRequests).innerJoin(companies, eq(companies.id, agentWakeupRequests.companyId))
       .where(and(scope.companyId ? eq(agentWakeupRequests.companyId, scope.companyId) : undefined,
@@ -3756,6 +3779,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           if (workspaceRequest) await verifyWorkspaceRequest(tx as unknown as Db);
           if (mainBlockerRequest) await verifyMainRequest(tx as unknown as Db);
           if (executionWaitRequestId) {
+            const isWorkerStallNotice = reason === WORKER_TASK_STALLED_WAKE_REASON
+              && source === "automation" && opts.requestedByActorType === "system"
+              && opts.requestedByActorId === WORKER_TASK_STALLED_WAKE_REASON;
             const [pending] = await tx.select().from(agentWakeupRequests).where(and(
               eq(agentWakeupRequests.id, executionWaitRequestId), eq(agentWakeupRequests.companyId, agent.companyId),
               eq(agentWakeupRequests.agentId, agentId), eq(agentWakeupRequests.status, "deferred_issue_execution"),
@@ -3763,7 +3789,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               // system wake. Admission validates the saved user comment or board click.
               (opts.queuedCommentInterruptId ?? opts.queuedCommentRequestId) === executionWaitRequestId
                 ? undefined : eq(agentWakeupRequests.requestedByActorType,
-                    durableRequest ? opts.requestedByActorType ?? "" : "user"),
+                    durableRequest || isWorkerStallNotice ? opts.requestedByActorType ?? "" : "user"),
+              isWorkerStallNotice ? and(eq(agentWakeupRequests.reason, WORKER_TASK_STALLED_WAKE_REASON),
+                sql`${agentWakeupRequests.payload}->>'commentId' = ${wakeCommentId}`) : undefined,
               opts.queuedCommentInterruptId === executionWaitRequestId
                 ? sql`${agentWakeupRequests.payload}->'queuedCommentInterrupt'->>'actorId' = ${opts.requestedByActorId ?? ""}`
                 : opts.queuedCommentRequestId === executionWaitRequestId ? undefined
@@ -3779,6 +3807,13 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 !(opts.queuedCommentInterruptId && await readQueuedInteractionResponse(tx as unknown as Db,
                   agent.companyId, issueId, pending.payload)))) {
               return { kind: "deferred" as const };
+            }
+            if (isWorkerStallNotice && (!lockedIssue || lockedIssue.conversationAgentId !== agentId
+              || lockedIssue.assigneeAgentId !== agentId || lockedIssue.hiddenAt
+              || pending.payload?.conversationGeneration !== lockedIssue.conversationSessionGeneration)) {
+              await tx.update(agentWakeupRequests).set({ status: "skipped", error: "worker_stall_conversation_changed",
+                finishedAt: new Date(), updatedAt: new Date() }).where(eq(agentWakeupRequests.id, pending.id));
+              return { kind: "skipped" as const };
             }
             if (opts.taskRetryRequestId && durableRequest?.failedRunRetry) {
               if (pending.id !== durableRequest.id || pending.payload?.taskRetryRequestId !== opts.taskRetryRequestId)
@@ -4043,7 +4078,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               eq(heartbeatRuns.id, sourceId), eq(heartbeatRuns.companyId, issue.companyId),
               eq(heartbeatRuns.agentId, agentId),
             )).limit(1) : [];
-            const supersedingCommentId = repairSource ? await findRetrySupersedingInput(tx as unknown as Db, repairSource) : null;
+            const retryInput = repairSource ? await findRetrySupersedingInput(tx as unknown as Db, repairSource) : null;
+            const supersedingCommentId = retryInput?.supersedingCommentId;
             if (supersedingCommentId) {
               await tx.insert(agentWakeupRequests).values({
                 companyId: agent.companyId, agentId, source, triggerDetail,
@@ -4052,8 +4088,12 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 requestedByActorId: opts.requestedByActorId ?? null, idempotencyKey: opts.idempotencyKey ?? null,
                 finishedAt: new Date(),
               });
+              if (repairSource) await maybePostWorkerTaskStalledNotice(tx as unknown as Db, { companyId: issue.companyId,
+                issueId: issue.id, run: repairSource, errorCode: "retry_input_superseded" });
               return { kind: "skipped" as const };
             }
+            if (retryInput) Object.assign(enrichedContextSnapshot, withUndeliveredWorkerInstructions(
+              enrichedContextSnapshot, retryInput.undeliveredInstructionIds));
           }
           // Completion can settle the conversation while admission is outside
           // the issue lock. Recheck the current state before persisting a wake.

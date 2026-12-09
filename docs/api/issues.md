@@ -81,6 +81,11 @@ with `attention`. When `inboxArchive` is present, each result includes the
 boolean `isArchivedForMe`. Paperclip uses the same activity rules as Mine to
 decide whether a task is still archived for the viewer.
 
+The `compact`, `index` and `rows` projections include the server-computed
+`displayStatus` used by status glyphs. Use canonical `status` for mutations.
+`GET /api/issues/{id}/chat-handoffs` also includes `displayStatus` for each task
+visible in the current conversation generation.
+
 The `index` and `rows` projections include `listProjection` and return a null
 `description`. They are partial collection snapshots: fetch the issue detail
 endpoint for its instruction and related content. Company and private-task access

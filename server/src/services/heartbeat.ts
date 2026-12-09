@@ -1,3 +1,4 @@
+import { maybePostWorkerTaskStalledNotice } from "./recovery/worker-task-stalled-notice.js";
 import { cancelledRunRejectsAutomaticRetry } from "./automatic-retry-authority.js";
 import { prepareBridgeWorkerRoute } from "./heartbeat/bridge-worker-routing.js";
 import { isMainAgent } from "./main-agent-workers.js";
@@ -3282,6 +3283,9 @@ export function heartbeatService(
             await setWakeupStatus(run.wakeupRequestId, "skipped", { finishedAt: new Date(), error: repairBlock });
             await releaseIssueExecutionAndPromote(cancelled.run!, { suppressImmediateRecovery: true });
             await finalizeAgentStatus(run.agentId, "cancelled");
+            if (repairBlock === "retry_input_superseded") {
+              await maybePostWorkerTaskStalledNotice(db, { companyId: run.companyId, issueId, run, errorCode: repairBlock });
+            }
           }
           return { dispatched: false };
         }

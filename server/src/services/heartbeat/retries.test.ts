@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "@paperclipai/db";
-import { agents, agentWakeupRequests, companies, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, executionWorkspaces, heartbeatRunEvents, heartbeatRuns, issueComments, issueThreadInteractions, projects, issues, activityLog, projectWorkspaces } from "@paperclipai/db";
+import { agents, agentWakeupRequests, chatTaskHandoffs, companies, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, executionWorkspaces, heartbeatRunEvents, heartbeatRuns, issueComments, issueThreadInteractions, projects, issues, activityLog, projectWorkspaces } from "@paperclipai/db";
 import { and, eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { writePaperclipSkillSyncPreference } from "@paperclipai/adapter-utils/server-utils";
@@ -727,6 +727,132 @@ describePostgres("heartbeat retry module database wiring", () => {
     }).returning();
     return comment;
   }
+
+  async function mainChat(run: Run) {
+    const projectId = randomUUID();
+    const [main] = await db.insert(agents).values({ companyId: run.companyId, name: "Project main",
+      adapterType: "ccpocket_bridge", adapterConfig: { role: "main", projectId }, status: "idle" }).returning();
+    await db.insert(projects).values({ id: projectId, companyId: run.companyId, name: "Project", leadAgentId: main.id });
+    await db.update(issues).set({ projectId, createdByAgentId: main.id, identifier: "TEST-1" }).where(eq(issues.id, run.issueId!));
+    const [chat] = await db.insert(issues).values({ companyId: run.companyId, projectId, title: "Main Chat",
+      assigneeAgentId: main.id, conversationAgentId: main.id, conversationUserId: "owner",
+      conversationState: "waiting", status: "in_review" }).returning();
+    await db.insert(chatTaskHandoffs).values({ companyId: run.companyId, taskId: run.issueId!,
+      conversationId: chat.id, agentId: main.id, sessionGeneration: chat.conversationSessionGeneration });
+    return { main, chat };
+  }
+
+  it.each(["acknowledged", "rejected", "uncertain", "sending"] as const)(
+    "HOM-1145 retries inactivity after a %s worker instruction receipt", async deliveryStatus => {
+      const { run, agent } = await fixture();
+      const { main } = await mainChat(run);
+      const [sender] = await db.insert(heartbeatRuns).values({ companyId: run.companyId, agentId: main.id,
+        status: "running" }).returning();
+      const comment = await independentComment(run, { authorType: "agent", authorUserId: null, authorAgentId: main.id,
+        createdByRunId: sender.id, metadata: { version: 1, sections: [], authorizationReason: "allow_scoped_agent_write" } });
+      await db.insert(agentWakeupRequests).values({ id: comment.id, companyId: run.companyId, agentId: agent.id,
+        source: "automation", reason: "worker_instruction", status: "skipped", runId: run.id,
+        payload: { issueId: run.issueId, deliveryStatus } });
+      const [inactive] = await db.update(heartbeatRuns).set({ status: "cancelled", errorCode: "inactivity_timeout" })
+        .where(eq(heartbeatRuns.id, run.id)).returning();
+      const { retries } = boundRetries();
+      const scheduled = await retries.scheduleBoundedRetryForRun(inactive, agent, { now });
+      expect(scheduled).toMatchObject({ outcome: "scheduled" });
+      if (scheduled.outcome !== "scheduled") throw new Error("Expected scheduled retry");
+      if (deliveryStatus === "acknowledged") expect(scheduled.run.contextSnapshot?.wakeCommentIds).toBeUndefined();
+      else expect(scheduled.run.contextSnapshot).toMatchObject({ wakeCommentIds: [comment.id], commentIds: [comment.id] });
+      expect(await retries.promoteDueScheduledRetries(scheduled.dueAt)).toEqual({ promoted: 1, runIds: [scheduled.run.id] });
+    },
+  );
+
+  it.each(["retry_input_superseded", "retry_source_cancelled"] as const)(
+    "HOM-1145 recovery can dispatch through a prior %s gate decision", async errorCode => {
+      const { run, issue } = await fixture();
+      await db.update(heartbeatRuns).set({ status: "cancelled", errorCode: "inactivity_timeout" }).where(eq(heartbeatRuns.id, run.id));
+      const comment = await independentComment(run);
+      await db.insert(agentWakeupRequests).values({ id: comment.id, companyId: run.companyId, agentId: run.agentId,
+        source: "automation", reason: "worker_instruction", status: "skipped", runId: run.id,
+        payload: { issueId: issue.id, deliveryStatus: "uncertain" } });
+      const [denied] = await db.insert(heartbeatRuns).values({ companyId: run.companyId, agentId: run.agentId,
+        scopeKind: "issue", issueId: issue.id, status: "cancelled", errorCode, retryOfRunId: run.id,
+        contextSnapshot: run.contextSnapshot }).returning();
+      const [recovery] = await db.insert(heartbeatRuns).values({ companyId: run.companyId, agentId: run.agentId,
+        scopeKind: "issue", issueId: issue.id, status: "queued", invocationSource: "automation", retryOfRunId: denied.id,
+        contextSnapshot: { issueId: issue.id, wakeReason: "issue_recovery_action_restored", retryOfRunId: denied.id } }).returning();
+      const check = () => createRunDispatch(db).cancelStaleQueuedRun({ companyId: run.companyId,
+        runId: recovery.id, expectedStatus: "queued", now });
+      expect(await check()).toMatchObject({ outcome: "not_stale",
+        contextSnapshot: { wakeCommentIds: [comment.id], commentIds: [comment.id] } });
+      await db.update(heartbeatRuns).set({ errorCode: "operator_interrupted" }).where(eq(heartbeatRuns.id, run.id));
+      expect(await check()).toMatchObject({ outcome: "cancelled", errorCode: "retry_source_cancelled" });
+    },
+  );
+
+  it("notifies and wakes the main Chat once after repeated refusals of the same stopped worker episode", async () => {
+    const { run, agent } = await fixture();
+    const { main, chat } = await mainChat(run);
+    await independentComment(run);
+    const { retries } = boundRetries();
+    const reject = () => retries.scheduleBoundedRetryForRun(run, agent, { now });
+    const [live] = await db.insert(heartbeatRuns).values({ companyId: run.companyId, agentId: agent.id,
+      issueId: run.issueId, scopeKind: "issue", status: "queued" }).returning();
+    await reject();
+    expect(await db.select().from(issueComments).where(eq(issueComments.issueId, chat.id))).toEqual([]);
+    await db.delete(heartbeatRuns).where(eq(heartbeatRuns.id, live.id));
+    await Promise.all([reject(), reject()]);
+    const notices = await db.select().from(issueComments).where(eq(issueComments.issueId, chat.id));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({ authorType: "system", presentation: { kind: "system_notice" } });
+    for (const text of ["/issues/TEST-1", "retry_input_superseded", run.id, "continue TEST-1", "改派"]) {
+      expect(notices[0].body).toContain(text);
+    }
+    const wakes = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, main.id));
+    expect(wakes).toEqual([expect.objectContaining({ reason: "worker_task_stalled",
+      idempotencyKey: expect.stringContaining(run.issueId!),
+      payload: expect.objectContaining({ issueId: chat.id, commentId: notices[0].id,
+        _paperclipWakeContext: expect.objectContaining({ wakeCommentIds: [notices[0].id] }) }) })]);
+    // Drive the real inbox admission without starting a provider.
+    const heartbeat = legacy.heartbeatService(db, {
+      runtimeEnv: {},
+      runStartHandover: { isYielding: () => true, refreshIfStale: () => null },
+    });
+    const scope = { companyId: run.companyId, requestId: wakes[0].id };
+    await Promise.all([heartbeat.resumeDeferredExecutionReceipts(scope), heartbeat.resumeDeferredExecutionReceipts(scope)]);
+    const mainRuns = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, main.id));
+    expect(mainRuns).toEqual([expect.objectContaining({
+      issueId: chat.id, status: "queued", contextSnapshot: expect.objectContaining({
+        wakeReason: "worker_task_stalled", wakeCommentId: notices[0].id, wakeCommentIds: [notices[0].id],
+      }),
+    })]);
+    expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wakes[0].id)))[0])
+      .toMatchObject({ status: "coalesced", runId: mainRuns[0].id });
+
+  });
+
+  it("does not notify the main Chat for an Owner Stop behind a prior retry denial", async () => {
+    const { run, agent } = await fixture();
+    const { chat } = await mainChat(run);
+    await db.update(heartbeatRuns).set({ status: "cancelled", errorCode: "operator_interrupted" }).where(eq(heartbeatRuns.id, run.id));
+    const [denied] = await db.insert(heartbeatRuns).values({ companyId: run.companyId, agentId: agent.id,
+      scopeKind: "issue", issueId: run.issueId, status: "cancelled", errorCode: "retry_input_superseded",
+      retryOfRunId: run.id, contextSnapshot: run.contextSnapshot }).returning();
+    expect(await boundRetries().retries.scheduleBoundedRetryForRun(denied, agent, { now }))
+      .toMatchObject({ outcome: "not_scheduled", errorCode: "retry_source_cancelled" });
+    expect(await db.select().from(issueComments).where(eq(issueComments.issueId, chat.id))).toEqual([]);
+  });
+
+  it("notifies the main Chat at the fifth transient failure and keeps the original task notice", async () => {
+    const { run } = await fixture();
+    const { chat } = await mainChat(run);
+    const { maybePostTransientFailureStreakNotice } = await import("../recovery/transient-failure-notice.js");
+    const input = { companyId: run.companyId, issueId: run.issueId, run };
+    await maybePostTransientFailureStreakNotice(db, { ...input, consecutiveFailures: 4 });
+    expect(await db.select().from(issueComments)).toEqual([]);
+    await maybePostTransientFailureStreakNotice(db, { ...input, consecutiveFailures: 5 });
+    await maybePostTransientFailureStreakNotice(db, { ...input, consecutiveFailures: 5 });
+    expect(await db.select().from(issueComments).where(eq(issueComments.issueId, run.issueId!))).toHaveLength(1);
+    expect(await db.select().from(issueComments).where(eq(issueComments.issueId, chat.id))).toHaveLength(1);
+  });
 
   it("independent input committed before recovery wake fences FAILED retry scheduling under the issue lock", async () => {
     const { run, agent, issue } = await fixture();

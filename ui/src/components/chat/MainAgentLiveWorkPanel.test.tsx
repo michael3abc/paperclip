@@ -74,7 +74,7 @@ describe("MainAgentLiveWorkPanel", () => {
 
   async function render(slots = false) {
     await act(async () => {
-      root.render(<QueryClientProvider client={queryClient}><MainAgentLiveWorkPanel companyId="company-1" agentId="agent-1" renderSlots={slots ? ({ working, finished }) => <><section aria-label="Working">{working}</section><section aria-label="Finished earlier">{finished}</section></> : undefined} /></QueryClientProvider>);
+      root.render(<QueryClientProvider client={queryClient}><MainAgentLiveWorkPanel companyId="company-1" agentId="agent-1" renderSlots={slots ? ({ working, finished }) => <><section aria-label="Working">{working}</section><section aria-label="Recently finished">{finished}</section></> : undefined} /></QueryClientProvider>);
     });
     for (let i = 0; i < 3; i += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   }
@@ -147,8 +147,8 @@ describe("MainAgentLiveWorkPanel", () => {
     fixture.runs = [run({ status })];
     fixture.transcript = new Map([["run-old", activeTranscript]]);
     await render(true);
-    const section = container.querySelector(`[aria-label="${status === "running" ? "Working" : "Finished earlier"}"]`)!;
-    const other = container.querySelector(`[aria-label="${status === "running" ? "Finished earlier" : "Working"}"]`)!;
+    const section = container.querySelector(`[aria-label="${status === "running" ? "Working" : "Recently finished"}"]`)!;
+    const other = container.querySelector(`[aria-label="${status === "running" ? "Recently finished" : "Working"}"]`)!;
     expect(section.querySelector('[data-testid="main-agent-current"]')).not.toBeNull();
     expect(section.querySelectorAll('[data-testid="main-agent-subagent"]')).toHaveLength(2);
     expect(other.textContent).toBe("");

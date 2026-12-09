@@ -350,10 +350,13 @@ user owns input. Never auto-take another human's control or replay into a replac
 viewer. Keep controls wrapped within narrow panels. See `docs/agents/ui-features.md`
 (HOM-1106).
 
-Conversation Tasks includes TODO (HOM-1103 / HOM-411 prototype): keep GOAL, NEEDS YOU,
-WORKING, TODO and FINISHED EARLIER in order, reuse TODO mutations and one live-work
-query owner, and migrate saved conversation TODO tabs to Tasks. Standalone TODO
-tabs stay unchanged. See `docs/agents/ui-features.md`.
+Conversation Tasks includes TODO (HOM-1103 / HOM-411 prototype; Owner 2026-12-09):
+keep PROGRESS, NEEDS YOU, WORKING, TODO and RECENTLY FINISHED in order with one shared
+uppercase heading style, no GOAL card, reuse TODO mutations and one live-work query
+owner. WORKING cards use the blue in-progress spinner unless the task waits on someone
+(blocked, queued, review). The TODO tab is retired: saved tabs become Tasks in
+conversations and the read-only TODO document on standalone tasks. See
+`docs/agents/ui-features.md`.
 
 - Keep routes and nav aligned with available API surface
 - Use company selection context for company-scoped pages

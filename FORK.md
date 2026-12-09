@@ -46,6 +46,8 @@ On HOM-1092 `ec41f7f6a4`, merge main `4afa9e2b92` (14 non-merge commits)
 and fixed upstream `e536e82e7b` (56 commits). Keep upstream 0519–0522 and
 renumber the fifteen byte-identical fork migrations to 0523–0537. Preserve
 Owner Stop, retained-file recovery, Chat delivery, and project artifact grouping.
+Also merge main `604e2b954f` (6 additional non-merge commits) and retain dirty
+remote epochs with a receipt bound to the failed writer's prepared lease.
 [Decisions and verification](/HOM/issues/HOM-1137#document-sync-decisions).
 
 ## 2026-12-08 upstream merge (HOM-1092; not deployed)

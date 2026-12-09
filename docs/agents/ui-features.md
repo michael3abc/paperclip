@@ -82,6 +82,29 @@ see it. The dialog and the tab share `TaskBrowserViewer` and one status query
   `KEYBOARD_SHORTCUT_TEXT_INPUT_SELECTOR`; keystrokes there never trigger task or
   inbox shortcuts, including while view-only.
 
+### Keypad and paste (HOM-411, Owner 2026-12-09)
+
+The companion's x11vnc resolves keysyms against the remote X keymap, where
+NumLock is off. While this user owns input, `TaskBrowserViewer` captures key
+events on the viewer before noVNC (`ui/src/lib/task-browser-keys.ts`):
+
+- NumLock-on keypad digits without Ctrl/Alt/Meta go out as main-row digits.
+  Without this, noVNC's `KP_n` reaches the remote page as End/ArrowDown/PageUp/Insert.
+  The NumLock key is not forwarded, because each `event.key` already reflects
+  the local NumLock state. NumLock-off navigation and keypad operators remain
+  with noVNC.
+- Ctrl/Cmd+V and Shift+Insert are hidden from noVNC but not prevented, so the
+  browser fires a native `paste` event with the local clipboard. The viewer then
+  types that text: first held remote modifiers are released, then each character
+  is sent as a keysym. Trailing line breaks are dropped so a copied line cannot
+  submit a form. Pastes over 10,000 characters are refused with a notice.
+  x11vnc maps only a few characters outside the US keymap per session (CJK,
+  accents, symbols), so pastes containing them show a warning to check the
+  result. A ClientCutText followed by remote Ctrl+V did not paste with this x11vnc
+  build and cannot carry non-Latin-1 text, so it is not used.
+- View-only viewers intercept nothing. The companion's per-controller input
+  filter still applies to every typed key.
+
 Moved verbatim from `AGENTS.md` on 2026-11-13. These rules and records stay binding; read this file before acting on the topic. Sidebar status, coordinator sidebar, PDF preview, live work cards, worker-card collapse UI
 
 Worker-card collapse is presentation only. The session-bridge proof endpoint
@@ -337,16 +360,24 @@ mirrored messages retain their provenance through the UI adapter.
 
 ## Conversation Tasks + TODO（HOM-411 試做）
 
-Agent Chat 的 Tasks 依序顯示 GOAL / NEEDS YOU / WORKING / TODO / FINISHED EARLIER。
-GOAL、批次回答與取消沿用 TaskTodoPanel；WORKING 合併 open TODO 連結的未結束任務，
-以及本對話建立的 in_progress 任務，按 issueId／identifier 去重並將 in_progress 排前。
-NOW 與縮排、明確標示的 Subagent 卡在任務卡之前，進度卡在其後；同一組 live-work
-查詢在閒置時把 Last run 移到 FINISHED EARLIER。未開始的 TODO 保留 Next／Show more，
-近期完成項目直接顯示，較早項目與 All tasks from this conversation 預設收合；後者保留原本
-可搜尋、篩選、排序的任務列表（Classic 使用 AgentTasksPanel）。來源對話查詢仍有分頁；
-WORKING 使用目前已載入的 handoffs，可在 WORKING 或完整列表載入更多；未載入完不宣稱工作為空。
-沒有結構化 TODO 時只保留工作與歷史區塊，舊 markdown 提示仍顯示。對話的 + 選單移除
-TODO，舊 TODO 分頁轉為單一 Tasks；一般任務的 TODO 分頁不變。連結查詢仍最多 12 筆，
+Agent Chat 的 Tasks 依序顯示 PROGRESS / NEEDS YOU / WORKING / TODO / RECENTLY FINISHED
+（Owner 2026-12-09）。各區標題共用 `SectionTitle`（xs、大寫、字距、muted）；不顯示
+GOAL 卡與進度條，goal 只留在文件給 agent。PROGRESS 卡只在有未結束 track 時出現在最上方；
+有進行中的 track 時 WORKING 不宣稱空閒。批次回答與取消沿用 TaskTodoPanel；WORKING 合併
+open TODO 連結的未結束任務，以及本對話建立的 in_progress 任務，按 issueId／identifier
+去重並將 in_progress 排前。Handoff 與精簡任務列表都包含 server 計算的 `displayStatus`。
+WORKING 卡按 `displayStatus` 顯示圖示，只有 `in_progress` 使用藍色轉圈。
+原始狀態為 `in_progress`、投影為 `todo` 時顯示靜態 TODO 圖示，標題為「Not running」。
+blocked、in_queue、in_review、idle 與 monitoring 按各自狀態顯示。
+NOW 與縮排、明確標示的 Subagent 卡在任務卡之前；同一組 live-work
+查詢在閒置時把 Last run 移到 RECENTLY FINISHED。未開始的 TODO 保留 Next／Show more。
+完成區只留 RECENTLY FINISHED 一個標題（Owner 2026-12-09）：Last run 與六小時內完成的 TODO
+（最多三項），兩者皆無時顯示 Nothing finished recently.；較早完成的項目只留在 TODO 文件，
+面板不再列出 All tasks from this conversation。來源對話查詢仍有分頁；WORKING 使用目前已載入的
+handoffs，可在 WORKING 載入更多；未載入完不宣稱工作為空。
+沒有結構化 TODO 時只保留工作與歷史區塊，舊 markdown 提示仍顯示。獨立的 TODO 分頁已退役：
+對話中存下的 TODO 分頁轉為單一 Tasks；一般任務不再有 TODO 啟動項，存下的分頁改開唯讀的
+TODO 文件（Task documents 清單也列出它）。連結查詢仍最多 12 筆，
 留言格式與 clientRequestId 冪等不變；UI 不 checkout 或改動 Chat 狀態。
 
 ## Task progress (HOM-827)

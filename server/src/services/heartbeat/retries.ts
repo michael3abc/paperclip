@@ -1,5 +1,5 @@
 import { notifyAttentionRetentionWork, notifyIssueAttentionRetentionWork } from "../retention-work-notifications.js";
-import { isDeliberateRunCancellation, cancelledRunRejectsAutomaticRetry, findRetrySupersedingInput, findCancelledRetryAncestor } from "../automatic-retry-authority.js";
+import { isDeliberateRunCancellation, cancelledRunRejectsAutomaticRetry, findRetrySupersedingInput, findCancelledRetryAncestor, withUndeliveredWorkerInstructions } from "../automatic-retry-authority.js";
 import { isOriginalMainBlockerRetry } from "../recovery/main-blocker-run.js";
 import { hasPendingRunCleanup } from "../execution-blocker.js";
 import { REMOTE_WORKSPACE_RESTORE_FAILED_CODE } from "../remote-workspace-transport.js";
@@ -47,6 +47,7 @@ import { STORAGE_UNAVAILABLE_CODE, STORAGE_UNAVAILABLE_RETRY, STORAGE_UNAVAILABL
 import { WORKSPACE_RUNTIME_UPDATING_CODE, WORKSPACE_RUNTIME_UPDATING_RETRY } from "../workspace-provider-failure.js";
 import { CONTROLLER_LEASE_LOST_FAILURE_CODE } from "../legacy-controller-lease.js";
 import { UNKNOWN_FAILURE_TRANSIENT_ATTEMPTS, classifyRunFailure, runFailureBackoffMs, shouldAutoRetryRunFailure } from "../recovery/failure-classification.js";
+import { maybePostWorkerTaskStalledNotice } from "../recovery/worker-task-stalled-notice.js";
 import { maybePostTransientFailureStreakNotice } from "../recovery/transient-failure-notice.js";
 import { hostCircuitBreaker, hostCircuitKeyForAgent } from "../host-circuit-breaker.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -507,6 +508,22 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
   async function scheduleBoundedRetryForRun(
     run: typeof heartbeatRuns.$inferSelect,
     agent: typeof agents.$inferSelect,
+    opts?: Parameters<typeof decideAndScheduleRetry>[2],
+  ) {
+    const result = await decideAndScheduleRetry(run, agent, opts);
+    if (run.scopeKind === "issue" && run.issueId
+      && (result.outcome === "not_scheduled" || result.outcome === "retry_exhausted")) {
+      const errorCode = ("errorCode" in result ? result.errorCode : null) ?? run.errorCode;
+      if (errorCode) await maybePostWorkerTaskStalledNotice(db, {
+        companyId: run.companyId, issueId: run.issueId, run, errorCode,
+      });
+    }
+    return result;
+  }
+
+  async function decideAndScheduleRetry(
+    run: typeof heartbeatRuns.$inferSelect,
+    agent: typeof agents.$inferSelect,
     opts?: {
       now?: Date;
       random?: () => number;
@@ -866,7 +883,7 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
     const shouldQuarantineWorkspaceForRetry =
       workspaceValidationRetryPayload !== null &&
       Object.keys(workspaceValidationRetryPayload).length > 0;
-    const retryContextSnapshot: Record<string, unknown> = withRecoveryContext(
+    let retryContextSnapshot: Record<string, unknown> = withRecoveryContext(
       {
         ...contextSnapshot,
         executionRetryAccounting: accountingForScheduledRetry(run, retryReason, schedule.attempt, now),
@@ -986,13 +1003,14 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
           reason: "An earlier execution in this retry chain was cancelled; fresh input requires its own admission.",
           details: { sourceRunId: cancelledAncestorId },
         };
-        const supersedingCommentId = currentSource
-          ? await findRetrySupersedingInput(tx as unknown as Db, currentSource) : null;
+        const retryInput = currentSource ? await findRetrySupersedingInput(tx as unknown as Db, currentSource) : null;
+        const supersedingCommentId = retryInput?.supersedingCommentId;
         if (supersedingCommentId) return {
           outcome: "not_scheduled", issueId, errorCode: "retry_input_superseded",
           reason: "A newer independent input owns its own admission; the previous input cannot be replayed.",
           details: { sourceRunId: run.id, supersedingCommentId },
         };
+        if (retryInput) retryContextSnapshot = withUndeliveredWorkerInstructions(retryContextSnapshot, retryInput.undeliveredInstructionIds);
         // All automatic failure paths share the same predecessor claim. A
         // duplicate monitor, restart sweep or wake must reuse its successor.
         if (

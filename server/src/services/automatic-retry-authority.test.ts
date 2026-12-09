@@ -39,10 +39,16 @@ describe("cancelled automatic retry authority (liveness-first)", () => {
     expect(cancelledRunRejectsAutomaticRetry({ status: "cancelled", errorCode: "codex_transient_upstream", resultJson }, "transient_failure")).toBe(true);
   });
 
-  it.each(["legacy_disposition_repair_suppressed", "issue_disposition_repair_superseded", "retry_source_cancelled", "retry_input_superseded", "queued_input_authority_invalid"])(
+  it.each(["legacy_disposition_repair_suppressed", "issue_disposition_repair_superseded", "queued_input_authority_invalid"])(
     "keeps a gate's suppression decision for %s", errorCode => {
       expect(cancelledRunRejectsAutomaticRetry({ status: "cancelled", errorCode, resultJson: {} }, "transient_failure")).toBe(true);
     });
+
+  it.each(["retry_source_cancelled", "retry_input_superseded"])("re-evaluates the prior automatic refusal %s", errorCode => {
+    expect(cancelledRunRejectsAutomaticRetry({ status: "cancelled", errorCode }, "transient_failure")).toBe(false);
+    expect(cancelledRunRejectsAutomaticRetry({ status: "cancelled", errorCode,
+      resultJson: { executionCancellation: { state: "acknowledged" } } }, "transient_failure")).toBe(false);
+  });
 
   it.each([
     ["board Stop", { cancelledByActorType: "user" }],

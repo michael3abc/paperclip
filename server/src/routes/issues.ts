@@ -3172,6 +3172,7 @@ function toCompactIssue(issue: any): CompactIssue {
     title: issue.title,
     description: issue.description,
     status: issue.status,
+    ...(issue.displayStatus !== undefined ? { displayStatus: issue.displayStatus } : {}),
     ...(issue.scope !== undefined ? { scope: issue.scope } : {}),
     workMode: issue.workMode,
     priority: issue.priority,
@@ -9158,11 +9159,8 @@ export function issueRoutes(
 
     const overlappedDownstream: { promise: Promise<DownstreamEnrichment> | null } = { promise: null };
     // Probe one row past the page so a capped response can say more exist.
-    // Compact projections (`toCompactIssue`) never include `displayStatus`, so skip
-    // its correlated subqueries when rendering compact/index/rows views.
     const baseListOptions: IssueListOptions = {
       ...options.listOptions,
-      ...(compactView ? { omitDisplayStatus: true } : {}),
       ...(options.listOptions?.timePhase ? {} : timing ? { timePhase: timing.listPhases } : {}),
       // When company scope is already enforced in SQL (`readCondition`), overlap
       // independent Wave 4 reads (interruptions/handoff/recovery/channels) with

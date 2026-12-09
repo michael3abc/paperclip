@@ -417,7 +417,8 @@ describe("legacy continuation persisted authority", () => {
       expect(await isPreDispatchExecutionWaitVerified(db, cancelled)).toBe(gate === "approval");
       expect(await legacyExecutionNeedsReconciliationWithEvidence(db, cancelled)).toBe(false);
       expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
-      expect(cancelledRunRejectsAutomaticRetry(cancelled, "issue_disposition_repair")).toBe(true);
+      // Independent input is rechecked at each admission. The disposition gate still consumes this repair's authority.
+      expect(cancelledRunRejectsAutomaticRetry(cancelled, "issue_disposition_repair")).toBe(gate === "approval");
       expect(await f.runs()).toHaveLength(attempt + 1);
     });
 

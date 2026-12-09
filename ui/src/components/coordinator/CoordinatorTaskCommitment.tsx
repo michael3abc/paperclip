@@ -6,6 +6,7 @@ import type { SuggestTasksInteraction } from "@/lib/issue-thread-interactions";
 import { issuesApi } from "@/api/issues";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link } from "@/lib/router";
+import { StatusGlyph } from "@/components/StatusGlyph";
 import { StatusIcon } from "@/components/StatusIcon";
 import { CoordinatorRelativeTime } from "./CoordinatorRelativeTime";
 import { useCoordinatorWorkspaceEnabled } from "@/hooks/useCoordinatorWorkspaceEnabled";
@@ -120,15 +121,24 @@ export function CoordinatorTaskMotion({
 }
 
 
-/** A server-confirmed task identity. This is also shared by native create_task
- * handoffs, so both creation paths settle into the same card. */
-export function CoordinatorCreatedTaskLink({ task, createdAt }: {
+function WorkingTaskIcon({ task }: { task: Parameters<typeof taskStatusIconProps>[0] }) {
+  const props = taskStatusIconProps(task);
+  if (task.status === "in_progress" && (!props.displayStatus || props.displayStatus === "todo")) {
+    return <StatusGlyph status="todo" size="lg" title="Not running" />;
+  }
+  return <StatusIcon {...props} size="lg" />;
+}
+
+/** Server-confirmed task identity, shared by native and suggested task handoffs. */
+export function CoordinatorCreatedTaskLink({ task, createdAt, working = false }: {
   createdAt?: Date | string | null;
+  working?: boolean;
   task: Pick<ConversationTaskHandoff, "issueId" | "identifier" | "title" | "runtimeIdentity"> & { status?: ConversationTaskHandoff["status"] }
     & Partial<Pick<IssueSummary, "displayStatus" | "externalConversationState" | "blockerAttention">>;
 }) {
   return <Link to={`/issues/${task.identifier ?? task.issueId}`} className="coordinator-created-task">
-    {task.status ? <StatusIcon {...taskStatusIconProps({ ...task, status: task.status })} size="lg" /> : <FileCheck2 className="size-5 shrink-0 text-muted-foreground" aria-label="Task created" />}
+    {task.status && working ? <WorkingTaskIcon task={{ ...task, status: task.status }} />
+      : task.status ? <StatusIcon {...taskStatusIconProps({ ...task, status: task.status })} size="lg" /> : <FileCheck2 className="size-5 shrink-0 text-muted-foreground" aria-label="Task created" />}
     <span className="min-w-0 flex-1">
       <span className="block truncate text-sm font-medium">{task.title}</span>
       <span className="block truncate text-xs text-muted-foreground"><span className="font-mono">{task.identifier ?? task.issueId}</span> · Created</span>

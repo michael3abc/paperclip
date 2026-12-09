@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { IssueProgressResponse } from "@paperclipai/shared";
 import { useIssueProgress } from "@/hooks/useIssueProgress";
+import { SectionTitle } from "@/components/task-side-panel/SectionTitle";
 import { minutesSince, progressErrors, progressEta, progressFinished, progressNumber, progressSourceComplete, useProgressClock } from "./progress-display";
 
 export function TaskProgressTracks({ tracks, now }: { tracks: IssueProgressResponse["tracks"]; now: number }) {
@@ -38,7 +39,13 @@ export function TaskProgressTracks({ tracks, now }: { tracks: IssueProgressRespo
   </div>;
 }
 
-/** The same card is used in the Progress tab and the conversation WORKING section. */
+/** Whether the issue has a progress track still running; `pending` until the first read settles. */
+export function useActiveIssueProgress(issueRef: string): { pending: boolean; active: boolean } {
+  const query = useIssueProgress(issueRef);
+  return { pending: query.isPending, active: Boolean(query.data?.tracks.some(track => !progressFinished(track.live))) };
+}
+
+/** The same card is used in the Progress tab and at the top of the conversation Tasks tab. */
 export function TaskProgressPanel({ issueRef, hideEmpty = false, emptyContent = null }: { issueRef: string; hideEmpty?: boolean; emptyContent?: ReactNode }) {
   const query = useIssueProgress(issueRef);
   const tracks = query.data?.tracks.filter(track => !progressFinished(track.live)) ?? [];
@@ -49,7 +56,7 @@ export function TaskProgressPanel({ issueRef, hideEmpty = false, emptyContent = 
   if (!data || (!tracks.length && hideEmpty && !data.invalidLines)) return emptyContent;
   const finished = data.tracks.length - tracks.length;
   return <div className="space-y-3" data-testid="progress-panel">
-    <h3 className="text-sm font-medium">{data.title ?? "Progress"}</h3>
+    <SectionTitle>{data.title ?? "Progress"}</SectionTitle>
     {query.isError && <p role="alert" className="text-xs text-destructive">Could not refresh progress.</p>}
     {data.invalidLines > 0 && <p role="status" className="text-xs text-muted-foreground">Skipped {data.invalidLines} invalid progress records.</p>}
     {!data.tracks.length && <p className="text-sm text-muted-foreground">No progress tracks declared.</p>}

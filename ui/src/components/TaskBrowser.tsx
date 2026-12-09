@@ -5,6 +5,10 @@ import type { TaskBrowserSession, TaskBrowserStatus } from "@paperclipai/shared"
 import { taskBrowserApi } from "@/api/task-browser";
 import { usePageVisibility } from "@/lib/page-visibility";
 import { loadBrowserRfb, type BrowserRfb } from "@/lib/task-browser-rfb";
+import {
+  TASK_BROWSER_MODIFIER_KEYSYMS, TASK_BROWSER_PASTE_LIMIT, isTaskBrowserNumLock, isTaskBrowserPasteShortcut,
+  taskBrowserKeypadDigit, taskBrowserPasteKeysyms,
+} from "@/lib/task-browser-keys";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
@@ -67,6 +71,7 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [fit, setFit] = useState(true);
+  const [pasteNotice, setPasteNotice] = useState("");
   const operationPending = useRef(false);
   const replaying = useRef(false);
   const suppressMouseUp = useRef(false);
@@ -143,6 +148,51 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
     canvas.focus();
   }, [firstClick, canInput]);
 
+  // Keyboard fixes for the pinned noVNC/x11vnc pair (HOM-411). Capture runs before noVNC's
+  // canvas listener; nothing is intercepted unless this user currently owns input.
+  useEffect(() => {
+    const viewport = target.current;
+    if (!viewport || !canInput) return;
+    const tap = (socket: BrowserRfb, keysym: number, code: string | null) => {
+      socket.sendKey(keysym, code, true); socket.sendKey(keysym, code, false);
+    };
+    const keydown = (event: KeyboardEvent) => {
+      const socket = rfb.current;
+      if (!socket) return;
+      const digit = taskBrowserKeypadDigit(event);
+      if (digit || isTaskBrowserNumLock(event)) {
+        event.preventDefault(); event.stopPropagation();
+        if (digit) tap(socket, digit.keysym, digit.code);
+        return;
+      }
+      // Hide the shortcut from noVNC without preventing it, so the browser fires a paste event.
+      if (isTaskBrowserPasteShortcut(event)) event.stopPropagation();
+    };
+    const keyup = (event: KeyboardEvent) => {
+      if (taskBrowserKeypadDigit(event) || isTaskBrowserNumLock(event)) { event.preventDefault(); event.stopPropagation(); }
+    };
+    const paste = (event: ClipboardEvent) => {
+      const socket = rfb.current;
+      if (!socket) return;
+      event.preventDefault(); event.stopPropagation();
+      const { keysyms, tooLong, beyondAscii } = taskBrowserPasteKeysyms(event.clipboardData?.getData("text/plain") ?? "");
+      if (tooLong) { setPasteNotice(`貼上內容超過 ${TASK_BROWSER_PASTE_LIMIT} 字元，未送出。`); return; }
+      // The paste shortcut's modifiers may already be held remotely; typed text must not combine with them.
+      for (const modifier of TASK_BROWSER_MODIFIER_KEYSYMS) socket.sendKey(modifier, null, false);
+      for (const keysym of keysyms) tap(socket, keysym, null);
+      setPasteNotice(beyondAscii ? "已貼上；中文等非英數字元在遠端可能無法完整輸入，請確認結果。" : "");
+    };
+    viewport.addEventListener("keydown", keydown, true);
+    viewport.addEventListener("keyup", keyup, true);
+    viewport.addEventListener("paste", paste);
+    return () => {
+      viewport.removeEventListener("keydown", keydown, true);
+      viewport.removeEventListener("keyup", keyup, true);
+      viewport.removeEventListener("paste", paste);
+    };
+  }, [canInput]);
+  useEffect(() => { if (!canInput) setPasteNotice(""); }, [canInput]);
+
   useEffect(() => {
     const viewport = target.current;
     if (!viewport) return;
@@ -215,6 +265,7 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
             : canInput ? "你已接手，可輸入。" : session.control.mode === "human" ? "另一位使用者已接手；目前僅供觀看。" : canTakeOver ? "點擊畫面即可接手操作。" : "目前僅供觀看。"}
     </p>
     {(error || status.error) && <p role="alert" className="text-sm text-destructive">{error || "無法取得瀏覽器狀態，已停止輸入；請重新整理。"}</p>}
+    {pasteNotice && <p role="status" className="text-sm text-muted-foreground">{pasteNotice}</p>}
     <div className={viewportClassName} data-task-browser-viewer="true" data-click-to-control={canTakeOver || undefined} aria-label="瀏覽器畫面" ref={target} />
     <div className="task-browser-controls flex flex-wrap items-center gap-2">
       <Button variant="ghost" size="sm" onClick={() => setFit(value => !value)}>{fit ? "放大至原始大小" : "縮放至符合視窗"}</Button>

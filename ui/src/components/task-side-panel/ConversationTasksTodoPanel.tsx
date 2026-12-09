@@ -1,13 +1,12 @@
 import type { ReactNode } from "react";
 import type { ConversationTaskHandoff, Issue } from "@paperclipai/shared";
-import { AgentTasksPanel } from "@/components/chat/AgentWorkPanels";
 import { MainAgentLiveWorkPanel } from "@/components/chat/MainAgentLiveWorkPanel";
 import { useCoordinatorChatTaskHandoffs } from "@/components/coordinator/CoordinatorChatTaskHandoffs";
-import { CoordinatorConversationTasksPanel } from "@/components/coordinator/CoordinatorConversationTasksPanel";
 import { CoordinatorCreatedTaskLink } from "@/components/coordinator/CoordinatorTaskCommitment";
-import { TaskProgressPanel } from "@/components/task-progress/TaskProgressPanel";
+import { TaskProgressPanel, useActiveIssueProgress } from "@/components/task-progress/TaskProgressPanel";
 import { Button } from "@/components/ui/button";
-import { SectionTitle, TaskTodoPanel, type TodoPanelSections } from "./TaskTodoPanel";
+import { SectionTitle } from "./SectionTitle";
+import { TaskTodoPanel, type TodoPanelSections } from "./TaskTodoPanel";
 
 type WorkingCard = {
   task: Parameters<typeof CoordinatorCreatedTaskLink>[0]["task"];
@@ -41,24 +40,24 @@ function workingCards(items: TodoPanelSections["workingItems"], handoffs: Conver
   return cards.sort((a, b) => Number(b.task.status === "in_progress") - Number(a.task.status === "in_progress"));
 }
 
-function ConversationSections({ issue, agentId, coordinatorWorkspaceEnabled, sections, tasks }: {
+function ConversationSections({ issue, agentId, sections, tasks }: {
   issue: Issue;
   agentId: string;
-  coordinatorWorkspaceEnabled: boolean;
   sections: TodoPanelSections;
   tasks: ReturnType<typeof useCoordinatorChatTaskHandoffs>;
 }) {
   const cards = workingCards(sections.workingItems, tasks.handoffs);
+  const progress = useActiveIssueProgress(issue.id);
   return <MainAgentLiveWorkPanel companyId={issue.companyId} agentId={agentId} renderSlots={({ working, finished }) => (
     <div className="space-y-4" data-testid="conversation-tasks-todo">
+      <TaskProgressPanel issueRef={issue.id} hideEmpty />
       {sections.notice}
-      {sections.goal}
       {sections.needsYou}
       <section aria-label="Working" className="space-y-3">
         <SectionTitle>Working</SectionTitle>
         {working}
         {cards.map(({ task, details }) => <div key={task.issueId} className="overflow-hidden rounded-xl border border-border bg-card" data-testid="conversation-working-task">
-          <CoordinatorCreatedTaskLink task={task} />
+          <CoordinatorCreatedTaskLink task={task} working />
           {details}
         </div>)}
         {tasks.isPending && tasks.fetchStatus !== "idle" && <p role="status" className="text-sm text-muted-foreground">Loading tasks…</p>}
@@ -68,37 +67,29 @@ function ConversationSections({ issue, agentId, coordinatorWorkspaceEnabled, sec
         {tasks.hasNextPage && <Button size="xs" variant="ghost" disabled={tasks.isFetchingNextPage} onClick={() => void tasks.fetchNextPage()}>
           {tasks.isFetchingNextPage ? "Loading…" : "Load more conversation tasks"}
         </Button>}
-        <TaskProgressPanel issueRef={issue.id} hideEmpty emptyContent={
-          !working && cards.length === 0 && !tasks.isError && !tasks.isPending && !tasks.hasNextPage
-            ? <p className="text-sm text-muted-foreground">Nothing running right now.</p> : null
-        } />
+        {!working && cards.length === 0 && !progress.pending && !progress.active && !tasks.isError && !tasks.isPending && !tasks.hasNextPage
+          && <p className="text-sm text-muted-foreground">Nothing running right now.</p>}
       </section>
       {sections.todo}
-      <section aria-label="Finished earlier" className="space-y-3">
-        <SectionTitle>Finished earlier</SectionTitle>
+      <section aria-label="Recently finished" className="space-y-3">
+        <SectionTitle>Recently finished</SectionTitle>
         {finished}
         {sections.finished}
-        <details className="group" data-testid="agent-task-list">
-          <summary className="cursor-pointer select-none text-xs font-medium uppercase tracking-(--tracking-caps) text-muted-foreground">All tasks from this conversation</summary>
-          <div className="mt-3">
-            {coordinatorWorkspaceEnabled
-              ? <CoordinatorConversationTasksPanel conversationIssueId={issue.id} />
-              : <AgentTasksPanel companyId={issue.companyId} agentId={agentId} excludeIssueId={issue.id} />}
-          </div>
-        </details>
+        {!finished && !sections.finished && <p className="text-sm text-muted-foreground">Nothing finished recently.</p>}
       </section>
     </div>
   )} />;
 }
 
-/** Keeps TODO mutations and live transcript reads mounted once per Tasks tab. */
-export function ConversationTasksTodoPanel({ issue, agentId, coordinatorWorkspaceEnabled }: {
+/** Keeps TODO mutations and live transcript reads mounted once per Tasks tab. Order (Owner 2026-12-09): Progress,
+ * Needs you, Working, TODO, Recently finished; the TODO goal, older finished items and the full conversation task
+ * list are not shown. */
+export function ConversationTasksTodoPanel({ issue, agentId }: {
   issue: Issue;
   agentId: string;
-  coordinatorWorkspaceEnabled: boolean;
 }) {
   const tasks = useCoordinatorChatTaskHandoffs(issue.id, true, { includeClassic: true });
   return <TaskTodoPanel issue={issue} renderSections={sections => (
-    <ConversationSections issue={issue} agentId={agentId} coordinatorWorkspaceEnabled={coordinatorWorkspaceEnabled} sections={sections} tasks={tasks} />
+    <ConversationSections issue={issue} agentId={agentId} sections={sections} tasks={tasks} />
   )} />;
 }
