@@ -68,6 +68,8 @@ only a later authorized message or the exact personal board Retry above can rene
 See `docs/agents/execution-semantics.md` for retry and input rules.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.
+Promoting an interrupted-preparation retry clears only its exact same-task terminal
+legacy predecessor's stale checkout. Active or unrelated claims still gate promotion.
 Scheduled disposition-repair supersession proofs cover slots 2 through the saved
 episode's 2/5-attempt limit and bind the immediately preceding source slot.
 

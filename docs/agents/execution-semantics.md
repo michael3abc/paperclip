@@ -185,6 +185,10 @@ Preparations interrupted by shutdown, process loss or controller loss before
 provider work retain their own durable counter without a retry limit. An ordinary
 bootstrap failure keeps its failure counter and provider retry deadline; proof
 that provider work did not start does not turn a failure into an interruption.
+When an interrupted-preparation retry becomes due, its exact same-company,
+same-task and same-agent terminal legacy predecessor's checkout is released in the
+promotion transaction. A different execution or checkout owner still prevents
+promotion, and pause, review and dependency checks still apply.
 
 Immediate release recovery obeys the same backoff. A per-host in-memory circuit
 breaker (`server/src/services/host-circuit-breaker.ts`) defers wakes for an

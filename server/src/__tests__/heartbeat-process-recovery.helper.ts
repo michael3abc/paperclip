@@ -2104,8 +2104,11 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
         const receipts = await db.select().from(issueRecoveryActions).where(and(eq(issueRecoveryActions.sourceIssueId, issueId),
           eq(issueRecoveryActions.cause, "explicit_user_continuation_retry")));
         const [task] = await db.select().from(issues).where(eq(issues.id, issueId));
-        if (scenario === "timeout" || scenario === "upstream") {
+        // Liveness-first keeps retrying transient timeouts past the old two-attempt cap.
+        if (scenario === "timeout" || scenario === "upstream" || scenario === "exhausted") {
           expect(children).toHaveLength(1);
+          expect(children[0]).toMatchObject({ status: "scheduled_retry", scheduledRetryReason: "transient_failure",
+            scheduledRetryAttempt: scenario === "exhausted" ? 3 : 1 });
           expect(receipts).toHaveLength(1);
           expect(task!.executionRunId).toBe(children[0]!.id);
           await expect(executionContinuation.buildExecutionContinuation({ db, companyId, issueId, agentId,
@@ -2156,7 +2159,13 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
           await heartbeat.sweepStaleIssueLocks();
           await heartbeat.sweepStaleIssueLocks();
           const afterCleanup = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, runId));
-          expect(afterCleanup).toHaveLength(scenario === "cleanup_pending" ? 1 : 0);
+          if (scenario === "cleanup_pending_edited") {
+            expect(afterCleanup).toEqual([]);
+          } else {
+            expect(afterCleanup).toEqual([expect.objectContaining({ status: "scheduled_retry",
+              scheduledRetryReason: "transient_failure",
+              scheduledRetryAttempt: scenario === "cleanup_pending_exhausted" ? 3 : 1 })]);
+          }
           expect(await db.select().from(issueRecoveryActions).where(and(eq(issueRecoveryActions.sourceIssueId, issueId),
             eq(issueRecoveryActions.cause, "explicit_user_continuation_retry")))).toHaveLength(afterCleanup.length);
           expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0]!.executionRunId).toBe(afterCleanup[0]?.id ?? null);
@@ -2414,8 +2423,9 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
       ).toBe(false);
       const retries = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, runId));
       expect(retries).toHaveLength(1);
-      // One bounded transient retry, instead of escalating `setup_failed`.
-      expect(retries[0]).toMatchObject({ scheduledRetryReason: "transient_failure", scheduledRetryAttempt: 1 });
+      // A controller loss before dispatch retries preparation without charging provider attempts.
+      expect(retries[0]).toMatchObject({ scheduledRetryReason: "interrupted_preparation", scheduledRetryAttempt: 1,
+        contextSnapshot: { executionRetryAccounting: { failureRetries: 0, interruptedPreparations: 1 } } });
       expect(
         await db.select({ status: issues.status }).from(issues).where(eq(issues.id, issueId))
           .then((rows) => rows[0]?.status),
@@ -2584,22 +2594,23 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     expect(await getExecutionBlocker(db, companyId, issueId)).toBeNull();
   });
 
-  it("waits for a terminal predecessor's environment lease to be released", async () => {
+  it("admits queued input while a terminal predecessor's environment lease awaits cleanup", async () => {
     const { companyId, issueId, runId } = await seedRunFixture({ agentStatus: "idle", runStatus: "interrupted" });
     await db.update(heartbeatRuns).set({ resultJson: { conversationContinuation: "continue_conversation_v1" } }).where(eq(heartbeatRuns.id, runId));
     const [lease] = await db.insert(environmentLeases).values({ companyId, issueId, heartbeatRunId: runId, status: "active" }).returning();
-    expect(await getExecutionBlocker(db, companyId, issueId)).toMatchObject({ runId, cause: "execution_owner_active" });
-    // Scheduling itself has no execution authority. Actual queued admission
-    // must still block while the predecessor owns a process or lease.
+    // Liveness-first releases execution admission while the lease record still exists.
+    expect(await getExecutionBlocker(db, companyId, issueId)).toBeNull();
     const queuedId = randomUUID();
     const previous = (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId)))[0]!;
     await db.insert(heartbeatRuns).values({ id: queuedId, companyId, agentId: previous.agentId,
       status: "queued", contextSnapshot: { issueId, wakeReason: "issue_commented" } });
     const { createRunDispatch } = await import("../modules/run-dispatch/index.js");
     expect(await createRunDispatch(db).cancelStaleQueuedRun({ companyId, runId: queuedId,
-      expectedStatus: "queued", now: new Date() })).toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
-    await db.update(environmentLeases).set({ releasedAt: new Date(), status: "released" }).where(eq(environmentLeases.id, lease!.id));
-    expect(await getExecutionBlocker(db, companyId, issueId)).toBeNull();
+      expectedStatus: "queued", now: new Date() })).toMatchObject({ outcome: "not_stale" });
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, queuedId)))
+      .toEqual([expect.objectContaining({ status: "queued" })]);
+    expect(await db.select().from(environmentLeases).where(eq(environmentLeases.id, lease!.id)))
+      .toEqual([expect.objectContaining({ status: "active", releasedAt: null })]);
   });
 
   it("keeps an unsafe Stop blocked when recovery sees a deferred human comment", async () => {
@@ -3820,7 +3831,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     expect(mockAdapterExecute).not.toHaveBeenCalled();
   });
 
-  it("keeps a run this process dispatched held for reconciliation after its lease lapses", async () => {
+  it("retries a dispatched run in the charged lane after its controller lease lapses", async () => {
     const { companyId, runId, issueId } = await seedRunFixture({
       adapterType: "paperclip_runner", agentStatus: "idle", runtimeMode: "legacy",
     });
@@ -3838,23 +3849,30 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     expect(reaped?.resultJson).not.toHaveProperty("executionRecovery");
     expect(await db.select().from(heartbeatRuns).where(and(
       eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.retryOfRunId, runId),
-    ))).toEqual([]);
-    expect(await db.select().from(issueRecoveryActions)
-      .where(eq(issueRecoveryActions.sourceIssueId, issueId))).toEqual([
-      expect.objectContaining({ cause: "legacy_execution_requires_reconciliation" }),
-    ]);
+    ))).toEqual([expect.objectContaining({
+      status: "scheduled_retry", scheduledRetryReason: "transient_failure", scheduledRetryAttempt: 1,
+      contextSnapshot: expect.objectContaining({
+        executionRetryAccounting: expect.objectContaining({ failureRetries: 1 }),
+      }),
+    })]);
+    expect(await getExecutionBlocker(db, companyId, issueId)).toBeNull();
   });
 
-  it("keeps a lost preparation from an older build without a controller stamp in the charged lane", async () => {
+  it("recovers an older build's interrupted preparation without a controller process stamp", async () => {
     const { companyId, runId } = await seedRestartOrphanedLegacySetup("preparing");
     await db.update(heartbeatRuns).set({ runnerProfileJson: { adapterDispatch: { adapterType: "paperclip_runner" } } })
       .where(eq(heartbeatRuns.id, runId));
+    await db.delete(heartbeatRunEvents).where(eq(heartbeatRunEvents.runId, runId));
 
     await heartbeatService(db).reapOrphanedRuns();
 
     expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, companyId),
       eq(heartbeatRuns.retryOfRunId, runId)))).toEqual([expect.objectContaining({
-      status: "scheduled_retry", scheduledRetryReason: "transient_failure", scheduledRetryAttempt: 1 })]);
+      status: "scheduled_retry", scheduledRetryReason: "interrupted_preparation", scheduledRetryAttempt: 1,
+      contextSnapshot: expect.objectContaining({
+        executionRetryAccounting: expect.objectContaining({ failureRetries: 0, interruptedPreparations: 1 }),
+      }),
+    })]);
   });
 
   it("continues a chain whose preparations were killed twice and then interrupted again, without a Retry", async () => {
@@ -4290,7 +4308,9 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
         nativeSessionBackendFactory: factory,
         beforeNativeRuntimeSelection: async id => {
           reachedSelection = true;
-          await heartbeat.cancelRun(id);
+          await heartbeat.cancelRun(id, "Operator Stop", {
+            resultJson: { cancelledByActorType: "user", cancelledByUserId: "responsible-user" },
+          });
         },
       });
       await heartbeat.resumeQueuedRuns();
@@ -4324,7 +4344,9 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
           if (stage !== "dispatch") return;
           reachedDispatch = true;
           expect((await heartbeat.getRun(id))?.runtimeMode).toBe("native");
-          await heartbeat.cancelRun(id);
+          await heartbeat.cancelRun(id, "Operator Stop", {
+            resultJson: { cancelledByActorType: "user", cancelledByUserId: "responsible-user" },
+          });
         },
       });
       await heartbeat.resumeQueuedRuns();
@@ -5509,7 +5531,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     { name: "with an adapter.invoke event", invoked: true, resumes: false },
     { name: "with a workspace restore failure", restoreFailure: true, resumes: false },
   ] as Array<{ name: string; resumes: boolean; stage?: string; handoff?: boolean; processStarted?: boolean;
-    invoked?: boolean; restoreFailure?: boolean }>)("resumes a legacy run that a graceful shutdown stopped before adapter dispatch ($name)", async (variant) => {
+    invoked?: boolean; restoreFailure?: boolean }>)("recovers a legacy run interrupted by graceful shutdown ($name)", async (variant) => {
     const { resumes } = variant;
     const { agentId, runId, issueId } = await seedRunFixture({ adapterType: "process", agentStatus: "running" });
     await db.update(heartbeatRuns).set({
@@ -5538,13 +5560,23 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
       expect(await selectRecoveryRunsByAgent(agentId)).toEqual(expect.arrayContaining([
         expect.objectContaining({ id: result.retryRunIds[0], retryOfRunId: runId, status: "scheduled_retry" }),
       ]));
-    } else {
+    } else if (variant.restoreFailure) {
+      // Liveness-first retains the scoped unsafe archive hold.
       expect(interrupted!.resultJson?.executionRecovery).toBeUndefined();
       expect(result.retryRunIds).toEqual([]);
       expect(await selectRecoveryActionsForIssue(issueId)).toEqual([
         expect.objectContaining({ cause: "legacy_execution_requires_reconciliation" }),
       ]);
       expect(await getExecutionBlocker(db, interrupted!.companyId, issueId)).toMatchObject({ runId });
+    } else {
+      // Unknown dispatch outcomes retry as charged attempts without a false bootstrap certificate.
+      expect(interrupted!.resultJson?.executionRecovery).toBeUndefined();
+      expect(result.retryRunIds).toHaveLength(1);
+      expect(await selectRecoveryRunsByAgent(agentId)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: result.retryRunIds[0], retryOfRunId: runId,
+          status: "scheduled_retry", scheduledRetryReason: "transient_failure", scheduledRetryAttempt: 1 }),
+      ]));
+      expect(await getExecutionBlocker(db, interrupted!.companyId, issueId)).toBeNull();
     }
   });
 
@@ -5706,7 +5738,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     expect(await selectRecoveryActionsForIssue(issueId)).toEqual([]);
   });
 
-  it("preserves a settled no-replay decision across repeated terminalization while holding a new source run", async () => {
+  it("preserves a settled no-replay record and records a new source independently", async () => {
     const { companyId, agentId, runId, issueId } = await seedRunFixture({
       adapterType: "process",
       agentStatus: "idle",
@@ -5731,7 +5763,8 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     }
     expect(await db.select().from(issueRecoveryActions)
       .where(eq(issueRecoveryActions.sourceIssueId, issueId))).toEqual([settled]);
-    expect(await getExecutionBlocker(db, companyId, issueId)).toMatchObject({ runId });
+    // Reconciliation history alone does not gate execution under liveness-first.
+    expect(await getExecutionBlocker(db, companyId, issueId)).toBeNull();
 
     const [newSource] = await db.insert(heartbeatRuns).values({
       companyId, agentId, status: "failed", contextSnapshot: { issueId },
@@ -6017,7 +6050,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     expect(mockAdapterExecute).toHaveBeenCalledTimes(1);
   });
 
-  it("schedules bounded retries for failed accepted interaction continuation wakes", async () => {
+  it("automatically retries failed accepted interaction continuation wakes", async () => {
     const { companyId, agentId, runId, wakeupRequestId, issueId } =
       await seedQueuedIssueRunFixture();
     const interactionId = randomUUID();
@@ -6176,7 +6209,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     expect(comments[0]).toMatchObject({
       authorType: "system",
       createdByRunId: runId,
-      body: "Agent failed to resume after approval: `adapter_failed` — retrying (attempt 1/2)",
+      body: "Agent failed to resume after approval: `adapter_failed` — retrying automatically (attempt 1)",
     });
 
     const interaction = await db
@@ -6191,7 +6224,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
         status: "retrying",
         errorCode: "adapter_failed",
         attempt: 1,
-        maxAttempts: 2,
+        maxAttempts: 100,
         runId,
         retryRunId: retryRun?.id ?? null,
       },
@@ -6969,20 +7002,9 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     expect(notice?.body).not.toContain("secret/env bindings");
   });
 
-  it("escalates (does not retry) an accepted-interaction-continuation setup failure whose message matches neither retryable pattern", async () => {
-    // Negative-case counterpart to "schedules an infra retry for a setup
-    // failure caused by a transient sandbox provider worker restart" above.
-    // The injected failure message is the real *permanent* "provider not
-    // installed" message plugin-environment-driver.ts throws (see :135 and
-    // :233): "... is not installed or its plugin worker is not running."
-    // That phrase is NOT the transient lease-failure phrasing this heartbeat
-    // classifier is meant to catch (environment-runtime.ts:808's "is
-    // installed via plugin ... but its worker is not running"), so a
-    // correctly narrow classifier must not treat it as retryable
-    // infrastructure: it must escalate straight to needs-attention at
-    // attempt 1, not schedule a retry. If the classifier's sandbox-worker
-    // regex over-matches on the coincidental "worker is not running"
-    // substring, this test fails by finding a scheduled_retry row instead.
+  it("retries an accepted continuation with a transient code even when its message matches neither infrastructure pattern", async () => {
+    // The old text matcher does not recognize this message as a transient
+    // lease refusal. The persisted adapter_failed code still permits retry.
     const { companyId, agentId, runId, wakeupRequestId, issueId } =
       await seedQueuedIssueRunFixture();
     const interactionId = randomUUID();
@@ -7071,73 +7093,29 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
       exceptions: [{ stack: expect.stringContaining("heartbeat-process-recovery.helper.ts") }],
     });
 
-    const interaction = await waitForValue(async () => {
-      const row = await db
-        .select({ result: issueThreadInteractions.result })
-        .from(issueThreadInteractions)
-        .where(eq(issueThreadInteractions.id, interactionId))
-        .then((rows) => rows[0] ?? null);
-      const result = row?.result ?? null;
-      const resumeFailure =
-        result && "resumeFailure" in result ? result.resumeFailure : null;
-      return resumeFailure?.status === "needs_attention" ? row : null;
-    });
-    expect(interaction?.result).toMatchObject({
-      version: 1,
-      outcome: "accepted",
-      resumeFailure: {
-        status: "needs_attention",
-        errorCode: "adapter_failed",
-        runId,
-      },
-    });
-
-    // No scheduled retry: the classifier's FALSE branch must not schedule
-    // one for this run. (A downstream, unrelated recovery reassignment run
-    // may still exist for the issue once it's escalated and rerouted; the
-    // test only cares that *this* run's failure was not classified as
-    // retryable infrastructure.)
+    await heartbeat.waitForRunExecutionDrain(runId);
+    expect(failedRun?.resultJson).not.toHaveProperty("providerFailure");
     const runs = await selectRecoveryRunsByAgent(agentId);
-    expect(runs.some((row) => row.retryOfRunId === runId)).toBe(false);
-    expect(
-      runs.some(
-        (row) =>
-          row.status === "scheduled_retry" &&
-          row.scheduledRetryReason ===
-            INTERACTION_CONTINUATION_INFRA_RETRY_REASON,
-      ),
-    ).toBe(false);
-
-    // Instead it escalates straight to needs-attention, same as the
-    // retry-exhausted path.
-    const issue = await db
-      .select({ status: issues.status })
-      .from(issues)
-      .where(eq(issues.id, issueId))
-      .then((rows) => rows[0] ?? null);
-    expect(issue?.status).toBe("blocked");
-
-    const recoveryAction = await db
-      .select({
-        status: issueRecoveryActions.status,
-        sourceIssueId: issueRecoveryActions.sourceIssueId,
-      })
-      .from(issueRecoveryActions)
-      .where(eq(issueRecoveryActions.sourceIssueId, issueId))
-      .then((rows) => rows[0] ?? null);
-    expect(recoveryAction).toMatchObject({
-      status: "active",
-      sourceIssueId: issueId,
+    const retry = runs.find(row => row.retryOfRunId === runId);
+    expect(runs).toHaveLength(2);
+    expect(retry).toMatchObject({
+      status: "scheduled_retry",
+      scheduledRetryReason: INTERACTION_CONTINUATION_INFRA_RETRY_REASON,
+      scheduledRetryAttempt: 1,
+      contextSnapshot: { issueId, interactionId },
     });
-
-    const comments = await selectRecoveryCommentsForIssue(issueId);
-    expect(comments).toHaveLength(1);
-    expect(comments[0]).toMatchObject({
+    expect(await db.select({ result: issueThreadInteractions.result }).from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.id, interactionId))).toEqual([{
+      result: expect.objectContaining({ outcome: "accepted", resumeFailure: expect.objectContaining({
+        status: "retrying", errorCode: "adapter_failed", runId, retryRunId: retry!.id,
+      }) }),
+    }]);
+    expect(await selectRecoveryActionsForIssue(issueId)).toEqual([]);
+    expect(await selectRecoveryCommentsForIssue(issueId)).toEqual([expect.objectContaining({
       authorType: "system",
-      body: expect.stringContaining(
-        "Agent failed to resume after approval: `adapter_failed` — needs attention",
-      ),
-    });
+      createdByRunId: runId,
+      body: "Agent failed to resume after approval: `adapter_failed` — retrying automatically (attempt 1)",
+    })]);
 
     mockAdapterExecute.mockClear();
   });
@@ -7405,7 +7383,32 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     mockAdapterExecute.mockClear();
   });
 
-  it("blocks a projectless task before launch when its configured source directory is unavailable", async () => {
+  async function expectWorkspacePreparationRetry(input: {
+    companyId: string; agentId: string; issueId: string; runId: string;
+    projectId: string | null; projectWorkspaceId: string;
+  }) {
+    // Liveness-first retries these setup codes within the unknown-code budget.
+    const retries = await db.select().from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, input.companyId), eq(heartbeatRuns.retryOfRunId, input.runId),
+    ));
+    expect(retries).toEqual([expect.objectContaining({
+      agentId: input.agentId,
+      issueId: input.issueId,
+      status: "scheduled_retry",
+      scheduledRetryReason: "transient_failure",
+      scheduledRetryAttempt: 1,
+      scheduledRetryAt: expect.any(Date),
+    })]);
+    const [issue] = await db.select().from(issues).where(eq(issues.id, input.issueId));
+    expect(issue).toMatchObject({
+      status: "in_progress", executionRunId: retries[0]!.id,
+      projectId: input.projectId, projectWorkspaceId: input.projectWorkspaceId,
+    });
+    expect(await selectRecoveryActionsForIssue(input.issueId)).toEqual([]);
+    expect(await selectRecoveryCommentsForIssue(input.issueId)).toEqual([]);
+  }
+
+  it("retries a projectless task after its configured source directory fails preparation", async () => {
     mockAdapterExecute.mockClear();
     const { companyId, agentId, runId, issueId } =
       await seedQueuedIssueRunFixture();
@@ -7442,6 +7445,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
 
     await heartbeat.resumeQueuedRuns();
     await waitForRunToSettle(heartbeat, runId, 5_000);
+    await heartbeat.waitForRunExecutionDrain(runId);
 
     expect(mockAdapterExecute).not.toHaveBeenCalled();
 
@@ -7481,49 +7485,11 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
       },
     });
 
-    const issue = await waitForValue(async () =>
-      db
-        .select()
-        .from(issues)
-        .where(eq(issues.id, issueId))
-        .then((rows) => {
-          const row = rows[0] ?? null;
-          return row?.status === "blocked" ? row : null;
-        }),
-    );
-    expect(issue?.executionRunId).toBeNull();
-
-    const recoveryAction = await selectRecoveryActionForIssue(companyId, issueId);
-    expect(recoveryAction).toMatchObject({
-      kind: "workspace_validation",
-      cause: "workspace_validation_failed",
-      status: "active",
-      ownerType: "board",
-      ownerAgentId: null,
-      recoveryIssueId: null,
-    });
-    expect(recoveryAction?.evidence).toMatchObject({
-      sourceIssueId: issueId,
-      latestRunId: runId,
-      latestRunErrorCode: "workspace_validation_failed",
-      recoveryCause: "workspace_validation_failed",
-    });
-    expect(recoveryAction?.nextAction).toContain(
-      "The task's workspace could not be used",
-    );
-
-    const validationComment = await waitForValue(async () => {
-      const rows = await selectRecoveryCommentsForIssue(issueId);
-      return (
-        rows.find((comment) =>
-          comment.body.includes("workspace could not be used"),
-        ) ?? null
-      );
-    });
-    expect(validationComment).toBeTruthy();
+    await expectWorkspacePreparationRetry({ companyId, agentId, issueId, runId, projectId: null,
+      projectWorkspaceId });
   });
 
-  it("keeps an explicit local-path/worktree conflict blocked with a board action and no Sentry event", async () => {
+  it("retries an explicit local-path/worktree preparation conflict without a Sentry event", async () => {
     const { companyId, agentId, runId, issueId } = await seedQueuedIssueRunFixture();
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-local-workspace-policy-"));
     const projectId = randomUUID();
@@ -7556,15 +7522,8 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
       });
       expect(run.error).toContain("is not a git checkout");
       expect(mockAdapterExecute).not.toHaveBeenCalled();
-      const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
-      expect(issue).toMatchObject({ status: "blocked", executionRunId: null, projectId, projectWorkspaceId: workspaceId });
-      const [action] = await db.select().from(issueRecoveryActions).where(and(
-        eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.sourceIssueId, issueId),
-      ));
-      expect(action).toMatchObject({ status: "active", kind: "workspace_validation", ownerType: "board" });
-      expect(action.nextAction).toContain("workspace");
-      const comments = await selectRecoveryCommentsForIssue(issueId);
-      expect(comments.some((comment) => comment.body.includes("workspace could not be used"))).toBe(true);
+      await expectWorkspacePreparationRetry({ companyId, agentId, issueId, runId, projectId,
+        projectWorkspaceId: workspaceId });
       expect(mockCaptureRunFailure.mock.calls.filter(([event]) => event.runId === runId)).toEqual([]);
     } finally {
       await heartbeat.waitForRunExecutionDrain(runId);
@@ -7579,7 +7538,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     { name: "mixed recognized and unknown candidates", failures: ["auth", "unknown"], report: true },
     { name: "mixed local and authentication diagnostics", failures: ["mixed"], report: true },
     { name: "unknown clone failure", failures: ["unknown"], report: true },
-  ])("preserves failed workspace recovery while classifying managed Git connections: $name", async ({ failures, report }) => {
+  ])("preserves workspace retry evidence while classifying managed Git connections: $name", async ({ failures, report }) => {
     const { companyId, agentId, runId, issueId } = await seedQueuedIssueRunFixture();
     const home = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-git-connection-lifecycle-"));
     const bin = path.join(home, "bin");
@@ -7650,15 +7609,8 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
         } : undefined));
       expect(run.resultJson!.connectionFailure).toEqual(report ? undefined : materializations[0].connectionFailure);
       expect(mockAdapterExecute).not.toHaveBeenCalled();
-      const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
-      expect(issue).toMatchObject({ status: "blocked", executionRunId: null, projectId, projectWorkspaceId: workspaceIds[0] });
-      const [action] = await db.select().from(issueRecoveryActions).where(and(
-        eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.sourceIssueId, issueId),
-      ));
-      expect(action).toMatchObject({ status: "active", kind: "workspace_validation", ownerType: "board" });
-      expect(action.nextAction).toContain("workspace");
-      const comments = await selectRecoveryCommentsForIssue(issueId);
-      expect(comments.some((comment) => comment.body.includes("workspace could not be used"))).toBe(true);
+      await expectWorkspacePreparationRetry({ companyId, agentId, issueId, runId, projectId,
+        projectWorkspaceId: workspaceIds[0]! });
       expect(mockCaptureRunFailure.mock.calls.filter(([event]) => event.runId === runId)).toHaveLength(report ? 1 : 0);
       const calls = (await fs.readFile(callsPath, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as string[]);
       expect(calls).toHaveLength(failures.length);
@@ -7729,12 +7681,8 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
       expect(run.resultJson?.workspaceValidation).toBeUndefined();
       expect(run.error).toContain("Could not resolve hostname");
       expect(mockAdapterExecute).not.toHaveBeenCalled();
-      const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
-      expect(issue).toMatchObject({ status: "blocked", executionRunId: null, projectId, projectWorkspaceId: workspaceId });
-      const [action] = await db.select().from(issueRecoveryActions).where(and(
-        eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.sourceIssueId, issueId),
-      ));
-      expect(action).toMatchObject({ status: "active", ownerType: "board" });
+      await expectWorkspacePreparationRetry({ companyId, agentId, issueId, runId, projectId,
+        projectWorkspaceId: workspaceId });
       expect(mockCaptureRunFailure.mock.calls.filter(([event]) => event.runId === runId)).toHaveLength(0);
       const calls = (await fs.readFile(cloneCalls, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as string[]);
       expect(calls).toHaveLength(1);
@@ -11637,7 +11585,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     expect(retryRun?.id).toBeTruthy();
     expect(
       (retryRun?.contextSnapshot as Record<string, unknown>)?.retryReason,
-    ).toBe("transient_failure");
+    ).toBe("interrupted_preparation");
     expect(
       retryRun?.contextSnapshot as Record<string, unknown>,
     ).not.toHaveProperty("modelProfile");
@@ -12428,7 +12376,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
       ).toMatchObject({
         issueId,
         taskId: issueId,
-        retryReason: "transient_failure",
+        retryReason: runErrorCode === "process_lost" ? "interrupted_preparation" : "transient_failure",
         retryOfRunId: runId,
       });
       expect(
@@ -13028,7 +12976,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     const retryRun = runs.find((row) => row.id !== runId);
     expect(
       (retryRun?.contextSnapshot as Record<string, unknown>)?.retryReason,
-    ).toBe("transient_failure");
+    ).toBe("interrupted_preparation");
     expect(
       retryRun?.contextSnapshot as Record<string, unknown>,
     ).not.toHaveProperty("modelProfile");
