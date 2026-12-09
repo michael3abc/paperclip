@@ -411,25 +411,10 @@ export function TaskTodoPanel({ issue, renderSections }: {
       )}
     </section>
   );
-  const finished = (
-    <>
-      {view.recent.length > 0 && (
-        <section aria-label="Recently finished" className="space-y-2" data-testid="todo-recent">
-          <SectionTitle>Recently finished</SectionTitle>
-          <ul className="divide-y rounded-xl border bg-card">{view.recent.map((item) => <FinishedRow key={item.id} item={item} />)}</ul>
-        </section>
-      )}
-
-      {view.earlier.length > 0 && (
-        <details className="group" data-testid="todo-earlier">
-          <summary className="cursor-pointer select-none text-xs font-medium uppercase tracking-(--tracking-caps) text-muted-foreground hover:text-foreground">
-            {view.earlier.length} finished earlier
-          </summary>
-          <ul className="mt-2 divide-y rounded-xl border bg-card">{view.earlier.map((item) => <FinishedRow key={item.id} item={item} />)}</ul>
-        </details>
-      )}
-    </>
-  );
+  // Only items that finished recently are shown; older ones stay in the document (Owner 2026-12-09, HOM-411).
+  const finished = view.recent.length > 0
+    ? <ul className="divide-y rounded-xl border bg-card" data-testid="todo-recent">{view.recent.map((item) => <FinishedRow key={item.id} item={item} />)}</ul>
+    : null;
   return renderSections({
     needsYou, todo, finished, notice: null,
     workingItems: waitingRows.map(({ item }) => {

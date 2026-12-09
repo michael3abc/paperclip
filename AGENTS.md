@@ -329,7 +329,7 @@ viewer. Keep controls wrapped within narrow panels. See `docs/agents/ui-features
 (HOM-1106).
 
 Conversation Tasks includes TODO (HOM-1103 / HOM-411 prototype; Owner 2026-12-09):
-keep PROGRESS, NEEDS YOU, WORKING, TODO and FINISHED EARLIER in order with one shared
+keep PROGRESS, NEEDS YOU, WORKING, TODO and RECENTLY FINISHED in order with one shared
 uppercase heading style, no GOAL card, reuse TODO mutations and one live-work query
 owner. WORKING cards use the blue in-progress spinner unless the task waits on someone
 (blocked, queued, review). The TODO tab is retired: saved tabs become Tasks in

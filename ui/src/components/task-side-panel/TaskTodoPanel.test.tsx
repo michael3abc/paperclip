@@ -99,12 +99,13 @@ describe("TaskTodoPanel", () => {
     expect(text('[data-testid="todo-open-6"]')).toContain("done");
     expect(glyph("todo-finished-2")).toBe("Done");
     expect(glyph("todo-finished-5")).toBe("Cancelled");
-    // Finished: the two within six hours are shown, the eight-hour-old one is behind the fold.
+    // Finished: only the two within six hours are shown; the eight-hour-old one stays in the document (Owner 2026-12-09).
     expect(Array.from(container.querySelectorAll('[data-testid="todo-recent"] li')).map((node) => node.getAttribute("data-testid")))
       .toEqual(["todo-finished-2", "todo-finished-5"]);
     expect(text('[data-testid="todo-finished-2"]')).toContain("釋放 746 GiB");
-    expect(text('[data-testid="todo-earlier"] summary')).toBe("1 finished earlier");
-    expect(container.querySelector('[data-testid="todo-earlier"]')?.hasAttribute("open")).toBe(false);
+    expect(container.querySelector('[data-testid="todo-finished-1"]')).toBeNull();
+    expect(container.querySelector('[data-testid="todo-earlier"]')).toBeNull();
+    expect(container.textContent).not.toContain("finished earlier");
   });
 
   it("asks the agent to cancel an item through a comment, after a confirmation", async () => {

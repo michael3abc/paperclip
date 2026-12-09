@@ -17,8 +17,6 @@ vi.mock("@/api/issues", () => ({ issuesApi: { getDocument: fixture.getDocument, 
 vi.mock("@/lib/router", () => ({ Link: ({ to, children, ...props }: { to: string; children: ReactNode }) => <a href={to} {...props}>{children}</a> }));
 vi.mock("@/components/MarkdownBody", () => ({ MarkdownBody: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 vi.mock("@/components/coordinator/CoordinatorChatTaskHandoffs", () => ({ useCoordinatorChatTaskHandoffs: () => ({ handoffs: fixture.handoffs, isPending: false, isError: false, hasNextPage: fixture.hasNextPage, fetchNextPage: fixture.fetchNextPage }) }));
-vi.mock("@/components/coordinator/CoordinatorConversationTasksPanel", () => ({ CoordinatorConversationTasksPanel: () => <div>Searchable conversation tasks</div> }));
-vi.mock("@/components/chat/AgentWorkPanels", () => ({ AgentTasksPanel: () => <div>Classic agent tasks</div> }));
 vi.mock("@/components/chat/MainAgentLiveWorkPanel", () => ({ MainAgentLiveWorkPanel: ({ renderSlots }: { renderSlots: (slots: { working: ReactNode; finished: ReactNode }) => ReactNode }) => renderSlots({
   working: fixture.active ? <div>Now main agent<ul aria-label="Subagents"><li>Subagent audit</li></ul></div> : null,
   finished: fixture.active ? null : <div>Last run</div>,
@@ -46,15 +44,15 @@ let root: Root;
 let host: HTMLDivElement;
 let client: QueryClient;
 const settle = () => act(async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setTimeout(resolve, 0)); });
-async function render(coordinatorWorkspaceEnabled = true) {
-  await act(async () => root.render(<QueryClientProvider client={client}><ConversationTasksTodoPanel issue={{ id: "chat", companyId: "company", identifier: "HOM-411" } as Issue} agentId="agent" coordinatorWorkspaceEnabled={coordinatorWorkspaceEnabled} /></QueryClientProvider>));
+async function render() {
+  await act(async () => root.render(<QueryClientProvider client={client}><ConversationTasksTodoPanel issue={{ id: "chat", companyId: "company", identifier: "HOM-411" } as Issue} agentId="agent" /></QueryClientProvider>));
   await settle();
 }
 function button(label: string, parent: ParentNode = host) {
   return [...parent.querySelectorAll("button")].find(node => node.textContent?.trim() === label)!;
 }
 const working = () => host.querySelector('[aria-label="Working"]')!;
-const finished = () => host.querySelector('[aria-label="Finished earlier"]')!;
+const finished = () => host.querySelector('[aria-label="Recently finished"]')!;
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(now);
   fixture.active = false; fixture.progress = false; fixture.hasNextPage = false; fixture.fetchNextPage.mockReset();
@@ -74,7 +72,7 @@ describe("ConversationTasksTodoPanel", () => {
     const panel = host.querySelector('[data-testid="conversation-tasks-todo"]')!;
     expect(panel.firstElementChild?.getAttribute("data-testid")).toBe("progress-panel");
     expect([...panel.children].filter(node => node.tagName === "SECTION").map(node => node.getAttribute("aria-label")))
-      .toEqual(["Needs you", "Working", "To do", "Finished earlier"]);
+      .toEqual(["Needs you", "Working", "To do", "Recently finished"]);
     expect(host.querySelector('[aria-label="Goal"]')).toBeNull();
     expect(host.textContent).not.toContain("Deliver the prototype");
     const cards = [...working().querySelectorAll('[data-testid="conversation-working-task"]')];
@@ -92,10 +90,16 @@ describe("ConversationTasksTodoPanel", () => {
     expect(host.querySelector('[data-testid="todo-open-1"]')).toBeNull();
     expect(host.querySelector('[data-testid="todo-open-2"]')?.textContent).toContain("Next");
     expect(host.querySelector('[data-testid="todo-open-7"]')).not.toBeNull();
+    // Only Recently finished (Owner 2026-12-09): one heading, no older items and no full conversation task list.
     expect(finished().textContent).toContain("Recent result");
-    expect(finished().querySelector('[data-testid="todo-earlier"]')?.hasAttribute("open")).toBe(false);
-    expect(finished().querySelector('[data-testid="agent-task-list"]')?.hasAttribute("open")).toBe(false);
-    expect(finished().textContent).toContain("Searchable conversation tasks");
+    expect([...finished().querySelectorAll("h3")].map(node => node.textContent)).toEqual(["Recently finished"]);
+    expect(finished().querySelector("section, details")).toBeNull();
+    expect([...host.querySelectorAll("section")].map(node => node.getAttribute("aria-label"))).not.toContain("Finished earlier");
+    expect(host.textContent).not.toContain("Old result");
+    expect(host.textContent).not.toContain("finished earlier");
+    expect(host.textContent).not.toContain("All tasks from this conversation");
+    expect(host.querySelector("details")).toBeNull();
+    expect(finished().textContent).not.toContain("Nothing finished recently.");
   });
 
   it.each([
@@ -123,17 +127,25 @@ describe("ConversationTasksTodoPanel", () => {
     expect(working().textContent).not.toContain("Nothing running right now.");
   });
 
-  it.each([true, false])("places idle Last run first in history without requiring a TODO document (coordinator=%s)", async coordinator => {
+  it("places idle Last run first in Recently finished without requiring a TODO document", async () => {
     fixture.getDocument.mockRejectedValue(new ApiError("Not found", 404, null));
     fixture.handoffs = [];
-    await render(coordinator);
+    await render();
     expect(working().textContent).toContain("Nothing running right now.");
     expect(working().textContent).not.toContain("Last run");
     expect(finished().children[1].textContent).toBe("Last run");
     expect(host.querySelector('[aria-label="Goal"]')).toBeNull();
     expect(host.querySelector('[aria-label="Needs you"]')).toBeNull();
     expect(host.querySelector('[aria-label="To do"]')).toBeNull();
-    expect(host.textContent).toContain(coordinator ? "Searchable conversation tasks" : "Classic agent tasks");
+    expect(finished().textContent).not.toContain("Nothing finished recently.");
+  });
+
+  it("says nothing finished recently while the main agent works and only older items are finished", async () => {
+    fixture.active = true;
+    fixture.getDocument.mockResolvedValue({ body: body(items.filter(item => item.id !== 4)), updatedAt: now.toISOString() });
+    await render();
+    expect(finished().textContent).toContain("Nothing finished recently.");
+    expect(host.textContent).not.toContain("Old result");
   });
 
   it("retains legacy and failed TODO notices alongside live Tasks", async () => {
@@ -172,15 +184,15 @@ describe("ConversationTasksTodoPanel", () => {
     expect(fixture.addComment.mock.calls[3][5]).toBe(fixture.addComment.mock.calls[2][5]);
   });
 
-  it("loads older handoffs from WORKING in Classic and does not claim an empty queue before history is complete", async () => {
+  it("loads older handoffs from WORKING and does not claim an empty queue before history is complete", async () => {
     fixture.getDocument.mockRejectedValue(new ApiError("Not found", 404, null));
     fixture.handoffs = []; fixture.hasNextPage = true;
-    await render(false);
+    await render();
     expect(working().textContent).not.toContain("Nothing running");
     await act(async () => button("Load more conversation tasks").click());
     expect(fixture.fetchNextPage).toHaveBeenCalledTimes(1);
     fixture.handoffs = [handoff(10, "in_progress")]; fixture.hasNextPage = false;
-    await render(false);
+    await render();
     expect(working().textContent).toContain("Task 10");
   });
 

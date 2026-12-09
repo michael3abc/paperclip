@@ -332,7 +332,7 @@ mirrored messages retain their provenance through the UI adapter.
 
 ## Conversation Tasks + TODO（HOM-411 試做）
 
-Agent Chat 的 Tasks 依序顯示 PROGRESS / NEEDS YOU / WORKING / TODO / FINISHED EARLIER
+Agent Chat 的 Tasks 依序顯示 PROGRESS / NEEDS YOU / WORKING / TODO / RECENTLY FINISHED
 （Owner 2026-12-09）。各區標題共用 `SectionTitle`（xs、大寫、字距、muted）；不顯示
 GOAL 卡與進度條，goal 只留在文件給 agent。PROGRESS 卡只在有未結束 track 時出現在最上方；
 有進行中的 track 時 WORKING 不宣稱空閒。批次回答與取消沿用 TaskTodoPanel；WORKING 合併
@@ -340,10 +340,11 @@ open TODO 連結的未結束任務，以及本對話建立的 in_progress 任務
 去重並將 in_progress 排前。WORKING 任務卡用藍色 in-progress 轉圈；blocked、in_queue、
 in_review、idle 這類在等人的狀態保留原本圖示，其他狀態的無障礙標籤為「Working (狀態)」。
 NOW 與縮排、明確標示的 Subagent 卡在任務卡之前；同一組 live-work
-查詢在閒置時把 Last run 移到 FINISHED EARLIER。未開始的 TODO 保留 Next／Show more，
-近期完成項目直接顯示，較早項目與 All tasks from this conversation 預設收合；後者保留原本
-可搜尋、篩選、排序的任務列表（Classic 使用 AgentTasksPanel）。來源對話查詢仍有分頁；
-WORKING 使用目前已載入的 handoffs，可在 WORKING 或完整列表載入更多；未載入完不宣稱工作為空。
+查詢在閒置時把 Last run 移到 RECENTLY FINISHED。未開始的 TODO 保留 Next／Show more。
+完成區只留 RECENTLY FINISHED 一個標題（Owner 2026-12-09）：Last run 與六小時內完成的 TODO
+（最多三項），兩者皆無時顯示 Nothing finished recently.；較早完成的項目只留在 TODO 文件，
+面板不再列出 All tasks from this conversation。來源對話查詢仍有分頁；WORKING 使用目前已載入的
+handoffs，可在 WORKING 載入更多；未載入完不宣稱工作為空。
 沒有結構化 TODO 時只保留工作與歷史區塊，舊 markdown 提示仍顯示。獨立的 TODO 分頁已退役：
 對話中存下的 TODO 分頁轉為單一 Tasks；一般任務不再有 TODO 啟動項，存下的分頁改開唯讀的
 TODO 文件（Task documents 清單也列出它）。連結查詢仍最多 12 筆，

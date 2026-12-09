@@ -974,7 +974,7 @@ function TaskSidePanelForScope({
     content = <TaskProgressPanel issueRef={issue.id} />;
   } else if (activeTab.payload.kind === "agent-tasks") {
     content = conversationAgentId
-      ? <ConversationTasksTodoPanel issue={issue} agentId={conversationAgentId} coordinatorWorkspaceEnabled={coordinatorWorkspaceEnabled} />
+      ? <ConversationTasksTodoPanel issue={issue} agentId={conversationAgentId} />
       : null;
   } else if (activeTab.payload.kind === "todo") {
     // Retired tab kind (Owner 2026-12-09): restored state replaces it before render, so nothing opens it.
