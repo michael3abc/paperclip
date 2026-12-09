@@ -358,7 +358,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatIssueActivityAction } from "@/lib/activity-format";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { buildIssuePropertiesPanelKey } from "../lib/issue-properties-panel-key";
-import { openSkillPanelState, shouldSuppressTaskPanelUntilPlan } from "../lib/task-side-panel-state";
+import { openSkillPanelState, shouldSuppressTaskPanelUntilPlan, TASK_BROWSER_TAB_HASH } from "../lib/task-side-panel-state";
 import {
   interactionReadinessRefetchInterval,
   isDeferredConversationInteraction,
@@ -4319,6 +4319,11 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   const taskBrowserEnabled = boardAccess?.source === "session" && boardAccess.isInstanceAdmin === true;
   const taskBrowserStatus = useTaskBrowserStatus(issue?.id ?? "", taskBrowserEnabled && !!issue?.id);
   const taskBrowserSession = taskBrowserStatus.data?.session;
+  useEffect(() => {
+    if (!taskBrowserEnabled || !issue?.id || location.hash !== TASK_BROWSER_TAB_HASH) return;
+    openTaskSidePanel();
+    if (isMobile) setMobilePropsOpen(true);
+  }, [taskBrowserEnabled, issue?.id, location.hash, location.key, openTaskSidePanel, isMobile]);
   useEffect(() => {
     // A takeover request must be findable even when the side panel is closed.
     if (!taskBrowserEnabled || !issue?.id || !isActiveTaskBrowserSession(taskBrowserSession) || !taskBrowserSession.takeoverRequest) return;

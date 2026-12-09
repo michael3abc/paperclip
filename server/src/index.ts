@@ -1063,7 +1063,7 @@ async function startServerWithDatabaseTeardown(
     authReady,
     companyDeletionEnabled: config.companyDeletionEnabled,
     announcements: { enabled: config.announcementsEnabled, feedUrl: config.announcementsFeedUrl },
-    taskBrowser: { url: config.taskBrowserUrl, tokenFile: config.taskBrowserTokenFile },
+    taskBrowser: { url: config.taskBrowserUrl, tokenFile: config.taskBrowserTokenFile, personalProfile: config.taskBrowserPersonalProfile },
     pluginMigrationDb: pluginMigrationDb as any,
     betterAuthHandler,
     resolveSession,

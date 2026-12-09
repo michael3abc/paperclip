@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { Monitor } from "lucide-react";
 import type { TaskBrowserSession, TaskBrowserStatus } from "@paperclipai/shared";
 import { taskBrowserApi } from "@/api/task-browser";
@@ -16,6 +16,29 @@ export type TaskBrowserStatusQuery = UseQueryResult<TaskBrowserStatus, Error>;
 
 export function isActiveTaskBrowserSession(session: TaskBrowserSession | null | undefined): session is TaskBrowserSession {
   return !!session && (session.state === "starting" || session.state === "ready");
+}
+
+export function useOpenTaskBrowser(issueId: string, status: TaskBrowserStatusQuery) {
+  const queryClient = useQueryClient();
+  const queryKey = ["task-browser", issueId];
+  const pending = useRef(false);
+  const mutation = useMutation({
+    mutationFn: () => taskBrowserApi.open(issueId),
+    retry: false,
+    onSuccess: async data => {
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      queryClient.setQueryData(queryKey, data);
+    },
+    onError: () => { void queryClient.invalidateQueries({ queryKey, exact: true }); },
+    onSettled: () => { pending.current = false; },
+  });
+  function open() {
+    const data = status.data;
+    if (pending.current || status.error || !data?.configured || !data.personalProfile || data.session || data.personalProfile.holder) return;
+    pending.current = true;
+    mutation.mutate();
+  }
+  return { open, isPending: mutation.isPending, error: mutation.error };
 }
 
 // Several surfaces (header button, dialog, side-panel tab and its auto-open
@@ -66,6 +89,7 @@ export function useTaskBrowserStatus(issueId: string, enabled: boolean): TaskBro
 export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportClassName }: {
   issueId: string; enabled: boolean; status: TaskBrowserStatusQuery; connect: boolean; viewportClassName: string;
 }) {
+  const queryClient = useQueryClient();
   const [attempt, setAttempt] = useState(0);
   const [connection, setConnection] = useState<"connecting" | "connected" | "failed">("connecting");
   const [error, setError] = useState("");
@@ -273,7 +297,12 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
       <Button variant="outline" size="sm" disabled={busy} onClick={() => void refreshStatus()}>重新整理狀態</Button>
     </div>
     <div className="task-browser-controls flex flex-wrap items-center justify-between gap-2">
-      <Button variant="destructive" disabled={busy || !active} onClick={() => void action(() => taskBrowserApi.close(issueId))}>關閉瀏覽器</Button>
+      <Button variant="destructive" disabled={busy || !active} onClick={() => void action(async () => {
+        await taskBrowserApi.close(issueId);
+        void queryClient.invalidateQueries({
+          queryKey: ["task-browser"], predicate: query => query.queryKey[1] !== issueId,
+        });
+      })}>關閉瀏覽器</Button>
       {session?.control.mode === "human" && session.control.isMe
         ? <Button disabled={busy || !!status.error || !active} onClick={() => void action(() => taskBrowserApi.control(issueId, { mode: "agent" }))}>交回</Button>
         : <Button disabled={busy || !!status.error || session?.state !== "ready" || connection !== "connected" || !connect} onClick={() => void action(() => taskBrowserApi.control(issueId, { mode: "human" }))}>接手</Button>}
@@ -312,20 +341,39 @@ export function TaskBrowser({ issueId, enabled }: { issueId: string; enabled: bo
  * Side-panel tab body (HOM-1101). Only the active tab is mounted, so switching
  * away unmounts and disconnects the viewer; a hidden page also disconnects.
  */
-export function TaskBrowserTabContent({ issueId, enabled }: { issueId: string; enabled: boolean }) {
+export function TaskBrowserTabContent({ issueId, enabled, expectedProfile, onOpen, opening = false, openError }: {
+  issueId: string;
+  enabled: boolean;
+  expectedProfile?: string;
+  onOpen?: () => void;
+  opening?: boolean;
+  openError?: Error | null;
+}) {
   const status = useTaskBrowserStatus(issueId, enabled);
   const visibility = usePageVisibility();
   const session = status.data?.session;
   const notice = (text: string) => <p role="status" className="p-4 text-sm text-muted-foreground">{text}</p>;
   if (!enabled) return notice("此帳號無法使用任務瀏覽器。");
-  if (!status.data) {
+  if (!status.data || (onOpen && status.error && !isActiveTaskBrowserSession(session))) {
     return status.error
       ? <div className="flex items-center gap-2 p-4 text-sm text-destructive" role="alert">
-        無法取得瀏覽器狀態。<Button variant="ghost" size="sm" onClick={() => void status.refetch()}>重新整理</Button>
+        {openError?.message ?? "無法取得瀏覽器狀態。"}<Button variant="ghost" size="sm" onClick={() => void status.refetch()}>重新整理</Button>
       </div>
       : notice("正在載入瀏覽器狀態…");
   }
   if (status.data.configured === false) return notice("任務瀏覽器未啟用。");
+  if (opening) return notice("Linux Chrome 啟動中…");
+  if (expectedProfile && session?.profile !== expectedProfile) return notice("此設定檔的瀏覽器工作階段已關閉。");
+  if (onOpen && status.data.personalProfile) {
+    if (session && session.state === "closing") return notice("瀏覽器正在關閉。");
+    if (session && (!session.consent || session.profile !== status.data.personalProfile.name)) {
+      return notice("此任務已有其他瀏覽器工作階段。請關閉該瀏覽器後再開啟 Linux Chrome。");
+    }
+    if (!session) return <div className="flex flex-col items-start gap-2 p-4">
+      {openError && <p role="alert" className="text-sm text-destructive">{openError.message}</p>}
+      <Button onClick={onOpen}>開啟 Linux Chrome</Button>
+    </div>;
+  }
   if (!isActiveTaskBrowserSession(session)) return notice("瀏覽器已關閉。");
   return <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-y-auto p-2">
     {session.pageTitle && <p className="truncate text-sm font-medium" title={session.pageTitle}>{session.pageTitle}</p>}

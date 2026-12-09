@@ -65,6 +65,7 @@ type DatabaseMode = "embedded-postgres" | "postgres";
 export interface Config extends StorageConfig {
   taskBrowserUrl?: string;
   taskBrowserTokenFile?: string;
+  taskBrowserPersonalProfile?: string;
   deploymentMode: DeploymentMode;
   deploymentExposure: DeploymentExposure;
   bind: BindMode;
@@ -447,6 +448,7 @@ export function loadConfig(override?: PaperclipConfig | null): Config {
     taskBrowserUrl: process.env.PAPERCLIP_TASK_BROWSER_URL?.trim() || undefined,
     taskBrowserTokenFile: process.env.PAPERCLIP_TASK_BROWSER_TOKEN_FILE?.trim()
       ? resolveHomeAwarePath(process.env.PAPERCLIP_TASK_BROWSER_TOKEN_FILE.trim()) : undefined,
+    taskBrowserPersonalProfile: process.env.PAPERCLIP_TASK_BROWSER_PERSONAL_PROFILE,
     feedbackExportBackendToken,
     heartbeatSchedulerEnabled: process.env.HEARTBEAT_SCHEDULER_ENABLED !== "false",
     heartbeatSchedulerIntervalMs: Math.max(10000, Number(process.env.HEARTBEAT_SCHEDULER_INTERVAL_MS) || 30000),
