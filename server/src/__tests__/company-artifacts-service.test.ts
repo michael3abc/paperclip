@@ -931,7 +931,7 @@ describeEmbeddedPostgres("companyArtifactsService", () => {
       groupBy: "task",
       limit: 10,
     });
-    expect(grouped.groups?.map((group) => group.issue.identifier)).toEqual(["PAP-2", "PAP-1"]);
+    expect(grouped.groups?.map((group) => group.issue?.identifier)).toEqual(["PAP-2", "PAP-1"]);
     for (const group of grouped.groups ?? []) {
       expect(group.updatedAt).toBe(group.previewArtifacts[0]?.updatedAt);
     }
