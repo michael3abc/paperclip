@@ -277,6 +277,11 @@ keep their existing behavior. Video playback has no image zoom controls.
 Verify ImageGalleryModal interaction tests and actual browser layout/gestures at
 desktop and narrow viewport sizes; no backend, schema or API changes are needed.
 
+The task-wide gallery (chat images opened from a task or Agent Chat) numbers media
+in the order it was added: oldest is 1, newest is last (Owner 2026-12-09). The
+attachments API and outputs stay newest first; only the gallery sorts by creation
+time, keeping source order for equal times. See `ui/src/lib/issue-media-gallery.ts`.
+
 ## Local voice continuity across navigation
 
 LocalVoiceCallProvider owns one local voice call per company/user application scope,

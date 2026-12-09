@@ -255,13 +255,8 @@ import { IssueAttachmentsSection } from "../components/IssueAttachmentsSection";
 import { IssueDocumentsSection } from "../components/IssueDocumentsSection";
 import { IssuePlanDecompositionsSection } from "../components/IssuePlanDecompositionsSection";
 import { IssueOutputSection } from "../components/issue-output/IssueOutputSection";
-import { isImageAttachment, isVideoAttachment } from "../lib/issue-attachments";
-import {
-  getIssueOutputs,
-  getPromotedOutputAttachmentIds,
-  isImageLikeOutput,
-  isVideoLikeOutput,
-} from "../lib/issue-output";
+import { getPromotedOutputAttachmentIds } from "../lib/issue-output";
+import { buildIssueMediaGalleryItems } from "../lib/issue-media-gallery";
 import { IssueSiblingNavigation } from "../components/IssueSiblingNavigation";
 import type { MarkdownExternalReferenceMap } from "../components/MarkdownBody";
 import { StandaloneSchemaBlockList } from "../components/SchemaBlockCard";
@@ -6433,52 +6428,10 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     markIssueRead.mutate(receipt);
   }, [issueId, issue?.id, issue?.conversationAgentId, sessionUpdatedAt, readReceiptRevision]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const mediaGalleryItems = useMemo<GalleryMediaItem[]>(() => {
-    const items: GalleryMediaItem[] = [];
-    const seen = new Set<string>();
-
-    const mark = (
-      attachmentId: string | null | undefined,
-      contentPath: string,
-    ) => {
-      if (attachmentId) seen.add(`attachment:${attachmentId}`);
-      seen.add(`content:${contentPath}`);
-    };
-
-    const hasSeen = (
-      attachmentId: string | null | undefined,
-      contentPath: string,
-    ) =>
-      Boolean(attachmentId && seen.has(`attachment:${attachmentId}`)) ||
-      seen.has(`content:${contentPath}`);
-
-    for (const attachment of attachments ?? []) {
-      if (!isImageAttachment(attachment) && !isVideoAttachment(attachment))
-        continue;
-      items.push(attachment);
-      mark(attachment.id, attachment.contentPath);
-    }
-
-    for (const item of getIssueOutputs(workProducts).items) {
-      const meta = item.metadata;
-      if (!meta) continue;
-      const isMedia =
-        isImageLikeOutput(meta.contentType, meta.originalFilename ?? item.title) ||
-        isVideoLikeOutput(meta.contentType, meta.originalFilename);
-      if (!isMedia || hasSeen(meta.attachmentId, meta.contentPath)) continue;
-      items.push({
-        id: `work-product-${item.id}`,
-        contentPath: meta.contentPath,
-        openPath: meta.openPath,
-        downloadPath: meta.downloadPath,
-        contentType: meta.contentType,
-        originalFilename: meta.originalFilename ?? item.title,
-      });
-      mark(meta.attachmentId, meta.contentPath);
-    }
-
-    return items;
-  }, [attachments, workProducts]);
+  const mediaGalleryItems = useMemo<GalleryMediaItem[]>(
+    () => buildIssueMediaGalleryItems(attachments, workProducts),
+    [attachments, workProducts],
+  );
 
   const openIssueGallery = useCallback(
     (src: string) => {
