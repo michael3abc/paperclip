@@ -3,7 +3,7 @@ import type { AiConnectionLoginIntent, LocalAiLoginAttempt, LocalAiLoginStatus }
 import { aiConnectionsApi } from "@/api/ai-connections";
 import { describeError } from "@/api/errors";
 
-type LoginAttempt = Pick<LocalAiLoginAttempt, "sessionId">;
+type LoginAttempt = Pick<LocalAiLoginAttempt, "sessionId" | "command">;
 
 /** Every authentication host uses the same local credential check and login lifecycle. */
 export function useLocalAiLogin(companyId: string | null, intent: AiConnectionLoginIntent, enabled: boolean, resumeSessionId?: string | null) {
