@@ -217,6 +217,19 @@ function seedList(
   return itemKeys;
 }
 
+function seedParagraph(editor: LexicalEditor, label: string) {
+  editor.update(
+    () => {
+      const root = $getRoot();
+      root.clear();
+      const text = $createTextNode(label);
+      root.append($createParagraphNode().append(text));
+      text.selectEnd();
+    },
+    { discrete: true },
+  );
+}
+
 describe("list editing plugin (real Lexical)", () => {
   it("creates rich bullet and numbered lists after Shift+Enter in enter-to-submit composers", () => {
     const harness = createRichListEditor("enter");
@@ -237,7 +250,8 @@ describe("list editing plugin (real Lexical)", () => {
       const shiftEnter = harness.pressShiftEnter();
       expect(shiftEnter.defaultPrevented).toBe(true);
 
-      // Type "- " on the new paragraph; MarkdownShortcutPlugin must promote it to a bullet list.
+      // Shift+Enter is a soft line break here; typing "- " on the new line moves it into its own
+      // paragraph, and MarkdownShortcutPlugin must promote that paragraph to a bullet list.
       harness.typeText("- first item");
 
       expect(serializeTree(harness.editor)).toEqual([
@@ -291,6 +305,55 @@ describe("list editing plugin (real Lexical)", () => {
           ],
         },
       ]);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("keeps Shift+Enter in a paragraph as a soft line break, without a blank line between the lines", () => {
+    const harness = createRichListEditor("enter");
+    try {
+      seedParagraph(harness.editor, "first line");
+      const shiftEnter = harness.pressShiftEnter();
+      expect(shiftEnter.defaultPrevented).toBe(true);
+      harness.typeText("second line");
+      harness.pressShiftEnter();
+      // A list marker in the middle of a line is ordinary text.
+      harness.typeText("third - line");
+
+      expect(serializeTree(harness.editor)).toEqual([
+        { type: "paragraph", text: "first line\nsecond line\nthird - line" },
+      ]);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("starts a numbered list after a blank line without keeping the blank line inside the paragraph", () => {
+    const harness = createRichListEditor("enter");
+    try {
+      seedParagraph(harness.editor, "Steps:");
+      harness.pressShiftEnter();
+      harness.pressShiftEnter();
+      harness.typeText("1. first");
+
+      expect(serializeTree(harness.editor)).toEqual([
+        { type: "paragraph", text: "Steps:" },
+        { type: "list", listType: "number", items: [{ text: "first", value: 1, indent: 0 }] },
+      ]);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("leaves a list marker after a soft break as text when Enter does not submit", () => {
+    const harness = createRichListEditor("mod-enter");
+    try {
+      seedParagraph(harness.editor, "Agenda:");
+      harness.pressShiftEnter();
+      harness.typeText("- item");
+
+      expect(serializeTree(harness.editor)).toEqual([{ type: "paragraph", text: "Agenda:\n- item" }]);
     } finally {
       harness.cleanup();
     }

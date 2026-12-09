@@ -4,12 +4,16 @@ import {
   $createParagraphNode,
   $getSelection,
   $isElementNode,
+  $isLineBreakNode,
+  $isParagraphNode,
   $isRangeSelection,
+  $isRootOrShadowRoot,
   COMMAND_PRIORITY_HIGH,
   INSERT_PARAGRAPH_COMMAND,
   KEY_BACKSPACE_COMMAND,
   KEY_ENTER_COMMAND,
   KEY_TAB_COMMAND,
+  TextNode,
   type ElementNode,
   type LexicalEditor,
   type LexicalNode,
@@ -270,6 +274,37 @@ export interface RegisterListEditingOptions {
   getSubmitKey: () => ComposerSubmitKey;
 }
 
+// A list marker typed at the start of a line: "- ", "* ", "+ " or "1. ".
+const LIST_MARKER_AT_LINE_START = /^(?:[-*+]|\d{1,9}\.) $/;
+
+/**
+ * Shift+Enter in a paragraph is a soft line break, so the next line is stored
+ * directly under the previous one ("a\nb"), with no blank line between them.
+ * A list marker typed at the start of that line is in the middle of the
+ * paragraph, where Markdown shortcuts never look. When the marker's space is
+ * typed, move the line into its own paragraph; the shortcut then turns it into
+ * a list, the same way it does on a first line.
+ */
+export function $splitListMarkerLineFromParagraph(node: TextNode): boolean {
+  const lineBreak = node.getPreviousSibling();
+  if (!$isLineBreakNode(lineBreak)) return false;
+  const paragraph = node.getParent();
+  if (!$isParagraphNode(paragraph) || !$isRootOrShadowRoot(paragraph.getParent())) return false;
+  const selection = $getSelection();
+  if (!$isRangeSelection(selection) || !selection.isCollapsed() || selection.anchor.key !== node.getKey()) return false;
+  if (!LIST_MARKER_AT_LINE_START.test(node.getTextContent().slice(0, selection.anchor.offset))) return false;
+
+  const line = $createParagraphNode();
+  paragraph.insertAfter(line);
+  const moving: LexicalNode[] = [];
+  for (let current: LexicalNode | null = node; current; current = current.getNextSibling()) moving.push(current);
+  line.append(...moving);
+  lineBreak.remove();
+  // A blank line typed before the marker is now the gap between the two blocks.
+  for (let last = paragraph.getLastChild(); $isLineBreakNode(last); last = paragraph.getLastChild()) last.remove();
+  return true;
+}
+
 export function registerListEditingCommands(
   editor: LexicalEditor,
   options: RegisterListEditingOptions,
@@ -285,16 +320,25 @@ export function registerListEditingCommands(
 
       const selection = $getSelection();
       if (!$isRangeSelection(selection)) return false;
+      // In a paragraph, keep Lexical's soft line break: a new paragraph would
+      // be stored as "a\n\nb" and show a blank line between the two lines
+      // (Owner 2026-12-09, HOM-411). A list marker typed on the new line still
+      // starts a list through $splitListMarkerLineFromParagraph.
+      if ($isParagraphNode(selection.anchor.getNode().getTopLevelElement())) return false;
 
       // In enter-to-submit composers, Shift+Enter is the primary newline key.
       // Dispatch INSERT_PARAGRAPH_COMMAND instead of Lexical's default soft
-      // <br> break so markdown list shortcuts work on new lines, list items
-      // continue cleanly, and empty list items dedent/exit naturally.
+      // <br> break so list items continue cleanly and empty list items
+      // dedent/exit naturally.
       event.preventDefault();
       return editor.dispatchCommand(INSERT_PARAGRAPH_COMMAND, undefined);
     },
     COMMAND_PRIORITY_HIGH,
   );
+
+  const unregisterListMarkerLine = editor.registerNodeTransform(TextNode, (node) => {
+    if (options.getSubmitKey() === "enter") $splitListMarkerLineFromParagraph(node);
+  });
 
   const unregisterTab = editor.registerCommand(
     KEY_TAB_COMMAND,
@@ -359,6 +403,7 @@ export function registerListEditingCommands(
 
   return () => {
     unregisterEnter();
+    unregisterListMarkerLine();
     unregisterInsertParagraph();
     unregisterTab();
     unregisterBackspace();
