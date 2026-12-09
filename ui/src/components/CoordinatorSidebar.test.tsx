@@ -242,6 +242,7 @@ describe("Coordinator pinned pages", () => {
     fixture.recentTasks = [task];
     await renderSidebar();
     const recents = container.querySelector('[aria-label="Recents"]')!;
+    // A fresh layout starts with the default Plugins pin (upstream #23578); new pins follow it.
     const pinnedLinks = pinnedTargets;
     for (const label of ["Release task", "CTO", "Launch"]) {
       const button = recents.querySelector<HTMLButtonElement>(`button[aria-label="Pin ${label}"]`)!;
@@ -250,7 +251,7 @@ describe("Coordinator pinned pages", () => {
       await act(async () => button.click());
       expect(button.getAttribute("aria-pressed")).toBe("true");
     }
-    expect(pinnedLinks()).toEqual(["/issues/TASK-1", "/chats/cto", "project:Launch"]);
+    expect(pinnedLinks()).toEqual(["/apps", "/issues/TASK-1", "/chats/cto", "project:Launch"]);
     fixture.pathname = "/COO/issues";
     fixture.recentTasks = [];
     fixture.chats = [];
@@ -259,10 +260,10 @@ describe("Coordinator pinned pages", () => {
     root = createRoot(container);
     await renderSidebar();
     expect(container.querySelector('[aria-label="Recents"]')).toBeNull();
-    expect(pinnedLinks()).toEqual(["/issues/TASK-1", "/chats/cto", "project:Launch"]);
+    expect(pinnedLinks()).toEqual(["/apps", "/issues/TASK-1", "/chats/cto", "project:Launch"]);
     expect(pinnedPage("/issues/TASK-1")?.textContent).toContain("Renamed release task");
     await click("Unpin Renamed release task");
-    expect(pinnedLinks()).toEqual(["/chats/cto", "project:Launch"]);
+    expect(pinnedLinks()).toEqual(["/apps", "/chats/cto", "project:Launch"]);
   });
   it("matches pinned and recent agent avatar dimensions to task status icons", async () => {
     fixture.agents = [{ id: "cto", companyId: "company", name: "CTO", urlKey: "cto", role: "cto", status: "idle" } as Agent];
@@ -889,12 +890,15 @@ describe("Coordinator project tasks", () => {
     await act(async () => projectToggle(recent).click());
     await flush();
     await act(async () => recent.querySelector<HTMLButtonElement>('[aria-label="Pin Onboarding"]')!.click());
-    const pinned = pinnedRows()[0]!;
+    // The fresh layout's default Plugins pin (upstream #23578) stays above the new project pin.
+    const pinnedProject = () => pinnedRows().find(row => row.querySelector('[aria-label="Unpin Onboarding"]'));
+    const pinned = pinnedProject()!;
     await act(async () => projectToggle(pinned).click());
     await flush();
     expect(pinned.querySelector('a[href="/issues/TASK-42"]')).not.toBeNull();
     await act(async () => pinned.querySelector<HTMLButtonElement>('[aria-label="Unpin Onboarding"]')!.click());
-    expect(pinnedRows()).toHaveLength(0);
+    expect(pinnedProject()).toBeUndefined();
+    expect(pinnedTargets()).toEqual(["/apps"]);
     expect(recent.querySelector('a[href="/issues/TASK-42"]')).not.toBeNull();
   });
 

@@ -1515,7 +1515,6 @@ const mcpSkillsBoardOperations = [
 ] as const;
 
 const BOARD_ONLY_OPERATIONS = new Set([
-  "PUT /api/agents/{id}/worker-policy",
   // Workload identity status and key rotation are board-only (assertBoard in routes/workload-identity.ts).
   "GET /api/companies/{companyId}/workload-identity",
   "POST /api/companies/{companyId}/workload-identity/rotation",
@@ -4240,7 +4239,7 @@ registry.registerPath({
 registry.registerPath({
   method: "put", path: "/api/agents/{id}/worker-policy", tags: ["agents"],
   summary: "Save a project main's worker choices and managed instruction block",
-  description: "Requires board access and agent/instruction management authority. Compares the policy revision and document hash; preserves existing tasks, sessions and holds. Worker options may pin an existing explicit AI connection; sharing and installation are checked without creating credentials or grants.",
+  description: "Requires board agent/instruction management authority, or an available same-company agent granted canConfigureMainWorkers by the board. Agents can only retain identical saved AI connection choices. External instructions remain admin-only. Compares the policy revision and document hash; preserves existing tasks, sessions and holds. Worker options may pin an existing explicit AI connection; sharing and installation are checked without creating credentials or grants.",
   request: { params: z.object({ id: z.string() }), body: jsonBody(savePmWorkerPolicySchema) },
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict, 422: r.unprocessable },
 });

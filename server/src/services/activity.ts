@@ -230,6 +230,7 @@ export function activityService(db: Db) {
           ${heartbeatRuns.resultJson} -> 'costUsd'
         ),
         'stopReason', ${heartbeatRuns.resultJson} -> 'stopReason',
+        'commentNonDeliveryReason', ${heartbeatRuns.resultJson} #> '{commentNonDelivery,reason}',
         'effectiveTimeoutSec', ${heartbeatRuns.resultJson} -> 'effectiveTimeoutSec',
         'effectiveTimeoutMs', ${heartbeatRuns.resultJson} -> 'effectiveTimeoutMs',
         'timeoutConfigured', ${heartbeatRuns.resultJson} -> 'timeoutConfigured',

@@ -328,7 +328,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { usePageSettled } from "@/hooks/usePageSettled";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
-import { TaskBrowser } from "@/components/TaskBrowser";
+import { TaskBrowser, isActiveTaskBrowserSession, useTaskBrowserStatus } from "@/components/TaskBrowser";
+import { claimTaskBrowserArrival } from "@/lib/task-browser-arrivals";
 import { describeError, isTransientError } from "@/api/errors";
 import {
   Sheet,
@@ -4321,6 +4322,17 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       if (isMobile) setMobilePropsOpen(true);
     }
   }, [pluginPanels, taskPanelAccountScope, issue?.companyId, issue?.id, openTaskSidePanel, isMobile]);
+  // Linux task browser: only a signed-in human instance admin (HOM-1057/HOM-1101).
+  const taskBrowserEnabled = boardAccess?.source === "session" && boardAccess.isInstanceAdmin === true;
+  const taskBrowserStatus = useTaskBrowserStatus(issue?.id ?? "", taskBrowserEnabled && !!issue?.id);
+  const taskBrowserSession = taskBrowserStatus.data?.session;
+  useEffect(() => {
+    // A takeover request must be findable even when the side panel is closed.
+    if (!taskBrowserEnabled || !issue?.id || !isActiveTaskBrowserSession(taskBrowserSession) || !taskBrowserSession.takeoverRequest) return;
+    if (!claimTaskBrowserArrival(taskPanelAccountScope, issue.companyId, issue.id, "panel", `${taskBrowserSession.id}:${taskBrowserSession.takeoverRequest.at}`)) return;
+    openTaskSidePanel();
+    if (isMobile) setMobilePropsOpen(true);
+  }, [taskBrowserEnabled, taskBrowserSession, taskPanelAccountScope, issue?.companyId, issue?.id, openTaskSidePanel, isMobile]);
   const browserQuery = useTaskBrowsers(issue?.id, issue?.companyId);
   const { openBrowserId, openBrowser: setOpenBrowserId, acknowledgeBrowserOpened: handleBrowserOpened } =
     useBrowserArrivals(currentUserId ?? "anonymous", issue?.id, browserQuery.data);
@@ -6591,6 +6603,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             dismissedPluginPanelKeys={dismissedPluginPanelKeys.current}
             openBrowserId={openBrowserId}
             onBrowserOpened={handleBrowserOpened}
+            taskBrowserEnabled={taskBrowserEnabled}
             key={panelIssue.id}
             {...sharedProps}
             showDocumentSourceTask={persistedAgentChat}
@@ -8471,7 +8484,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         : null}
 
       <TaskBrowser key={`browser:${issue.id}`} issueId={issue.id}
-        enabled={boardAccess?.source === "session" && boardAccess.isInstanceAdmin === true} />
+        enabled={taskBrowserEnabled} />
       <IssueMonitorBanner
         key={issue.id}
         hasActiveRun={hasLiveRuns}
@@ -9399,6 +9412,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                     dismissedPluginPanelKeys={dismissedPluginPanelKeys.current}
                     openBrowserId={openBrowserId}
                     onBrowserOpened={handleBrowserOpened}
+                    taskBrowserEnabled={taskBrowserEnabled}
                     key={`${issue.id}:mobile`}
                     issue={issue}
                     showDocumentSourceTask={persistedAgentChat}

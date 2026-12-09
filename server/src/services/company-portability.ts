@@ -1,3 +1,4 @@
+import { withoutInitialMainWorkersPermission } from "../lib/agent-main-workers-permission.js";
 import { publishActivity, type ActivityPublication } from "./activity-log.js";
 import { currentPluginInteractionOrigin } from "./plugin-interaction-context.js";
 import { assertAgentInteraction } from "./agent-interaction-policy.js";
@@ -4277,8 +4278,9 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
           },
         ) as Record<string, unknown>;
         const portablePermissions = pruneDefaultLikeValue(agent.permissions ?? {}, { dropFalseBooleans: true }) as Record<string, unknown>;
-        // HOM-611: the fixed-workspace grant is a board choice for this agent only; packages never carry it.
+        // HOM-611/HOM-1109: board-only grants belong to this agent; packages never carry them.
         delete portablePermissions.canConfigureFixedWorkspace;
+        delete portablePermissions.canConfigureMainWorkers;
         if (Object.hasOwn(agent.permissions ?? {}, "interactions")) {
           delete portablePermissions.interactions;
           warnings.push(`Agent ${slug} interaction restrictions are not copied by company packages; configure them through the interaction-permissions CLI after import.`);
@@ -5766,8 +5768,8 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
             adapterConfig: normalizedAdapter.adapterConfig,
             runtimeConfig: sanitizeImportedAgentRuntimeConfig(manifestAgent.runtimeConfig, existingImportAgent?.runtimeConfig),
             budgetMonthlyCents: manifestAgent.budgetMonthlyCents,
-            // HOM-611: an import never grants or revokes the board's fixed-workspace grant.
-            permissions: withoutInitialFixedWorkspacePermission(manifestAgent.permissions),
+            // HOM-611/HOM-1109: imports never grant or revoke board-only configuration permissions.
+            permissions: withoutInitialMainWorkersPermission(withoutInitialFixedWorkspacePermission(manifestAgent.permissions)),
             metadata: manifestAgent.metadata,
           };
           // "import", not "system": the UI reads this to explain that the

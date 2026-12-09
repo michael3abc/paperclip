@@ -577,6 +577,15 @@ describe("openapi routes", () => {
     expect(operation.responses["403"]).toBeDefined();
   });
 
+  it("HOM-1109 documents main worker saves for board and permission-holding agents", () => {
+    const spec = buildOpenApiSpec() as any;
+    const operation = spec.paths["/api/agents/{id}/worker-policy"].put;
+    expect(operation["x-paperclip-authorization"]).toEqual({ actor: "board_or_agent" });
+    expect(operation.security).toContainEqual({ AgentBearerAuth: [] });
+    expect(operation.description).toContain("canConfigureMainWorkers");
+    expect(operation.responses["409"]).toBeDefined();
+  });
+
   it("documents task-tree controls as board-only and names the human page", () => {
     const spec = buildOpenApiSpec() as any;
     const boardSecurity = [{ BoardSessionAuth: [] }, { BoardApiKeyAuth: [] }];

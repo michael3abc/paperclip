@@ -22,6 +22,13 @@ handoff: answering/accepting/rejecting an interaction, main Continue, or a Chat-
 comment repoints it transactionally. Worker runs cannot repoint it; hidden or
 stale-generation handoffs use the documented routing fallbacks.
 
+HOM-1109: only the board grants/revokes `canConfigureMainWorkers` (default off).
+An available holder may save any same-company project main's worker-policy only;
+keep general configuration/instruction authority, external-instructions admin
+checks, revision/hash concurrency and actual-actor audit. Agent AI connection
+choices must exactly retain saved selections; new agents/company imports never
+inherit this grant. See `docs/api/agents.md`.
+
 Execution is liveness-first (Owner 2026-11-13):
 `/home/michael/services/docs/agents/liveness-first.md` overrides conflicting
 fail-closed rules here. Unknown outcomes abandon, release gates and resend with
@@ -30,8 +37,21 @@ proof is collected in the background. Owner Stop/cancel/pause still apply.
 Saved native sessions survive stops/status changes without authorizing a wake; Owner
 Stop/cancel/pause and ordinary input admission remain authoritative. Directory
 overrides do not acquire remote-storage compatibility gates.
+Rejected queued comment input keeps a server-owned `commentNonDelivery` receipt
+in the cancelled run result (HOM-1114), projected as read-only `nonDelivery` on
+comment reads. Show the persistent notice beside that comment in Chat and Classic,
+without granting replay authority. Exclude recovered valid inputs, edited revisions,
+foreign-company/task comments and inputs with later delivery evidence. See
+`docs/api/issues.md` and `docs/agents/execution-semantics.md`.
+Final run replies ending in textual tool calls retain server-owned
+`metadata.unexecutedToolCallText` (HOM-1125). Chat and Classic show the tool names
+with an inert, collapsed raw suffix; never execute or retry it. See
+`docs/agents/ui-features.md`.
 Gate release grants no input authority: each saved comment needs its own receipt
-(invalid input cancels without a hold or retry; pre-Stop input is never replayed).
+(invalid input cancels without a hold or retry). Owner 2026-12-08 (HOM-411 TODO
+#325, HOM-1126): a new personal board Retry may deliver that same person's
+undelivered input from its exact Stop once; agent/automatic retries and earlier
+Stops never acquire this exception. Recheck saved authority at queue/dispatch.
 Unsafe archives and retained unsaved files keep their scoped file hold until
 verified repair, completed recovery or a fresh-workspace readiness receipt.
 Missing input receipts are unknown: warn and dispatch under ordinary admission;
@@ -44,7 +64,7 @@ ordinary admission; only an explicit continuation refusal creates a recovery wai
 Missing, reassigned or terminal tasks are explicit continuation refusals, never
 the no-source outcome of completed recovery.
 Recorded Owner Stop still bounds saved input when cleanup proof is pending;
-only a later authorized message can renew its admission.
+only a later authorized message or the exact personal board Retry above can renew its admission.
 See `docs/agents/execution-semantics.md` for retry and input rules.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.
@@ -310,9 +330,21 @@ Task browser viewers require a human cookie instance_admin plus active task-comp
 membership; agents always receive 403. Keep task/session/user-bound one-use tickets,
 upgrade-time scope/readiness checks and companion-enforced input ownership. The
 viewer dialog declares aria-modal so task shortcuts cannot archive or navigate
-away while it owns keyboard input. No
-configuration disables the feature. See `docs/agents/ui-features.md`,
+away while it owns keyboard input. The Chat/task side-panel tab (HOM-1101) is not
+modal: its viewer container is a shortcut-guard target and connects only while
+selected and visible. No configuration disables the feature. See `docs/agents/ui-features.md`,
 `docs/api/issues.md` and `doc/instance-configuration.md` (HOM-1057).
+
+Task-browser canvas presses take control only from the agent while connected,
+ready and idle; replay the first click only after refreshed status confirms this
+user owns input. Never auto-take another human's control or replay into a replaced
+viewer. Keep controls wrapped within narrow panels. See `docs/agents/ui-features.md`
+(HOM-1106).
+
+Conversation Tasks includes TODO (HOM-1103 / HOM-411 prototype): keep GOAL, NEEDS YOU,
+WORKING, TODO and FINISHED EARLIER in order, reuse TODO mutations and one live-work
+query owner, and migrate saved conversation TODO tabs to Tasks. Standalone TODO
+tabs stay unchanged. See `docs/agents/ui-features.md`.
 
 - Keep routes and nav aligned with available API surface
 - Use company selection context for company-scoped pages

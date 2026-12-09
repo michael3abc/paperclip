@@ -57,7 +57,7 @@ describe("routed AgentDetail permissions tab", () => {
     container.remove();
   });
 
-  function render(permissions: Record<string, unknown>) {
+  function render(permissions: Record<string, unknown>, canManageMainWorkerPermission = true, isPending = false) {
     const mutate = vi.fn<(permissions: AgentPermissionUpdate) => void>();
     act(() => {
       root.render(
@@ -70,7 +70,8 @@ describe("routed AgentDetail permissions tab", () => {
             onSaveActionChange={() => {}}
             onCancelActionChange={() => {}}
             onSavingChange={() => {}}
-            updatePermissions={{ mutate, isPending: false }}
+            canManageMainWorkerPermission={canManageMainWorkerPermission}
+            updatePermissions={{ mutate, isPending }}
           />
         </QueryClientProvider>,
       );
@@ -109,4 +110,21 @@ describe("routed AgentDetail permissions tab", () => {
     expect(payload.canCreateAgents).toBe(true);
     expect(Object.hasOwn(payload, "canConfigureFixedWorkspace")).toBe(false);
   });
+  it("shows and toggles the main worker permission only for the board", () => {
+    const mutate = render({ canConfigureMainWorkers: true });
+    const control = toggle("可修改各 main 的 worker 設定")!;
+    expect(control?.getAttribute("aria-checked")).toBe("true");
+    act(() => control.click());
+    expect(mutate).toHaveBeenCalledWith(expect.objectContaining({ canConfigureMainWorkers: false }));
+    render({ canConfigureMainWorkers: true }, false);
+    expect(toggle("可修改各 main 的 worker 設定")).toBeNull();
+  });
+  it("keeps the main worker grant out of other saves and disables a pending grant", () => {
+    const mutate = render({ canConfigureMainWorkers: true });
+    act(() => toggle(PAPERCLIP_MANAGEMENT_PERMISSION_LABEL)!.click());
+    expect(mutate.mock.calls[0]![0]).not.toHaveProperty("canConfigureMainWorkers");
+    render({}, true, true);
+    expect(toggle("可修改各 main 的 worker 設定")?.disabled).toBe(true);
+  });
+
 });

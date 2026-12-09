@@ -89,10 +89,11 @@ describe("ModelDropdown", () => {
   it("groups the Antigravity API-key catalog by family, with the thinking level and paid-plan note on each choice", () => {
     renderOpenDropdown(antigravityApiKeyModels(), { preserveOrder: true, groupModel: antigravityModelGroup("api_key") });
     const headings = Array.from(document.body.querySelectorAll('[role="presentation"]')).map(node => node.textContent);
-    expect(headings).toEqual(["Gemini 3.8 Flash", "Gemini 3.7 Flash", "Gemini 3.6 Flash", "Gemini 3.5 Flash", "Gemini 3.1 Pro",
-      "Gemini 4 Carbon", "Gemini 4 Neon", "Gemini 4 Hydrogen", "Gemini 4 Argon"]);
+    // Order and levels follow the pinned agy 1.5.19 catalog (upstream #23168).
+    expect(headings).toEqual(["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Hydrogen", "Gemini 4 Argon",
+      "Gemini 3.8 Flash", "Gemini 3.7 Flash", "Gemini 3.6 Flash", "Gemini 3.1 Pro"]);
     expect(shownModelIds()).toEqual(antigravityApiKeyModels().map(model => model.id));
-    const neonExtraHigh = document.body.querySelector('span[title="gemini-4-neon-extra_high"]');
+    const neonExtraHigh = document.body.querySelector('span[title="gemini-4-neon-xhigh"]');
     expect(neonExtraHigh?.textContent).toBe("Extra highneeds a paid Gemini API plan");
     expect(document.body.querySelector('span[title="gemini-3.8-flash-high"]')?.textContent).toBe("High");
   });
@@ -114,7 +115,7 @@ describe("ModelDropdown", () => {
     const neon = groups.find(group => group.label === "Gemini 4 Neon")!;
     expect(Array.from(neon.querySelectorAll("option")).map(option => [option.value, option.textContent])).toEqual([
       ["gemini-4-neon-high", "High · needs a paid Gemini API plan"],
-      ["gemini-4-neon-extra_high", "Extra high · needs a paid Gemini API plan"],
+      ["gemini-4-neon-xhigh", "Extra high · needs a paid Gemini API plan"],
       ["gemini-4-neon-medium", "Medium · needs a paid Gemini API plan"],
       ["gemini-4-neon-low", "Low · needs a paid Gemini API plan"],
     ]);

@@ -1187,6 +1187,8 @@ export type IssueCommentDerivedAuthorSource =
   | "run_log_comment_post";
 
 export interface IssueComment {
+  /** Server-owned durable non-delivery projection; never writable by comment callers. */
+  nonDelivery?: import("../comment-non-delivery.js").CommentNonDelivery;
   clientRequestId?: string | null;
   conversationSessionGeneration?: number | null;
   id: string;
@@ -1345,6 +1347,8 @@ export interface IssueCommentMetadataSection {
 }
 
 export interface IssueCommentMetadata {
+  /** Server-generated for materialized final replies only; never replay authority. */
+  unexecutedToolCallText?: import("../unexecuted-tool-call.js").UnexecutedToolCallText;
   sessionBridge?: { state: "delivering" | "delivered"; claimId: string; nativeSessionId: string; keyId: string; updatedAt: string };
   version: 1;
   onboardingWelcomeAgentId?: string;

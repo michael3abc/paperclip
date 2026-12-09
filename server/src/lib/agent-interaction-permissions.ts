@@ -1,3 +1,4 @@
+import { preserveMainWorkersPermission } from "./agent-main-workers-permission.js";
 import { isDeepStrictEqual } from "node:util";
 import { forbidden } from "../errors.js";
 import { preserveFixedWorkspacePermission } from "./agent-fixed-workspace-permission.js";
@@ -11,10 +12,12 @@ const message = "Use PATCH /api/agents/:id/interaction-permissions to change int
 export function preserveAgentInteractionPermissions(
   existing: unknown,
   incoming: unknown,
-  options?: { allowFixedWorkspaceGrantChange?: boolean },
+  options?: { allowFixedWorkspaceGrantChange?: boolean; allowMainWorkersGrantChange?: boolean },
 ): Record<string, unknown> {
   const previous = record(existing);
-  const next = preserveFixedWorkspacePermission(existing, record(incoming), { allowGrantChange: options?.allowFixedWorkspaceGrantChange });
+  const next = preserveMainWorkersPermission(existing,
+    preserveFixedWorkspacePermission(existing, record(incoming), { allowGrantChange: options?.allowFixedWorkspaceGrantChange }),
+    options?.allowMainWorkersGrantChange);
   if (Object.hasOwn(next, "interactions") && !isDeepStrictEqual(next.interactions, previous.interactions)) {
     throw forbidden(message, { code: "agent_interaction_permissions_separate_endpoint" });
   }

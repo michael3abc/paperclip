@@ -10,6 +10,7 @@ import {
   taskPanelSkillTab,
   taskPanelSubtasksTab,
   taskPanelTodoTab,
+  taskPanelTaskBrowserTab,
   taskPanelProgressTab,
   writeTaskSidePanelState,
   shouldSuppressTaskPanelUntilPlan,
@@ -18,6 +19,26 @@ import {
 
 describe("task side-panel persistence", () => {
   beforeEach(() => window.localStorage.clear());
+
+  it("round-trips the singleton task-browser tab without session data and keeps the companion browser kind separate", () => {
+    const tab = taskPanelTaskBrowserTab();
+    expect(tab).toMatchObject({ id: "task-browser", label: "瀏覽器", contentMode: "full-bleed", payload: { kind: "task-browser" } });
+    writeTaskSidePanelState("user-1", "company-1", "task-a", {
+      state: { tabs: [tab], activeTabId: tab.id }, launcherOpen: false, userInteracted: true, autoPlanHandled: false, updatedAt: 1,
+    });
+    // Extra fields in a stored payload are dropped, never trusted.
+    const key = "paperclip:task-side-panel:v1:user-1:company-1";
+    const raw = JSON.parse(window.localStorage.getItem(key)!);
+    raw.tasks["task-a"].state.tabs[0].payload = { kind: "task-browser", ticket: "secret", wsPath: "/x" };
+    window.localStorage.setItem(key, JSON.stringify(raw));
+    const restored = readTaskSidePanelState("user-1", "company-1", "task-a", false)!;
+    expect(restored.state.tabs).toHaveLength(1);
+    expect(restored.state.tabs[0]!.payload).toEqual({ kind: "task-browser" });
+    expect(restored.state.activeTabId).toBe("task-browser");
+    raw.tasks["task-a"].state.tabs[0].payload = { kind: "browser", browserId: "not-a-uuid" };
+    window.localStorage.setItem(key, JSON.stringify(raw));
+    expect(readTaskSidePanelState("user-1", "company-1", "task-a", false)!.state.tabs).toHaveLength(0);
+  });
 
   it("preserves a reviewed document owner separately from the task conversation", () => {
     const remote = taskPanelDocumentTab("plan", "Reviewed plan", "v1", "task-b");

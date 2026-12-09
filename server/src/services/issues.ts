@@ -43,6 +43,7 @@ import { measureRunPhase } from "./execution-preparation-timing.js";
 import { automaticReadRecoveryCleanupCondition, directHumanCommentCondition, humanCreatedIssueCondition, pendingUserRequestCondition, pendingUserRequestRowCondition, touchedByUserCondition, userParticipationActivityCondition } from "./issue-participation.js";
 import { ISSUE_LOCAL_INBOX_ACTIVITY_ACTIONS, inboxArchiveReactivatedCondition } from "./issue-participation-candidates.js";
 import { selectIssueListCandidatePage } from "./issue-list-candidates.js";
+import { detectUnexecutedToolCallText } from "@paperclipai/shared";
 import {
   ISSUE_BATCH_CHUNK_CONCURRENCY,
   mapWithConcurrency,
@@ -13862,6 +13863,9 @@ export function issueService(db: Db) {
       if (options?.metadata && "voiceReply" in options.metadata) {
         throw forbidden("Voice reply provenance is server-owned");
       }
+      if (options?.metadata && "unexecutedToolCallText" in options.metadata) {
+        throw forbidden("Unexecuted tool-call presentation is server-owned");
+      }
       const peerChatMessage = Boolean(issue.conversationAgentId && actor.agentId && issue.conversationAgentId !== actor.agentId);
       if (issue.conversationAgentId && actor.agentId && !actor.runId) {
         throw forbidden("Agent chat messages require an authenticated run");
@@ -14036,6 +14040,10 @@ export function issueService(db: Db) {
               ), ...(voiceReply ? { voiceReply } : {}) }
             : (options?.metadata ?? null),
         );
+      if (metadata && options?.completionReply && actor.agentId && createdByRunId) {
+        const notice = detectUnexecutedToolCallText(redactedBody);
+        if (notice) metadata.unexecutedToolCallText = notice;
+      }
       let comment: typeof issueComments.$inferSelect | null = null;
       if (createdByRunId && !options?.proactiveChatMessage && !(actor.userId && options?.clientRequestId)) {
         const existing = await dbOrTx

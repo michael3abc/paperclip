@@ -6,29 +6,31 @@ import { queuedCommentIdsFromRunContext } from "./issue-queued-comment-queue.js"
 import { noRetainedExecutionPredicate } from "./pre-dispatch-execution-evidence.js";
 import { buildExecutionContinuation } from "./execution-continuation.js";
 import { recordedUserStop, runStopPresentationJson, userStopBoundaryAt } from "./run-cancellation.js";
+import { runCommentIds } from "../lib/queued-comment-context.js";
+import { readOwnerRetryInput } from "./owner-retry-input.js";
 
 const readNonEmptyString = (value: unknown) => typeof value === "string" && value.trim() ? value : null;
 
-function runCommentIds(context: Record<string, unknown>) {
-  const ids = new Set(queuedCommentIdsFromRunContext(context));
-  for (const key of ["wakeCommentId", "commentId", "latestCommentId"]) {
-    const id = readNonEmptyString(context[key]);
-    if (id) ids.add(id);
-  }
-  for (const key of ["wakeCommentIds", "commentIds"]) {
-    const list = context[key];
-    if (Array.isArray(list)) for (const id of list) if (typeof id === "string" && id.trim()) ids.add(id);
-  }
-  return ids;
+export { runCommentIds } from "../lib/queued-comment-context.js";
+
+/** Queue wakes this carrier delivers: its own wake plus adopted source wakes. */
+function carrierQueueIds(run: Pick<typeof heartbeatRuns.$inferSelect, "wakeupRequestId" | "contextSnapshot">) {
+  const sources = parseObject(run.contextSnapshot).queuedCommentSourceWakeIds;
+  return new Set([run.wakeupRequestId, ...(Array.isArray(sources) ? sources : [])]
+    .filter((id): id is string => typeof id === "string" && isUuidLike(id)));
 }
 
 /** A terminal run releases resources, but cannot revive input cancelled by Stop.
  * Page only relevant Stop records; a delayed final save must not hide a newer
- * Stop request. Explicit continuations prove their own later authorization. */
+ * Stop request. Explicit continuations prove their own later authorization.
+ * An "interrupt and send" stop is the user's request to deliver one saved
+ * queue, so it never bounds the carrier of that same queue (HOM-411).
+ * It still bounds every other carrier, and a later Owner Stop bounds this one. */
 async function inputPostdatesUserStop(db: Db, run: typeof heartbeatRuns.$inferSelect,
   issueId: string, context: Record<string, unknown>, at?: Date) {
   const ids = [...runCommentIds(context)].filter(isUuidLike);
   if (!ids.length) return null;
+  const ownQueues = carrierQueueIds(run);
   const [latest] = await db.select({ createdAt: issueComments.createdAt }).from(issueComments).where(and(
     eq(issueComments.companyId, run.companyId), eq(issueComments.issueId, issueId),
     inArray(issueComments.id, ids), isNull(issueComments.deletedAt),
@@ -36,8 +38,10 @@ async function inputPostdatesUserStop(db: Db, run: typeof heartbeatRuns.$inferSe
   if (!latest) return null;
   let before: { id: string; finishedAt: Date } | null = null;
   for (;;) {
-    const stops: Array<Pick<typeof heartbeatRuns.$inferSelect, "id" | "status" | "finishedAt" | "resultJson">> = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status,
+    const stops: Array<Pick<typeof heartbeatRuns.$inferSelect, "id" | "status" | "finishedAt" | "resultJson">
+      & { interruptQueueId: string | null }> = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status,
       finishedAt: heartbeatRuns.finishedAt, resultJson: runStopPresentationJson(heartbeatRuns.resultJson),
+      interruptQueueId: sql<string | null>`${heartbeatRuns.resultJson}->>'queuedCommentInterruptQueueId'`,
     }).from(heartbeatRuns).where(and(
       eq(heartbeatRuns.companyId, run.companyId), eq(heartbeatRuns.agentId, run.agentId),
       or(eq(heartbeatRuns.issueId, issueId), eq(heartbeatRuns.nativeIssueId, issueId),
@@ -49,8 +53,10 @@ async function inputPostdatesUserStop(db: Db, run: typeof heartbeatRuns.$inferSe
         and(eq(heartbeatRuns.finishedAt, before.finishedAt), lt(heartbeatRuns.id, before.id))) : undefined,
     )).orderBy(desc(heartbeatRuns.finishedAt), desc(heartbeatRuns.id)).limit(32);
     for (const stopped of stops) {
+      const stop = recordedUserStop(stopped);
+      if (stop?.source === "queued_message" && stopped.interruptQueueId && ownQueues.has(stopped.interruptQueueId)) continue;
       const boundary = userStopBoundaryAt(stopped);
-      if (recordedUserStop(stopped) && boundary && (!at || boundary <= at) && boundary >= latest.createdAt) return false;
+      if (stop && boundary && (!at || boundary <= at) && boundary >= latest.createdAt) return false;
     }
     if (stops.length < 32) return true;
     const last = stops[stops.length - 1]!;
@@ -101,6 +107,17 @@ export async function readQueuedRunInputInvalidity(db: Db, run: typeof heartbeat
     if (comment.companyId !== run.companyId) return invalid("comment_company_mismatch");
     if (comment.issueId !== issueId) return invalid("comment_issue_mismatch");
     if (comment.deletedAt) return invalid("comment_deleted");
+  }
+  if (context.ownerRetryStoppedInput) {
+    const retryInput = typeof context.taskRetryRequestId === "string" ? await readOwnerRetryInput(db, {
+      companyId: run.companyId, issueId, agentId: run.agentId, requestId: context.taskRetryRequestId, runId: run.id,
+    }) : null;
+    for (const id of ids) {
+      if (retryInput?.commentIds.includes(id)) continue;
+      if (await inputPostdatesUserStop(db, run, issueId, { wakeCommentIds: [id] }, at) === false)
+        return invalid("input_before_owner_stop");
+    }
+    return null;
   }
   if (ids.length && await inputPostdatesUserStop(db, run, issueId, context, at) === false) {
     const explicit = parseObject(context.explicitUserContinuation);
@@ -212,9 +229,14 @@ export async function readValidCarrierInputsForRecovery(db: Db, run: typeof hear
   const proof = await readQueuedCommentInputReceipts(db, run, issueId);
   if (!proof) return [];
   const saved = [];
+  const context = parseObject(run.contextSnapshot);
+  const retryInput = context.ownerRetryStoppedInput && typeof context.taskRetryRequestId === "string"
+    ? await readOwnerRetryInput(db, { companyId: run.companyId, issueId, agentId: run.agentId,
+      requestId: context.taskRetryRequestId, runId: run.id }) : null;
   for (const [commentId, receipt] of proof.receipts) {
     if (receipt.requestedByActorType !== "user" ||
-        !await inputPostdatesUserStop(db, run, issueId, { wakeCommentIds: [commentId] })) continue;
+        (!retryInput?.commentIds.includes(commentId) &&
+          !await inputPostdatesUserStop(db, run, issueId, { wakeCommentIds: [commentId] }))) continue;
     saved.push({ commentId, receipt });
   }
   return saved;

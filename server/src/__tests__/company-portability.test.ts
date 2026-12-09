@@ -661,7 +661,7 @@ describe("company portability", () => {
       adapterType: "codex_local", adapterConfig: {}, runtimeConfig: {}, budgetMonthlyCents: 0, permissions, metadata: null,
     });
     agentSvc.list.mockResolvedValue([
-      ceo("denied-ceo", "DeniedCeo", { canCreateAgents: false, canCreateSkills: true, ceoHiringDeniedBy: denial }),
+      ceo("denied-ceo", "DeniedCeo", { canCreateAgents: false, canCreateSkills: true, ceoHiringDeniedBy: denial, canConfigureMainWorkers: true }),
       ceo("open-ceo", "OpenCeo", { canCreateAgents: true, canCreateSkills: true }),
     ]);
 
@@ -672,6 +672,7 @@ describe("company portability", () => {
     const permissions = (slug: string) => exported.manifest.agents.find((agent: { slug: string }) => agent.slug === slug)?.permissions;
     expect(permissions("deniedceo")).toMatchObject({ canCreateAgents: false, ceoHiringDeniedBy: denial });
     expect(permissions("openceo")).not.toHaveProperty("ceoHiringDeniedBy");
+    expect(permissions("deniedceo")).not.toHaveProperty("canConfigureMainWorkers");
   });
 
   it("refuses to read external instruction roots without an instance-admin export grant", async () => {

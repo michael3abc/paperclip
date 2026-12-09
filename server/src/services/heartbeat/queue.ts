@@ -1,3 +1,4 @@
+import { readOwnerRetryInput } from "../owner-retry-input.js";
 import { liftTaskRetryInterruptionBlock } from "../interruption-block-release.js";
 import { loadBridgeWorkerCapacity } from "./bridge-worker-routing.js";
 import { bridgeWorkerCapacities } from "../bridge-worker-routing.js";
@@ -5473,6 +5474,13 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               action: "issue.updated", entityType: "issue", entityId: issue.id,
               details: { status: "todo", previousStatus: "done", source: "queued_comment_send", queueId: opts.queuedCommentInterruptId },
             }, issueActivityPublications);
+          }
+
+          if (opts.taskRetryRequestId) {
+            const saved = await readOwnerRetryInput(tx as unknown as Db, { companyId: issue.companyId,
+              issueId: issue.id, agentId, requestId: opts.taskRetryRequestId });
+            if (saved) Object.assign(enrichedContextSnapshot, withQueuedCommentIdsInRunContext(enrichedContextSnapshot, saved.commentIds),
+              { ownerRetryStoppedInput: saved });
           }
 
           const newRun = await freshRecovery.admitFresh({

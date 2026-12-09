@@ -1,5 +1,25 @@
 # ui-features
 
+## Final replies containing unexecuted tool text (HOM-1125)
+
+Only server-materialized final run replies are inspected for a contiguous trailing
+group of Qwen XML or Hermes JSON `<tool_call>` blocks outside Markdown fenced and
+inline code. Truncated XML with a tool/function opening is included; blocks in the
+middle of an explanation are excluded. The server retains the unchanged body and
+stores `metadata.unexecutedToolCallText` with ordered unique `tools`, `formats`
+(`qwen_xml` / `hermes_json`), `callCount` and the UTF-16 suffix `start` offset in the
+existing comment JSON. Heartbeat presentation decisions add
+`unexecuted_tool_call_text`. Ordinary user and explicit agent API comments are not
+inspected; callers cannot supply this server-owned metadata.
+
+Chat and Classic show a persistent Traditional Chinese notice beside that reply,
+listing the tool names and explaining that the written calls were not executed.
+The raw suffix is collapsed by default behind an accessible disclosure and renders
+as inert text, including any links or commands. Copying the comment retains its
+original body. There is no execute/resend control, migration, status change,
+automatic continuation, admission change or retry. This is a textual presentation
+heuristic, not provider execution telemetry; historical comments are not backfilled.
+
 ## Task browser (HOM-1057)
 
 `IssueDetail` shows **查看瀏覽器** for an active task-browser session, with
@@ -18,8 +38,13 @@ keeps idle viewers alive and detects lost peers.
 
 The viewer declares `aria-modal="true"`, so task archive/navigation shortcuts
 remain blocked while the dialog owns the keyboard, including view-only mode.
-noVNC starts view-only. **接手** enables input only after the returned status says
-this user controls the session; **交回** restores agent control. Status failures
+noVNC starts view-only. When connected and ready under agent control, a primary
+mouse press or single touch on the canvas takes control, refetches status, and
+replays that first click only after the returned status confirms this user owns
+input. The canvas then receives keyboard focus. Pending operations cannot issue
+another takeover; failure, disconnect, or a replaced viewer cannot replay input.
+Another human's control is never taken by a canvas press; the explicit **接手**
+button remains available. **交回** restores agent control. Status failures
 disable input. The companion independently filters keyboard, pointer and clipboard
 input by controller user ID. **關閉瀏覽器** closes the session and all viewers;
 closing only the dialog disconnects the viewer and preserves control ownership.
@@ -28,6 +53,34 @@ failure is visible and **重新連線** gets a new ticket without replaying cont
 Takeover, release and session close write task activity records containing only
 session ID, never browser content. See `docs/api/issues.md` and
 `doc/instance-configuration.md` for endpoints and configuration.
+
+### Side-panel tab (HOM-1101)
+
+Task and Agent Chat side panels (conversations and ordinary tasks) offer a
+**瀏覽器** tab beside Tasks, the `task-browser` kind (singleton id `task-browser`,
+full-bleed, distinct from the upstream `browser` companion kind). It exists only
+for a signed-in human instance administrator (`taskBrowserEnabled`); agents never
+see it. The dialog and the tab share `TaskBrowserViewer` and one status query
+(`["task-browser", issueId]`, 5-second visible polling, one poll leader per task).
+
+- An active (starting/ready) session shows **瀏覽器** in the **+** menu and opens
+  the tab once per session id without taking selection. A takeover request opens
+  and selects it once per session id + request, marks it **瀏覽器 · 請你接手** and
+  shows the agent's reason; when the panel itself is closed, `IssueDetail` opens it.
+  The once-only record is per-browser localStorage (`task-browser-arrivals`), so a
+  tab the Owner closed does not return for the same session. A closed session shows
+  **瀏覽器已關閉** and is never reopened.
+- VNC connects only while the tab is selected and the page visible. Switching tabs
+  or hiding the page disconnects and clears the canvas; coming back mints a new
+  single-use ticket and starts view-only. Input follows the same "this user
+  controls" rule as the dialog. The view fits the panel width; **放大至原始大小**
+  shows the original size.
+- Viewer controls wrap within the panel width; long button labels can wrap, and
+  short panels scroll vertically so **接手** and **交回** remain reachable.
+- The panel is not modal, so the viewer container carries
+  `data-task-browser-viewer` and is part of
+  `KEYBOARD_SHORTCUT_TEXT_INPUT_SELECTOR`; keystrokes there never trigger task or
+  inbox shortcuts, including while view-only.
 
 Moved verbatim from `AGENTS.md` on 2026-11-13. These rules and records stay binding; read this file before acting on the topic. Sidebar status, coordinator sidebar, PDF preview, live work cards, worker-card collapse UI
 
@@ -277,6 +330,20 @@ and preserve video controls, download, Escape and focus restoration. See
 Chat presentation uses the shared IssueComment origin type so native inbox and
 mirrored messages retain their provenance through the UI adapter.
 
+## Conversation Tasks + TODO（HOM-411 試做）
+
+Agent Chat 的 Tasks 依序顯示 GOAL / NEEDS YOU / WORKING / TODO / FINISHED EARLIER。
+GOAL、批次回答與取消沿用 TaskTodoPanel；WORKING 合併 open TODO 連結的未結束任務，
+以及本對話建立的 in_progress 任務，按 issueId／identifier 去重並將 in_progress 排前。
+NOW 與縮排、明確標示的 Subagent 卡在任務卡之前，進度卡在其後；同一組 live-work
+查詢在閒置時把 Last run 移到 FINISHED EARLIER。未開始的 TODO 保留 Next／Show more，
+近期完成項目直接顯示，較早項目與 All tasks from this conversation 預設收合；後者保留原本
+可搜尋、篩選、排序的任務列表（Classic 使用 AgentTasksPanel）。來源對話查詢仍有分頁；
+WORKING 使用目前已載入的 handoffs，可在 WORKING 或完整列表載入更多；未載入完不宣稱工作為空。
+沒有結構化 TODO 時只保留工作與歷史區塊，舊 markdown 提示仍顯示。對話的 + 選單移除
+TODO，舊 TODO 分頁轉為單一 Tasks；一般任務的 TODO 分頁不變。連結查詢仍最多 12 筆，
+留言格式與 clientRequestId 冪等不變；UI 不 checkout 或改動 Chat 狀態。
+
 ## Task progress (HOM-827)
 
 Agents declare tracked jobs once in the issue's `progress` JSONL v1 document.
@@ -289,7 +356,7 @@ Task Chat places a collapsed, expandable progress row above the composer for
 running, queued or paused tracks. It opens the Progress side-panel tab. The tab
 includes completed/failed tracks, progress, ETA with local clock, next/note,
 source host/update age, stale indicators and readable errors. Agent Chat's Tasks
-tab renders the same progress card for that conversation above MainAgentLiveWorkPanel.
+tab renders the same progress card for that conversation after the WORKING task cards.
 Classic tasks have the Progress side-panel tab only; they have no composer dock.
 `progress` is excluded from general documents and Artifacts.
 

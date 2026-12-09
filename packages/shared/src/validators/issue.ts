@@ -1,4 +1,5 @@
 import { aiConnectionBindingSchema } from "../ai-connections.js";
+import { unexecutedToolCallTextSchema } from "../unexecuted-tool-call.js";
 import { CHAT_PROVIDERS } from "../types/chat-channels.js";
 import { taskWorkspaceSelectionSchema } from "./task-workspace.js";
 import { z } from "zod";
@@ -1262,6 +1263,7 @@ export const issueCommentMetadataSectionSchema = z
 
 export const issueCommentMetadataSchema = z
   .object({
+    unexecutedToolCallText: unexecutedToolCallTextSchema.optional(),
     version: z.literal(1),
     chatMessage: z.object({
       sourceTaskId: z.uuid(),

@@ -1,3 +1,4 @@
+import { withCommentNonDelivery } from "../services/comment-non-delivery.js";
 import { isMultiChatAgent } from "@paperclipai/shared";
 import { closeAgentConversation, conversationCloseReasons } from "../services/agent-chat-slots.js";
 import { registerIssueExternalWaitRoutes } from "./issue-external-waits.js";
@@ -10881,7 +10882,7 @@ export function issueRoutes(
     }
     const { requestTaskRetry } = await import("../services/task-retry.js");
     const receipt = await requestTaskRetry({ db, companyId: issue.companyId, issueId: issue.id,
-      ...req.body, actorId: getActorInfo(req).actorId, actorSource: req.actor.source,
+      ...req.body, actorId: getActorInfo(req).actorId, actorSource: req.actor.source, humanInitiated: !agentRetry,
       prepareChatRetry: opts.chatRunRetries?.prepareFailedChatRunRetry });
     const actor = getActorInfo(req);
     const scheduledRetryRunId = "scheduledRetryRunId" in receipt ? receipt.scheduledRetryRunId : undefined;
@@ -18803,6 +18804,14 @@ export function issueRoutes(
     res.json({ ...result, issue: stripIssueClaimTokenHash(result.issue) });
   });
 
+  async function withCommentReadMarkers<T extends {
+    id: string; companyId: string; issueId: string; updatedAt: Date;
+    authorUserId: string | null; authorAgentId: string | null;
+  }>(sourceDb: Db, companyId: string, issueId: string, comments: readonly T[]) {
+    return withCommentNonDelivery(sourceDb, companyId, issueId,
+      await withAntigravitySwarmMarkers(sourceDb, companyId, issueId, comments));
+  }
+
   /** `GET /issues/:id/recent-comments`, shared with the chat bootstrap. */
   async function readRecentComments(issue: {
     id: string;
@@ -18812,7 +18821,7 @@ export function issueRoutes(
   }) {
     if (issue.conversationAgentId) {
       const recent = await svc.listComments(issue.id, { companyId: issue.companyId, order: "desc", limit: 21 });
-      const comments = await withAntigravitySwarmMarkers(db, issue.companyId, issue.id, recent.slice(0, 20));
+      const comments = await withCommentReadMarkers(db, issue.companyId, issue.id, recent.slice(0, 20));
       return runRedactions.redactForIssue(issue.companyId, issue.id, {
         comments,
         latestCommentId: comments[0]?.id ?? null,
@@ -18827,7 +18836,7 @@ export function issueRoutes(
         ? Promise.resolve([])
         : svc.listComments(issue.id, { companyId: issue.companyId, order: "asc", limit: 1, humanOnly: true }),
     ]);
-    const comments = await withAntigravitySwarmMarkers(db, issue.companyId, issue.id,
+    const comments = await withCommentReadMarkers(db, issue.companyId, issue.id,
       [...new Map([...firstInstruction, ...human, ...recent.slice(0, 4)].map((comment) => [comment.id, comment])).values()]);
     const included = new Set(comments.map((comment) => comment.id));
     return runRedactions.redactForIssue(issue.companyId, issue.id, {
@@ -18881,7 +18890,7 @@ export function issueRoutes(
     });
     res.json(
       await runRedactions.redactForIssue(issue.companyId, issue.id,
-        await withAntigravitySwarmMarkers(db, issue.companyId, issue.id, comments)),
+        await withCommentReadMarkers(db, issue.companyId, issue.id, comments)),
     );
   });
 
@@ -20636,7 +20645,7 @@ export function issueRoutes(
       res.status(404).json({ error: "Comment not found" });
       return;
     }
-    const [marked] = await withAntigravitySwarmMarkers(db, issue.companyId, issue.id, [comment]);
+    const [marked] = await withCommentReadMarkers(db, issue.companyId, issue.id, [comment]);
     res.json(
       await runRedactions.redactForIssue(issue.companyId, issue.id, marked),
     );
@@ -21527,7 +21536,7 @@ export function issueRoutes(
           await externalObjectsSvc.syncCommentSafely(receipt.id);
           scheduleMentionSubtasks(req, receipt);
           // A resent /swarm request answers with the same marker as its first send.
-          const [marked] = await withAntigravitySwarmMarkers(db, issue.companyId, issue.id, [receipt]);
+          const [marked] = await withCommentReadMarkers(db, issue.companyId, issue.id, [receipt]);
           res.status(201).json(marked);
           return;
         }
@@ -22594,7 +22603,7 @@ export function issueRoutes(
       await queueTaskWatchdogEvaluation(currentIssue, actor.runId);
       // The swarm marker comes from the request record committed with the comment.
       const [response] = swarmRequested
-        ? await withAntigravitySwarmMarkers(db, currentIssue.companyId, currentIssue.id, [comment])
+        ? await withCommentReadMarkers(db, currentIssue.companyId, currentIssue.id, [comment])
         : [comment];
       res.status(201).json(response);
     },

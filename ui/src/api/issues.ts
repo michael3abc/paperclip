@@ -1,3 +1,4 @@
+import { commentNonDeliverySchema, unexecutedToolCallTextSchema } from "@paperclipai/shared";
 import type { IssueProgressResponse, IssueInboxArchiveFilter, SetIssueTitle } from "@paperclipai/shared";
 import { ISSUE_CHAT_BOOTSTRAP_MAX_IDS, ISSUE_SUMMARIES_MAX_IDS, type IssueChatBootstrap } from "@paperclipai/shared";
 import type { RunForIssue } from "./activity";
@@ -53,6 +54,16 @@ import { api, ApiError, detachInflightGet, type RequestOptions } from "./client"
 import { CommentSubmissionUnknownError } from "../lib/comment-submit-result";
 import { classifySendFailure } from "../lib/pending-send";
 import { interactionResolutionErrorCode } from "../lib/interaction-resolution-error";
+
+/** Non-delivery is a server-owned read projection, never part of add/edit input. */
+function readComment(comment: IssueComment): IssueComment {
+  if (comment.metadata?.unexecutedToolCallText !== undefined) {
+    unexecutedToolCallTextSchema.parse(comment.metadata.unexecutedToolCallText);
+  }
+  return comment.nonDelivery === undefined ? comment : {
+    ...comment, nonDelivery: commentNonDeliverySchema.parse(comment.nonDelivery),
+  };
+}
 
 function hasCommentReceipt(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -398,7 +409,7 @@ export const issuesApi = {
     api.post<IssueLabel>(`/companies/${companyId}/labels`, data),
   deleteLabel: (id: string) => api.delete<IssueLabel>(`/labels/${id}`),
   getCore: (id: string, options?: RequestOptions) => api.get<Issue>(`/issues/${id}?view=core`, options),
-  recentComments: (id: string, options?: RequestOptions) => api.get<IssueRecentComments>(`/issues/${id}/recent-comments`, options),
+  recentComments: (id: string, options?: RequestOptions) => api.get<IssueRecentComments>(`/issues/${id}/recent-comments`, options).then(page => ({ ...page, comments: page.comments.map(readComment) })),
   get: (id: string, options?: RequestOptions) =>
     options
       ? api.get<Issue>(`/issues/${id}`, options)
@@ -576,7 +587,7 @@ export const issuesApi = {
     return api.get<IssueComment[]>(
       `/issues/${id}/comments${qs ? `?${qs}` : ""}`,
       options,
-    );
+    ).then(comments => comments.map(readComment));
   },
   getQueuedComments: (id: string) =>
     api.get<IssueQueuedCommentQueue>(`/issues/${id}/queued-comments`),
@@ -712,7 +723,7 @@ export const issuesApi = {
       { verdicts },
     ),
   getComment: (id: string, commentId: string, options?: RequestOptions) =>
-    api.get<IssueComment>(`/issues/${id}/comments/${encodeURIComponent(commentId)}`, options),
+    api.get<IssueComment>(`/issues/${id}/comments/${encodeURIComponent(commentId)}`, options).then(readComment),
   listFeedbackVotes: (id: string) =>
     api.get<FeedbackVote[]>(`/issues/${id}/feedback-votes`),
   getCostSummary: (id: string, options: { excludeRoot?: boolean } = {}) => {

@@ -304,6 +304,16 @@ Saves a Retry request for the task's latest stopped run. The same `idempotencyKe
 
 Every answer includes `presentation`, the task's current interruption state.
 
+Owner 2026-12-08 (HOM-411 TODO #325, HOM-1126): a new Retry clicked by a board
+human also carries that person's own undelivered comments from the exact stopped
+run, or its Retry carrier rejected as `input_before_owner_stop`. This does not
+apply to agent-granted or automatic retries, another person's comments, already
+delivered/deleted comments, or comments preceding an earlier Stop. The saved
+Retry intent binds the Stop and comment IDs; queue/dispatch recheck the current
+comment content, author, company/task/agent, Stop and delivery evidence under
+ordinary admission. Later edits do not allow a second delivery of a consumed
+comment. A later Stop revokes the exception. Historical runs/receipts stay unchanged.
+
 An agent can call this endpoint only when a board user granted it `tasks:retry` without a scope. A grant that an agent saved, or a grant with a scope, does not count. The agent's call must:
 
 - come from one of the agent's own runs in the company (`X-Paperclip-Run-Id` for an agent API key). Another run gives `403`.
@@ -336,7 +346,30 @@ Refusals:
 GET /api/issues/{issueId}/comments
 ```
 
+Comment list, recent/bootstrap and exact-comment reads may include server-owned
+`nonDelivery: { runId, reason }`. Reasons are `input_before_owner_stop`,
+`retry_input_superseded`, `retry_source_cancelled`, or `invalid_input`.
+The cancelled run stores `resultJson.commentNonDelivery` with the affected comment
+IDs and closed presentation reason in the same cancellation transaction. Reads
+only project matching company/task comments whose current revision predates that
+refusal and has no delivery evidence for that run's agent. Deleted comments and
+valid inputs recovered for ordinary admission are excluded. No migration or
+schema changes. This field is not accepted in add/edit payloads. A new ordinary
+comment or the exact personal board Retry described above can authorize delivery;
+the notice itself grants no authority. Successful later delivery removes the
+notice while preserving the original cancelled-run receipt.
+Chat and Classic keep the notice beside the saved message; run ledgers include
+the same explanation. Terminal run events refresh the visible comment queries.
+
 ### Add Comment
+
+Final run replies may contain server-owned `metadata.unexecutedToolCallText`:
+`{ tools: string[], formats: ("qwen_xml" | "hermes_json")[], callCount: number,
+start: number }`. `start` is the UTF-16 offset of the trailing textual tool-call
+group. Comment reads preserve this existing JSON metadata; ordinary add-comment
+calls are not inspected and attempts to supply the marker are rejected. The body
+is unchanged. This record grants no execution or replay authority. See
+`docs/agents/ui-features.md` (HOM-1125) for presentation and detection limits.
 
 ```
 POST /api/issues/{issueId}/comments

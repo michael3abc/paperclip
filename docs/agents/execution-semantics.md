@@ -89,6 +89,11 @@ referenced comment is deleted or belongs to another company/issue, a run or
 referenced wake names another company/agent/issue, the primary wake is bound to
 another run, or the input is
 older than a recorded Owner Stop without its own explicit continuation authority.
+An "interrupt and send" stop (`queued_message`, naming
+`queuedCommentInterruptQueueId`) is the request to deliver that saved queue: it
+never bounds a carrier whose primary or source wake is that queue (HOM-411,
+2026-12-08). It still bounds every other carrier, and a later Owner Stop still
+bounds the queue's own carrier.
 Source wake IDs are historical provenance and may retain an earlier retry run;
 only the primary wake claims the carrier's current run binding. Source receipt
 company, agent and issue scope still apply. Missing records alone do not prove
@@ -115,7 +120,7 @@ Ordinary queued comments must include a message after the user's recorded Stop
 request, even when stop acknowledgement or cleanup proof is still pending and
 the special continuation probe has no source. Compare the request time,
 not delayed workspace-finalization time; an explicit continuation retains its
-separate later authorization. Stop evidence reads are company/agent/issue scoped
+separate later authorization. The personal board Retry exception below also applies. Stop evidence reads are company/agent/issue scoped
 and paged with only the cancellation projection, rather than full run results.
 A fresh task Retry retains its exact terminal source as `interruptedRunId` in
 its continuation envelope, including a refused pre-dispatch admission. This
@@ -382,3 +387,47 @@ committed; retain the original evidence. See docs/agents/execution-semantics.md.
 
 Runner replay must keep authenticated lease renewals and order-independent command
 results responsive during slow event commits; bound the queue without pausing TCP ingress.
+
+## Rejected queued comment presentation (HOM-1114)
+
+Dispatch cancellation for invalid saved input, a superseding retry input, or a
+cancelled retry source writes `resultJson.commentNonDelivery` in its existing
+run CAS transaction. Its scoped comment IDs exclude valid inputs recovered into
+ordinary admission. This receipt is visibility only, never a retry or admission
+permission. Comment reads derive read-only `nonDelivery` from it, suppressing
+edited/deleted revisions and delivery-proven inputs; Chat/Classic retain a nearby
+繁中 explanation asking for a new message. Run ledger compact projections carry
+only the closed reason, not the comment ID list. The notice grants no input authority; the personal board Retry exception below
+uses its own durable authorization. See `docs/api/issues.md` for the wire contract.
+
+## Personal board Retry of undelivered Stop input (HOM-1126)
+
+Owner 2026-12-08, HOM-411 TODO #325: only a newly saved Retry personally clicked
+by a board human may carry that same person's undelivered pre-Stop comments once.
+The HTTP route distinguishes a human click from an agent using a Retry grant;
+automatic restart/provider recovery, maintenance, agent requests and other users'
+comments retain existing behavior. No new migration or alternative admission path.
+
+`task-retry` records `ownerStoppedInput` on its durable intent only for that click.
+Candidates come from the exact stopped run, or an unstarted Retry carrier whose
+saved rejection is `input_before_owner_stop` and whose same-company/task/agent
+ancestry reaches that Stop. Do not search unrelated task history for input.
+A comment at or before an earlier Stop is excluded, and a newer Stop invalidates
+the saved authorization. The author must be the clicker, with user provenance,
+no creating agent run, a nonempty body and no deletion. All persisted task bindings
+must agree. Missing or mismatched authority grants no exception.
+
+Queue admission attaches the selected IDs to the new run. The shared queued-input
+classifier rechecks the durable Retry's generation, actor, Stop, exact admitted
+run and company/task/agent scope; queue claim, dispatch and recovery keep that
+classifier's authority. Current saved content is assembled at dispatch, including
+edits since Stop. Existing delivery evidence excludes consumed comments even if
+later edited, so repeated Retry cannot reuse the same Stop to deliver them twice.
+A copied run context or automatic child has no independently bound Retry receipt.
+Other Stop/cancel/pause/hold, budget, assignment, review and Retry admission gates
+remain in place. A Retry deferred by those gates does not consume input.
+
+HOM-1114 continues to remove a comment's `nonDelivery` projection when later
+delivery evidence exists; immutable rejection receipts remain. This only affects
+new Retry intents after rollout. Never rewrite historical cancelled runs or
+receipts, recalculate old intent authority, or replay historical messages.

@@ -1,3 +1,5 @@
+import { CommentNonDeliveryNotice } from "./CommentNonDeliveryNotice";
+import { UnexecutedToolCallNotice } from "./UnexecutedToolCallNotice";
 import { AgentIdentity } from "./AgentIdentity";
 import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
 import { AgentAvatar } from "@/components/AgentAvatar";
@@ -422,8 +424,12 @@ function CommentCard({
         <div className="text-sm italic text-muted-foreground">Comment deleted</div>
       ) : (
         <>
-          <MarkdownBody className="text-sm" softBreaks externalReferences={externalReferences}>{comment.body}</MarkdownBody>
+          <MarkdownBody className="text-sm" softBreaks externalReferences={externalReferences}>{comment.metadata?.unexecutedToolCallText
+            ? comment.body.slice(0, comment.metadata.unexecutedToolCallText.start) : comment.body}</MarkdownBody>
+          {comment.metadata?.unexecutedToolCallText ? <UnexecutedToolCallNotice notice={comment.metadata.unexecutedToolCallText}
+            raw={comment.body.slice(comment.metadata.unexecutedToolCallText.start)} /> : null}
           <StandaloneSchemaBlockList markdown={comment.body} schemaBlocks={comment.schemaBlocks} />
+          {comment.nonDelivery ? <CommentNonDeliveryNotice notice={comment.nonDelivery} /> : null}
           <CommentKvLabelsBar kvLabels={comment.kvLabels} />
         </>
       )}

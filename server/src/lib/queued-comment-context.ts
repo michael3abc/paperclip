@@ -86,3 +86,17 @@ export function withQueuedCommentIdsInRunContext(
   delete context.paperclipTurnContext;
   return context;
 }
+
+export function runCommentIds(context: Record<string, unknown>) {
+  const ids = new Set(queuedCommentIdsFromRunContext(context));
+  for (const key of ["wakeCommentId", "commentId", "latestCommentId"]) {
+    const value = context[key];
+    const id = typeof value === "string" && value.trim() ? value : null;
+    if (id) ids.add(id);
+  }
+  for (const key of ["wakeCommentIds", "commentIds"]) {
+    const list = context[key];
+    if (Array.isArray(list)) for (const id of list) if (typeof id === "string" && id.trim()) ids.add(id);
+  }
+  return ids;
+}

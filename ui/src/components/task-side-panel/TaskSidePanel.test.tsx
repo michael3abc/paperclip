@@ -11,6 +11,7 @@ import {
   taskPanelArtifactsTab,
   taskPanelDocumentTab,
   taskPanelPropertiesTab,
+  taskPanelTodoTab,
   taskPanelPluginTab,
   readTaskSidePanelState,
   writeTaskSidePanelState,
@@ -18,6 +19,8 @@ import {
 import type { TaskPluginPanel } from "@/hooks/useTaskPluginPanels";
 import { closeHostTerminal, getHostTerminals, retainHostTerminalsOf } from "@/lib/host-terminal-store";
 import { TaskSidePanel } from "./TaskSidePanel";
+import { taskBrowserApi } from "@/api/task-browser";
+import { resetTaskBrowserArrivalsForTest } from "@/lib/task-browser-arrivals";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -108,8 +111,8 @@ vi.mock("@/components/chat/AgentWorkPanels", () => ({
   AgentArtifactsPanel: ({ agentId }: { agentId: string }) => <div>{`Agent artifacts ${agentId}`}</div>,
 }));
 
-vi.mock("@/components/chat/MainAgentLiveWorkPanel", () => ({
-  MainAgentLiveWorkPanel: ({ agentId }: { agentId: string }) => <div>{`Live work ${agentId}`}</div>,
+vi.mock("./ConversationTasksTodoPanel", () => ({
+  ConversationTasksTodoPanel: ({ issue }: { issue: { id: string } }) => <div>Merged tasks {issue.id}</div>,
 }));
 
 vi.mock("@/components/WorkspaceFileBrowser", () => ({
@@ -119,6 +122,30 @@ vi.mock("@/components/WorkspaceFileBrowser", () => ({
 vi.mock("./TaskAttachmentPanel", () => ({ TaskAttachmentPanel: ({ attachmentId }: { attachmentId: string }) => <div>Text file {attachmentId}</div> }));
 vi.mock("../task-progress/TaskProgressPanel", () => ({ TaskProgressPanel: ({ issueRef }: { issueRef: string }) => <div>Progress content {issueRef}</div> }));
 vi.mock("./TaskTodoPanel", () => ({ TaskTodoPanel: ({ issue }: { issue: { id: string } }) => <div>TODO content {issue.id}</div> }));
+
+// Linux task browser tab (HOM-1101): status and the noVNC loader are fixtures.
+const taskBrowserFixture = vi.hoisted(() => ({
+  status: { configured: true, session: null } as { configured: boolean; session: null | Record<string, unknown> },
+  sockets: [] as { disconnect: ReturnType<typeof vi.fn> }[],
+}));
+vi.mock("@/api/task-browser", () => ({
+  taskBrowserApi: {
+    status: vi.fn(async () => structuredClone(taskBrowserFixture.status)),
+    ticket: vi.fn(async () => ({ ticket: "one-use", wsPath: "/api/issues/task-1/browser-session/vnc?ticket=one-use", expiresAt: "later" })),
+    control: vi.fn(async () => ({ ok: true })), close: vi.fn(async () => ({ ok: true })),
+  },
+}));
+vi.mock("@/lib/task-browser-rfb", () => ({ loadBrowserRfb: async () => class extends EventTarget {
+  viewOnly = false; scaleViewport = false; resizeSession = true; disconnect = vi.fn();
+  constructor() { super(); taskBrowserFixture.sockets.push(this); }
+} }));
+vi.mock("@/lib/page-visibility", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/page-visibility")>()),
+  usePageVisibility: () => ({ visible: true, focused: true }),
+}));
+function browserSession(overrides: Record<string, unknown> = {}) {
+  return { id: "session-1", state: "ready", control: { mode: "agent", isMe: false, since: "now" }, takeoverRequest: null, createdAt: "now", pageTitle: "登入頁", ...overrides };
+}
 
 const terminalFixture = vi.hoisted(() => ({
   allowed: false,
@@ -180,6 +207,10 @@ describe("TaskSidePanel", () => {
     window.localStorage.clear();
     browserFixture.data = [];
     browserFixture.control.mockClear();
+    taskBrowserFixture.status = { configured: true, session: null };
+    taskBrowserFixture.sockets = [];
+    vi.mocked(taskBrowserApi.status).mockClear();
+    resetTaskBrowserArrivalsForTest();
     fixture.documents = [];
     fixture.plan = null;
     routeFixture.location.search = "";
@@ -440,6 +471,94 @@ describe("TaskSidePanel", () => {
     expect(routeFixture.navigate).toHaveBeenCalledWith(expect.objectContaining({ search: "" }), expect.anything());
   });
 
+  describe("Linux task browser tab (HOM-1101)", () => {
+    const tabIds = () => Array.from(container.querySelectorAll('[role="tab"]')).map((tab) => tab.getAttribute("data-side-panel-tab-target"));
+    const selected = () => container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target");
+    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    async function openLauncher() {
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open a new tab"]')?.click());
+      return Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]'));
+    }
+
+    it("does nothing for a viewer who is not an eligible human admin", async () => {
+      taskBrowserFixture.status = { configured: true, session: browserSession() };
+      await render(panel()); await settle();
+      expect(taskBrowserApi.status).not.toHaveBeenCalled();
+      expect(tabIds()).not.toContain("task-browser");
+      expect((await openLauncher()).some((item) => item.textContent?.includes("瀏覽器"))).toBe(false);
+    });
+
+    it("offers no browser tab while eligible but no session is active", async () => {
+      await render(panel({ taskBrowserEnabled: true })); await settle();
+      expect(taskBrowserApi.status).toHaveBeenCalled();
+      expect(tabIds()).not.toContain("task-browser");
+      expect((await openLauncher()).some((item) => item.textContent?.includes("瀏覽器"))).toBe(false);
+    });
+
+    it.each([false, true])("opens the tab once for a new active session without taking selection (conversation: %s)", async (conversation) => {
+      taskBrowserFixture.status = { configured: true, session: browserSession({ state: "starting" }) };
+      const overrides = conversation ? { issue: issue({ conversationAgentId: "agent-1" }) } : {};
+      await render(panel({ taskBrowserEnabled: true, ...overrides })); await settle();
+      expect(tabIds()).toContain("task-browser");
+      expect(selected()).not.toBe("task-browser");
+      expect(container.querySelector("#side-panel-tab-task-browser")?.textContent).toContain("瀏覽器");
+      expect(container.querySelector("#side-panel-tab-task-browser")?.textContent).not.toContain("請你接手");
+      // The Owner closes it: the same session never reopens it, even after a remount.
+      await act(async () => container.querySelector<HTMLButtonElement>("#side-panel-tab-task-browser")?.click());
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label^="Close 瀏覽器"]')?.click());
+      expect(tabIds()).not.toContain("task-browser");
+      await render(<div />);
+      await render(panel({ taskBrowserEnabled: true, ...overrides })); await settle();
+      expect(tabIds()).not.toContain("task-browser");
+      // A different session is a new arrival.
+      taskBrowserFixture.status = { configured: true, session: browserSession({ id: "session-2" }) };
+      await render(<div />);
+      await render(panel({ taskBrowserEnabled: true, ...overrides })); await settle();
+      expect(tabIds()).toContain("task-browser");
+    });
+
+    it("selects the tab, marks it and shows the reason once per takeover request", async () => {
+      taskBrowserFixture.status = { configured: true, session: browserSession({ takeoverRequest: { reason: "請登入", at: "t1" } }) };
+      await render(panel({ taskBrowserEnabled: true })); await settle();
+      expect(selected()).toBe("task-browser");
+      expect(container.querySelector("#side-panel-tab-task-browser")?.textContent).toContain("瀏覽器 · 請你接手");
+      expect(container.textContent).toContain("Agent 請你接手：請登入");
+      expect(taskBrowserFixture.sockets).toHaveLength(1);
+      // Switch away: the viewer disconnects, and the same request does not pull selection back.
+      await act(async () => container.querySelector<HTMLButtonElement>("#side-panel-tab-properties")?.click());
+      expect(selected()).toBe("properties");
+      expect(taskBrowserFixture.sockets[0]!.disconnect).toHaveBeenCalled();
+      await render(panel({ taskBrowserEnabled: true })); await settle();
+      expect(selected()).toBe("properties");
+      expect(container.querySelector("#side-panel-tab-task-browser")?.textContent).toContain("請你接手");
+      // Returning mints a fresh ticket and connection.
+      await act(async () => container.querySelector<HTMLButtonElement>("#side-panel-tab-task-browser")?.click()); await settle();
+      expect(taskBrowserApi.ticket).toHaveBeenCalledTimes(2); expect(taskBrowserFixture.sockets).toHaveLength(2);
+      // A later request in the same session switches again.
+      await act(async () => container.querySelector<HTMLButtonElement>("#side-panel-tab-properties")?.click());
+      taskBrowserFixture.status = { configured: true, session: browserSession({ takeoverRequest: { reason: "請驗證", at: "t2" } }) };
+      await render(<div />);
+      await render(panel({ taskBrowserEnabled: true })); await settle();
+      expect(selected()).toBe("task-browser");
+      expect(container.textContent).toContain("Agent 請你接手：請驗證");
+    });
+
+    it("lets the Owner open the tab from + and reports a closed browser without reopening it", async () => {
+      taskBrowserFixture.status = { configured: true, session: browserSession() };
+      await render(panel({ taskBrowserEnabled: true })); await settle();
+      await act(async () => container.querySelector<HTMLButtonElement>("#side-panel-tab-task-browser")?.click());
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label^="Close 瀏覽器"]')?.click());
+      const item = (await openLauncher()).find((entry) => entry.textContent?.includes("瀏覽器"));
+      expect(item).toBeTruthy();
+      await act(async () => item!.click()); await settle();
+      expect(selected()).toBe("task-browser");
+      taskBrowserFixture.status = { configured: true, session: null };
+      await act(async () => { await queryClient.invalidateQueries({ queryKey: ["task-browser", "task-1"] }); }); await settle();
+      expect(container.textContent).toContain("瀏覽器已關閉");
+      expect(tabIds()).toContain("task-browser");
+    });
+  });
+
   it("keeps a live browser mounted across tab switches and only hides it on close", async () => {
     const id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
     browserFixture.data = [{ id, sessionId: id, issueId: "task-1", status: "running", runStatus: "running", progress: null, error: null, costCents: 0, idleDeadline: null, expiresAt: null, createdAt: new Date().toISOString() }];
@@ -479,10 +598,9 @@ describe("TaskSidePanel", () => {
     const selected = container.querySelector('[role="tab"][aria-selected="true"]');
     expect(selected?.getAttribute("data-side-panel-tab-target")).toBe("agent-tasks");
     expect(selected?.textContent).toContain("Tasks");
-    expect(container.textContent).toContain("Agent tasks agent-1 excluding task-1");
+    expect(container.textContent).toContain("Merged tasks task-1");
     expect(container.textContent).not.toContain("Artifacts content");
-    const live = container.querySelector('[data-testid="agent-task-list"]')?.previousElementSibling;
-    expect(live?.textContent).toBe("Live work agent-1");
+
   });
 
   it("keeps an Artifacts-only layout the user chose", async () => {
@@ -540,7 +658,7 @@ describe("TaskSidePanel", () => {
     expect(container.textContent).not.toContain("Artifacts content");
   });
 
-  it("offers the agent's TODO from the + launcher in an agent chat and keeps its document out of the document list", async () => {
+  it("offers Tasks with TODO included in a conversation and keeps the TODO document out of the launcher", async () => {
     fixture.documents = [
       { id: "doc-todo", key: "todo", title: "TODO", latestRevisionNumber: 4, updatedAt: new Date("2026-11-19T08:00:00Z") },
       { id: "doc-notes", key: "notes", title: "Notes", latestRevisionNumber: 1, updatedAt: new Date("2026-11-19T07:00:00Z") },
@@ -549,13 +667,36 @@ describe("TaskSidePanel", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open a new tab"]')?.click());
     const options = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]'));
     const labels = options.map((item) => item.textContent ?? "");
-    // TODO sits right after Tasks; the todo document is not offered as a plain document.
-    expect(labels.findIndex((label) => label.startsWith("TODO"))).toBe(labels.findIndex((label) => label.startsWith("Tasks")) + 1);
-    expect(labels.filter((label) => label.includes("TODO"))).toHaveLength(1);
-    expect(labels.some((label) => label.includes("Notes"))).toBe(true);
-    await act(async () => options.find((item) => item.textContent?.startsWith("TODO"))?.click());
-    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target")).toBe("todo");
+    expect(labels.some(label => label.startsWith("TODO"))).toBe(false);
+    expect(labels.some(label => label.includes("Notes"))).toBe(true);
+    await act(async () => options.find((item) => item.textContent?.startsWith("Tasks"))?.click());
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target")).toBe("agent-tasks");
+    expect(container.textContent).toContain("Merged tasks task-1");
+  });
+
+  it.each([false, true])("migrates a persisted conversation TODO tab into one Tasks tab (coordinator=%s)", async (enabled) => {
+    coordinator.enabled = enabled;
+    writeTaskSidePanelState("user-1", "company-1", "task-1", {
+      state: { tabs: [taskPanelTodoTab(), taskPanelAgentTasksTab()], activeTabId: "todo" },
+      launcherOpen: false, userInteracted: true, autoPlanHandled: true, updatedAt: 1,
+    });
+    await render(panel({ issue: issue({ conversationAgentId: "agent-1" }), streamlinedTabs: true }));
+    expect(container.querySelectorAll('[data-side-panel-tab-target="agent-tasks"][role="tab"]')).toHaveLength(1);
+    expect(container.querySelector('[data-side-panel-tab-target="todo"][role="tab"]')).toBeNull();
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target")).toBe("agent-tasks");
+    expect(container.textContent).toContain("Merged tasks task-1");
+  });
+
+  it("retains the standalone task TODO launcher and persisted tab", async () => {
+    fixture.documents = [{ id: "doc-todo", key: "todo", title: "TODO" }] as never;
+    writeTaskSidePanelState("user-1", "company-1", "task-1", {
+      state: { tabs: [taskPanelTodoTab()], activeTabId: "todo" },
+      launcherOpen: false, userInteracted: true, autoPlanHandled: true, updatedAt: 1,
+    });
+    await render(panel({ streamlinedTabs: true }));
     expect(container.textContent).toContain("TODO content task-1");
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open a new tab"]')?.click());
+    expect(Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).some(item => item.textContent?.startsWith("TODO"))).toBe(true);
   });
 
   it("opens Progress from the launcher and keeps the reserved document out of ordinary documents", async () => {
@@ -570,7 +711,7 @@ describe("TaskSidePanel", () => {
     expect(container.textContent).toContain("Progress content task-1");
   });
 
-  it("places conversation progress before main-agent live work in Tasks and opens Progress deep links", async () => {
+  it("opens merged Tasks and retains Progress deep links", async () => {
     writeTaskSidePanelState("local-board", "company-1", "task-1", {
       state: { tabs: [taskPanelAgentTasksTab()], activeTabId: "agent-tasks" }, launcherOpen: false,
       userInteracted: true, autoPlanHandled: true, updatedAt: 1,
@@ -579,7 +720,7 @@ describe("TaskSidePanel", () => {
     // Opening Tasks from the launcher also covers instances without a restored Tasks tab.
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open a new tab"]')?.click());
     await act(async () => Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).find(item => item.textContent?.startsWith("Tasks"))?.click());
-    expect(container.textContent?.indexOf("Progress content task-1")).toBeLessThan(container.textContent?.indexOf("Live work agent-1") ?? -1);
+    expect(container.textContent).toContain("Merged tasks task-1");
     await render(panel({ documentDeepLink: { requestId: 9, documentKey: "progress" }, streamlinedTabs: true }));
     expect(container.querySelector('[role="tab"][aria-selected="true"]')?.getAttribute("data-side-panel-tab-target")).toBe("progress");
   });
