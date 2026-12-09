@@ -184,6 +184,7 @@ describe("Artifacts page", () => {
     breadcrumbState.setBreadcrumbs.mockReset();
     artifactsApiMock.list.mockReset();
     artifactsV1Flag.enabled = false;
+    vi.unstubAllGlobals();
     latestObserverCallback = null;
     originalIntersectionObserver = window.IntersectionObserver;
     window.IntersectionObserver = MockIntersectionObserver as unknown as typeof IntersectionObserver;
@@ -527,6 +528,7 @@ describe("Artifacts page — Artifacts V1 (Settings > Experimental)", () => {
     breadcrumbState.setBreadcrumbs.mockReset();
     artifactsApiMock.list.mockReset();
     artifactsV1Flag.enabled = true;
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     latestObserverCallback = null;
     originalIntersectionObserver = window.IntersectionObserver;
     window.IntersectionObserver = MockIntersectionObserver as unknown as typeof IntersectionObserver;
@@ -535,6 +537,7 @@ describe("Artifacts page — Artifacts V1 (Settings > Experimental)", () => {
   afterEach(() => {
     window.IntersectionObserver = originalIntersectionObserver as typeof IntersectionObserver;
     artifactsV1Flag.enabled = false;
+    vi.unstubAllGlobals();
     container.remove();
   });
 
@@ -649,7 +652,7 @@ describe("Artifacts page — Artifacts V1 (Settings > Experimental)", () => {
     flushSync(() => { tile.dispatchEvent(event); });
     expect(event.defaultPrevented).toBe(true);
     await waitForAssertion(() => {
-      expect(document.querySelector('[data-testid="artifact-preview-image"]')?.getAttribute("src")).toBe("/api/attachments/hero/content");
+      expect(document.querySelector('[data-testid="artifact-preview-image"] img')?.getAttribute("src")).toBe("/api/attachments/hero/content");
     });
     flushSync(() => root.unmount());
   });
