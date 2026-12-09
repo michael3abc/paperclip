@@ -2855,13 +2855,17 @@ describe.skipIf(!support.supported && !externalDatabaseUrl)("heartbeat workspace
     input.environment.selectedEnvironmentId = next.id;
     input.environment.selectedEnvironmentForConfig = next;
     input.task.workspaceSelection = { version: 1, source: "explicit", selection: { kind: "existing", workspaceId: first.id } };
-    await expect(prepareHeartbeatWorkspace(db, input)).rejects.toMatchObject({ resultJson: { reason: "plugin_workspace_owner_mismatch" } });
+    await expect(prepareHeartbeatWorkspace(db, input)).rejects.toMatchObject({
+      resultJson: { workspaceValidation: { reason: "plugin_workspace_owner_mismatch" } },
+    });
     expect(acquire).toHaveBeenCalledTimes(1);
     expect((await readWorkspace()).id).toBe(first.id);
 
     input.task.workspaceSelection = null;
     input.reuse.nativeRecoveryExecutionWorkspaceId = first.id;
-    await expect(prepareHeartbeatWorkspace(db, input)).rejects.toMatchObject({ resultJson: { reason: "plugin_workspace_owner_mismatch" } });
+    await expect(prepareHeartbeatWorkspace(db, input)).rejects.toMatchObject({
+      resultJson: { workspaceValidation: { reason: "plugin_workspace_owner_mismatch" } },
+    });
     expect((await readWorkspace()).id).toBe(first.id);
     input.reuse.nativeRecoveryExecutionWorkspaceId = null;
 

@@ -29,6 +29,7 @@ import type { createGitRemoteAuthProvider } from "./git-credentials.js";
 import { invalidateNativeReplacementDiscovery, reconcileSafeNativeReplacements } from "./native-runtime/native-safe-replacement.js";
 import { remoteTerminationReceipt } from "./remote-execution-termination.js";
 import { RemoteWorkspaceRestoreError } from "./remote-workspace-transport.js";
+import { readRemoteWorkspaceWriterHold } from "./remote-workspace-writer-hold.js";
 import { readRemoteRunnerState } from "./native-runtime/native-session-executor.js";
 import { notFound } from "../errors.js";
 import { appendHeartbeatRunEvent } from "./heartbeat-run-events.js";
@@ -2449,14 +2450,19 @@ require('node:module').syncBuiltinESMExports();`);
     const target2 = { ...await target("restore-hold-second"), leaseId: lease2Id, sandboxId: lease2!.providerLeaseId! };
     const prepared2 = await prepareRemoteWorkspace({ db, storage, workspace: reserved2, runId: run2Id,
       lease: lease2 as EnvironmentLease, target: target2 });
-    // Simulate a restore hold already recorded on epoch 2 (e.g. from an older release or shutdown settlement).
+    const restoreResult = (leaseId: string) => ({
+      workspaceRestoreFailure: "restore_failed",
+      workspaceRestoreRecovery: { schema: "paperclip.workspace-restore-recovery.v1", leaseIds: [leaseId] },
+    });
     await db.update(heartbeatRuns).set({
-      status: "failed", errorCode: "adapter_failed", finishedAt: new Date(),
-      resultJson: {
-        workspaceRestoreFailure: "restore_failed",
-        workspaceRestoreRecovery: { schema: "paperclip.workspace-restore-recovery.v1", leaseIds: [lease2Id] },
-      },
+      status: "failed", errorCode: "adapter_failed", finishedAt: new Date(), resultJson: restoreResult(ids.lease),
     }).where(eq(heartbeatRuns.id, run2Id));
+    const authority2 = readRemoteWorkspaceAuthority((await workspace(reserved.id)).metadata)!;
+    expect(authority2).toMatchObject({ epoch: 2, dirty: true, writerRunId: run2Id, location: { leaseId: lease2Id } });
+    expect(await readRemoteWorkspaceWriterHold(db, { companyId: ids.company, authority: authority2 })).toEqual({ kind: "free" });
+
+    // A restore receipt for the lease that owns the dirty epoch protects its files.
+    await db.update(heartbeatRuns).set({ resultJson: restoreResult(lease2Id) }).where(eq(heartbeatRuns.id, run2Id));
 
     const run3Id = randomUUID();
     await db.insert(heartbeatRuns).values({ id: run3Id, companyId: ids.company, agentId: ids.agent, issueId: ids.issue,
@@ -2494,5 +2500,9 @@ require('node:module').syncBuiltinESMExports();`);
     expect(readRemoteWorkspaceAuthority((await workspace(reserved.id)).metadata)).toMatchObject({
       epoch: 2, dirty: false, writerRunId: null, snapshotId: saved1.snapshotId,
     });
+    const reserved3 = await reserveRemoteWorkspace({ db, storage, companyId: ids.company, issueId: ids.issue,
+      runId: run3Id, agentId: ids.agent, environmentId: ids.environment, projectId: null, projectWorkspaceId: null,
+      existingWorkspaceId: reserved.id, source: { kind: "empty" } });
+    expect(readRemoteWorkspaceAuthority(reserved3.metadata)).toMatchObject({ epoch: 3, dirty: false, writerRunId: run3Id });
   }, 60_000);
 });

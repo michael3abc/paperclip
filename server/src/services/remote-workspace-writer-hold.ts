@@ -7,6 +7,8 @@ import { hasRecoveredCleanupStopReceipt, hasRemoteTerminationReceipt, resolveRem
 import { canonicalExecutionUuid } from "./execution-identity.js";
 import { abandonUnverifiedRemoteWorkspaceEpoch } from "./remote-workspace-epoch-abandonment.js";
 import { REMOTE_WORKSPACE_PREPARATION_TIMEOUT_CODE } from "./remote-workspace-transport.js";
+import { workspaceFileRecoveryReleasedCondition } from "./workspace-recovery-receipt.js";
+import { hasRequiredWorkspaceRecovery } from "./workspace-restore-recovery-state.js";
 import { readSystemRecovery } from "./system-recovery-state.js";
 import { notifyTerminalWorkspaceWork } from "./terminal-workspace-work.js";
 import { wakeWorkspaceBusyWaitersInTx, WORKSPACE_BUSY_HOLDER_STALE_AFTER_MS } from "../modules/run-dispatch/index.js";
@@ -51,6 +53,43 @@ function writerHasBlockingHold(actions: RecoveryActionRow[], writerId: string): 
     if (object(action.evidence.automaticRecovery).replay === "blocked") return true;
     return hasBlockingUnsafeArchiveHold(action, writerId);
   });
+}
+
+function writerRestoreReceiptSql() {
+  return sql<Record<string, unknown>>`jsonb_build_object(
+    'workspaceRestoreFailure', ${heartbeatRuns.resultJson}->'workspaceRestoreFailure',
+    'workspaceRestoreRecovery', ${heartbeatRuns.resultJson}->'workspaceRestoreRecovery')`;
+}
+
+async function hasRetainedRemoteWorkspaceRestoreHold(tx: Db, input: {
+  companyId: string; authority: RemoteWorkspaceAuthority; writerId: string; writerIssueId: string | null;
+  writerStatus: string; restoreReceipt: Record<string, unknown>; remoteProfile: unknown;
+}): Promise<boolean> {
+  const { companyId, authority, writerId, writerIssueId, writerStatus, restoreReceipt, remoteProfile } = input;
+  const { location } = authority;
+  if (!authority.dirty || !location || !writerIssueId || writerStatus === "succeeded"
+    || !hasRequiredWorkspaceRecovery(restoreReceipt)) return false;
+  const leaseIds = object(restoreReceipt.workspaceRestoreRecovery).leaseIds;
+  if (!Array.isArray(leaseIds) || !leaseIds.includes(location.leaseId)) return false;
+
+  const reference = remoteWorkspaceRunReferenceSchema.safeParse(remoteProfile);
+  if (!reference.success || reference.data.state !== "prepared"
+    || reference.data.epoch !== authority.epoch || reference.data.snapshotId !== authority.snapshotId
+    || reference.data.leaseId !== location.leaseId || reference.data.providerLeaseId !== location.providerLeaseId
+    || reference.data.remoteCwd !== location.remoteCwd) return false;
+
+  const [retained] = await tx.select({ id: environmentLeases.id }).from(environmentLeases).where(and(
+    eq(environmentLeases.id, location.leaseId), eq(environmentLeases.companyId, companyId),
+    eq(environmentLeases.heartbeatRunId, writerId), eq(environmentLeases.issueId, writerIssueId),
+    eq(environmentLeases.environmentId, location.environmentId), eq(environmentLeases.providerLeaseId, location.providerLeaseId),
+    sql`${environmentLeases.metadata}->>'remoteWorkspaceId' = ${reference.data.workspaceId}`,
+    sql`${environmentLeases.metadata}->>'remoteCwd' = ${location.remoteCwd}`,
+    sql`not exists (select 1 from ${issueRecoveryActions}
+      where ${issueRecoveryActions.companyId} = ${companyId}
+        and ${issueRecoveryActions.sourceIssueId} = ${writerIssueId}
+        and ${workspaceFileRecoveryReleasedCondition(writerId)})`,
+  )).limit(1);
+  return Boolean(retained);
 }
 
 function collectDurableSuccessorIds(
@@ -106,7 +145,7 @@ export function remoteWorkspaceHoldRefusesStart(hold: RemoteWorkspaceWriterHold,
 /**
  * Who still holds a remote workspace through its recorded writer run, other
  * than `runId`. A running writer holds it. A terminal writer releases its gate immediately;
- * an explicit board preservation hold or accepted unsaved result stays protected. `unattributed` is a hold whose
+ * scoped file preservation and accepted unsaved results stay protected. `unattributed` is a hold whose
  * writer cannot be named (no run or task); `free` means another run may
  * become the writer. Workspace reservation and the parked workspace wait read
  * this one rule, so a wait never ends before reservation would succeed.
@@ -120,14 +159,17 @@ export async function readRemoteWorkspaceWriterHold(tx: Db, input: {
     issueId: heartbeatRuns.issueId, nativeIssueId: heartbeatRuns.nativeIssueId,
     runtimeMode: heartbeatRuns.runtimeMode, nativeSessionId: heartbeatRuns.nativeSessionId, runnerInstanceId: heartbeatRuns.runnerInstanceId,
     errorCode: heartbeatRuns.errorCode, executionRecovery: sql<unknown>`${heartbeatRuns.resultJson}->'executionRecovery'`,
+    restoreReceipt: writerRestoreReceiptSql(),
+    remoteProfile: sql<unknown>`${heartbeatRuns.runnerProfileJson}->'remoteWorkspace'`,
     contextIssueId: sql<string | null>`coalesce(${heartbeatRuns.contextSnapshot}->>'issueId', ${heartbeatRuns.contextSnapshot}->>'taskId')`,
     lastOutputAt: heartbeatRuns.lastOutputAt, startedAt: heartbeatRuns.startedAt, createdAt: heartbeatRuns.createdAt,
     finishedAt: heartbeatRuns.finishedAt, ownerFenceHeld: runOwnerFenceHeldSql(),
   }).from(heartbeatRuns).where(and(
     eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, authority.writerRunId)));
+  const writerIssueId = prior ? prior.nativeIssueId ?? prior.issueId ?? prior.contextIssueId : null;
   if (prior && TERMINAL_RUN_STATUSES.includes(prior.status)) {
     // Liveness-first: a terminal writer is not an admission gate. Keep explicit
-    // board-owned preservation and accepted unsaved results separate from it.
+    // file preservation and accepted unsaved results separate from it.
     const [finalizer] = authority.dirty ? await tx.select({ phase: nativeRunFinalizations.phase,
       resultId: nativeRunFinalizations.resultId }).from(nativeRunFinalizations).where(and(
       eq(nativeRunFinalizations.companyId, companyId), eq(nativeRunFinalizations.runId, authority.writerRunId))) : [];
@@ -137,9 +179,12 @@ export async function readRemoteWorkspaceWriterHold(tx: Db, input: {
       or(sql`${issueRecoveryActions.evidence}->>'runId' = ${authority.writerRunId}`,
         sql`${issueRecoveryActions.evidence}->>'sourceRunId' = ${authority.writerRunId}`))) : [];
     if (!(finalizer?.resultId && finalizer.phase !== "committed")
-      && !writerHasBlockingHold(boardHolds, authority.writerRunId)) return { kind: "free" };
+      && !writerHasBlockingHold(boardHolds, authority.writerRunId)
+      && !await hasRetainedRemoteWorkspaceRestoreHold(tx, {
+        companyId, authority, writerId: authority.writerRunId, writerIssueId: uuid(writerIssueId),
+        writerStatus: prior.status, restoreReceipt: prior.restoreReceipt, remoteProfile: prior.remoteProfile,
+      })) return { kind: "free" };
   }
-  const writerIssueId = prior ? prior.nativeIssueId ?? prior.issueId ?? prior.contextIssueId : null;
   const [writerIssue] = writerIssueId ? await tx.select({ id: issues.id, identifier: issues.identifier }).from(issues)
     .where(and(eq(issues.companyId, companyId), eq(issues.id, canonicalExecutionUuid(sql`${writerIssueId}::text`)))) : [];
   if (prior?.status === "running" && writerIssue) return { kind: "held", writer: {
@@ -216,7 +261,7 @@ export async function agentTaskWorkspaceHoldRefusesStart(tx: Db, input: {
  * superseded by a recorded successor run, once that successor has also ended
  * (or is itself reserving the workspace). Preserves every unsaved-files
  * invariant: never touches a writer with an uncommitted accepted result, an
- * open or active recovery hold, an unsettled no-replay hold, a running save,
+ * open or active recovery hold, retained restore files, an unsettled no-replay hold, a running save,
  * or a live controller/finalizer fence. Uses `abandonUnverifiedRemoteWorkspaceEpoch`
  * so the old writer is fenced, its unverified root is retained unapplied, and
  * the next writer restores the last committed snapshot into a new directory.
@@ -239,6 +284,7 @@ export async function releaseSupersededRemoteWorkspaceWriter(tx: WriterHoldTx, i
     issueId: heartbeatRuns.issueId, nativeIssueId: heartbeatRuns.nativeIssueId,
     controllerLeaseExpiresAt: heartbeatRuns.controllerLeaseExpiresAt,
     runnerProfileJson: heartbeatRuns.runnerProfileJson,
+    restoreReceipt: writerRestoreReceiptSql(),
     contextIssueId: sql<string | null>`coalesce(${heartbeatRuns.contextSnapshot}->>'issueId', ${heartbeatRuns.contextSnapshot}->>'taskId')`,
   }).from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, workspace.companyId), eq(heartbeatRuns.id, runId)))
     .for("update", { skipLocked: true });
@@ -268,6 +314,10 @@ export async function releaseSupersededRemoteWorkspaceWriter(tx: WriterHoldTx, i
 
   const writerIssueId = uuid(writer.nativeIssueId ?? writer.issueId ?? writer.contextIssueId);
   if (!writerIssueId) return null;
+  if (await hasRetainedRemoteWorkspaceRestoreHold(db, {
+    companyId: workspace.companyId, authority, writerId: writer.id, writerIssueId,
+    writerStatus: writer.status, restoreReceipt: writer.restoreReceipt, remoteProfile,
+  })) return null;
   const actions = await db.select({
     status: issueRecoveryActions.status, evidence: issueRecoveryActions.evidence,
   }).from(issueRecoveryActions).where(and(

@@ -54,6 +54,12 @@ recovery, the Owner's saved fresh-workspace choice, or the existing automatic
 fresh-isolation exit for saved input releases it automatically. The fresh exit
 must retain its scoped readiness receipt and source IDs; it never writes into
 the retained source.
+At the remote writer boundary, a failed restore receipt protects a dirty epoch
+when its lease ID and the writer's prepared reference match the epoch, saved
+snapshot, allocation and remote path. The lease record must belong to that
+company, task and writer and name the same workspace and path. Reservation and
+supersession preserve the epoch until recovery settles or the scoped file release
+receipt is saved.
 `resumeNativeWorkspaceSync` leaves ordinary cancelled exports rescue-only. The
 recovery service supplies its separate `assertRecoveryWriteAuthority` capability
 only for this exact retained-file hold, and rechecks maintenance ownership,

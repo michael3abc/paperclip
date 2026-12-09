@@ -54,6 +54,8 @@ undelivered input from its exact Stop once; agent/automatic retries and earlier
 Stops never acquire this exception. Recheck saved authority at queue/dispatch.
 Unsafe archives and retained unsaved files keep their scoped file hold until
 verified repair, completed recovery or a fresh-workspace readiness receipt.
+A dirty remote epoch remains protected when the failed writer's restore receipt,
+prepared reference and task lease bind the same retained directory.
 Missing input receipts are unknown: warn and dispatch under ordinary admission;
 only persisted scope/deletion or Owner Stop evidence cancels input (HOM-1003).
 An unstarted queued carrier behind a scoped file-repair hold keeps its original
