@@ -45,12 +45,13 @@ export function setupTaskBrowserWebSocketServer(server: Server, db: Db, browser:
       if (session.id !== ticket.sessionId) { reject(socket); return; }
       const upstream = await browser.upstreamSocket(session.id, userId);
       if (stopped || socket.destroyed || socket.writableEnded) return;
-      wss.handleUpgrade(req, socket, head, ws => attach(ws, upstream));
+      wss.handleUpgrade(req, socket, head, ws => attach(ws, upstream, browser.viewerOpened(session.id, userId, ticket.viewerId)));
     })().catch(() => reject(socket)).finally(() => clearTimeout(deadline));
   };
   server.on("upgrade", upgrade);
 
-  function attach(client: Socket, upstream: { url: string; headers: Record<string, string> }) {
+  /** `unregister` ends this connection's viewer registration (HOM-1173 automatic release). */
+  function attach(client: Socket, upstream: { url: string; headers: Record<string, string> }, unregister: () => void) {
     const remote = new WebSocket(upstream.url, { headers: upstream.headers, handshakeTimeout: 10_000,
       maxPayload: MAX_BUFFER, perMessageDeflate: false, followRedirects: false });
     let ended = false, clientAlive = true, remoteAlive = true;
@@ -59,6 +60,7 @@ export function setupTaskBrowserWebSocketServer(server: Server, db: Db, browser:
     const close = () => {
       if (ended) return;
       ended = true; clearInterval(keepalive);
+      unregister();
       client.close(1011, "Browser viewer disconnected");
       if (remote.readyState === WebSocket.CONNECTING) remote.terminate(); else remote.close();
       const timer = setTimeout(() => { client.terminate(); remote.terminate(); }, 1000);

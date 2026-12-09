@@ -11,9 +11,23 @@ const upstreamSession = z.object({
   takeoverRequest: z.object({ reason: z.string(), at: z.string() }).nullable(),
   createdAt: z.string(), pageTitle: z.string().nullable(),
 });
+type UpstreamSession = z.infer<typeof upstreamSession>;
 export type BrowserScope = { issueId: string; companyId: string };
-type Ticket = BrowserScope & { sessionId: string; userId: string; expiresAt: number };
+type Ticket = BrowserScope & { sessionId: string; userId: string; viewerId: string; expiresAt: number };
+/** HOM-1173: the human control episode Paperclip granted to one mounted viewer. */
+type Binding = BrowserScope & { sessionId: string; userId: string; viewerId: string; lease: string };
 export type TaskBrowserConfig = { url?: string; tokenFile?: string };
+export type TaskBrowserAutoRelease = {
+  scope: BrowserScope; sessionId: string; reason: "viewer_disconnected" | "unbound_control";
+};
+export type TaskBrowserOptions = {
+  /** How long a disconnected controller (or unbound human control) keeps control. */
+  graceMs?: number;
+  audit?: (event: TaskBrowserAutoRelease) => Promise<void> | void;
+  onError?: (error: unknown) => void;
+};
+export const TASK_BROWSER_RELEASE_GRACE_MS = 120_000;
+const newSecret = (bytes: number) => randomBytes(bytes).toString("base64url");
 
 /** Owns the private companion protocol. Never returns its credentials or CDP endpoint. */
 export class TaskBrowser {
@@ -21,7 +35,15 @@ export class TaskBrowser {
   private readonly base?: URL;
   private token?: Promise<string>;
   private readonly tickets = new Map<string, Ticket>();
-  constructor(private readonly config: TaskBrowserConfig, private readonly now = Date.now) {
+  // Paperclip is the only companion role that changes control, so these in-memory
+  // maps plus the per-session queue make every control change check-then-set.
+  private readonly bindings = new Map<string, Binding>();
+  private readonly viewers = new Map<string, number>();
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly queues = new Map<string, Promise<void>>();
+  private disposed = false;
+  constructor(private readonly config: TaskBrowserConfig, private readonly now = Date.now,
+    private readonly options: TaskBrowserOptions = {}) {
     if (Boolean(config.url) !== Boolean(config.tokenFile)) throw new Error("Both task-browser settings are required");
     this.configured = Boolean(config.url && config.tokenFile);
     if (config.url) {
@@ -66,17 +88,22 @@ export class TaskBrowser {
       throw new HttpError(502, "Task browser service is unavailable");
     }
   }
-  async session(scope: BrowserScope) {
-    const response = await this.request(`/v1/sessions?issueId=${encodeURIComponent(scope.issueId)}`);
-    let sessions: z.infer<typeof upstreamSession>[];
-    try { sessions = z.array(upstreamSession).parse(await response.json()); }
+  private async sessions(issueId?: string) {
+    const response = await this.request(issueId ? `/v1/sessions?issueId=${encodeURIComponent(issueId)}` : "/v1/sessions");
+    try { return z.array(upstreamSession).parse(await response.json()); }
     catch { throw new HttpError(502, "Task browser returned an invalid session list"); }
+  }
+  async session(scope: BrowserScope) {
+    const sessions = await this.sessions(scope.issueId);
     return sessions.find(session => session.issueId === scope.issueId && session.companyId === scope.companyId
       && session.state !== "closed") ?? null;
   }
-  publicSession(session: z.infer<typeof upstreamSession>, userId: string): TaskBrowserSession {
+  publicSession(session: UpstreamSession, userId: string): TaskBrowserSession {
+    const isMe = session.control.mode === "human" && session.control.userId === userId;
+    const binding = this.bindings.get(session.id);
     return { id: session.id, state: session.state,
-      control: { mode: session.control.mode, isMe: session.control.mode === "human" && session.control.userId === userId, since: session.control.since },
+      control: { mode: session.control.mode, isMe, since: session.control.since,
+        ...(isMe && binding?.userId === userId ? { lease: binding.lease } : {}) },
       takeoverRequest: session.takeoverRequest, createdAt: session.createdAt, pageTitle: session.pageTitle };
   }
   async readySession(scope: BrowserScope) {
@@ -85,12 +112,12 @@ export class TaskBrowser {
     if (session.state !== "ready") throw conflict("Browser session is not ready");
     return session;
   }
-  mint(scope: BrowserScope, sessionId: string, userId: string) {
+  mint(scope: BrowserScope, sessionId: string, userId: string, viewerId = newSecret(18)) {
     for (const [key, value] of this.tickets) if (value.expiresAt <= this.now()) this.tickets.delete(key);
     if (this.tickets.size >= 2048) throw tooManyRequests("Too many pending browser viewer tickets");
-    const ticket = randomBytes(32).toString("base64url");
+    const ticket = newSecret(32);
     const expiresAt = this.now() + 60_000;
-    this.tickets.set(ticket, { ...scope, sessionId, userId, expiresAt });
+    this.tickets.set(ticket, { ...scope, sessionId, userId, viewerId, expiresAt });
     return { ticket, expiresAt: new Date(expiresAt).toISOString(),
       wsPath: `/api/issues/${encodeURIComponent(scope.issueId)}/browser-session/vnc?ticket=${ticket}` };
   }
@@ -110,5 +137,164 @@ export class TaskBrowser {
   }
   invalidate(issueId: string) {
     for (const [key, value] of this.tickets) if (value.issueId === issueId) this.tickets.delete(key);
+    for (const [sessionId, binding] of this.bindings) {
+      if (binding.issueId !== issueId) continue;
+      this.bindings.delete(sessionId);
+      this.cancelRelease(sessionId);
+    }
+  }
+
+  /** Runs control changes for one session one at a time. */
+  private exclusive<T>(sessionId: string, task: () => Promise<T>) {
+    const run = (this.queues.get(sessionId) ?? Promise.resolve()).then(task);
+    const tail = run.then(() => undefined, () => undefined);
+    this.queues.set(sessionId, tail);
+    void tail.then(() => { if (this.queues.get(sessionId) === tail) this.queues.delete(sessionId); });
+    return run;
+  }
+  private async setControl(sessionId: string, body: { mode: "human"; userId: string } | { mode: "agent" }) {
+    const response = await this.request(`/v1/sessions/${encodeURIComponent(sessionId)}/control`, {
+      method: "POST", body: JSON.stringify(body) });
+    await response.body?.cancel();
+  }
+  private viewerKey(sessionId: string, userId: string, viewerId: string) {
+    return JSON.stringify([sessionId, userId, viewerId]);
+  }
+  private live(binding: Binding) {
+    return (this.viewers.get(this.viewerKey(binding.sessionId, binding.userId, binding.viewerId)) ?? 0) > 0;
+  }
+  private cancelRelease(sessionId: string) {
+    clearTimeout(this.timers.get(sessionId));
+    this.timers.delete(sessionId);
+  }
+  private scheduleRelease(sessionId: string, lease: string | null) {
+    this.cancelRelease(sessionId);
+    if (this.disposed) return;
+    const timer = setTimeout(() => {
+      if (this.timers.get(sessionId) === timer) this.timers.delete(sessionId);
+      this.expire(sessionId, lease).catch(error => {
+        this.options.onError?.(error);
+        // The companion was unavailable: try again later while the same episode is still due.
+        const binding = this.bindings.get(sessionId);
+        const due = lease ? binding?.lease === lease && !this.live(binding) : !binding;
+        if (due && !this.timers.has(sessionId)) this.scheduleRelease(sessionId, lease);
+      });
+    }, this.options.graceMs ?? TASK_BROWSER_RELEASE_GRACE_MS);
+    timer.unref?.();
+    this.timers.set(sessionId, timer);
+  }
+  /**
+   * Human control that no current viewer episode owns (a lost take response, or a
+   * Paperclip restart) returns to the agent after the grace period unless a take
+   * binds it first. Repeated observations keep the first deadline.
+   */
+  observe(session: UpstreamSession) {
+    if (session.state !== "ready" || session.control.mode !== "human") return;
+    if (this.bindings.has(session.id) || this.timers.has(session.id)) return;
+    this.scheduleRelease(session.id, null);
+  }
+  /** Startup sweep: finds human control left from before this process started. */
+  async sweep() {
+    if (!this.configured) return;
+    for (const session of await this.sessions()) this.observe(session);
+  }
+  /**
+   * Registers one live WS connection of a viewer. The returned function is
+   * idempotent; when the controlling viewer has no connection left, its control
+   * returns to the agent after the grace period unless that viewer reconnects.
+   */
+  viewerOpened(sessionId: string, userId: string, viewerId: string) {
+    const key = this.viewerKey(sessionId, userId, viewerId);
+    this.viewers.set(key, (this.viewers.get(key) ?? 0) + 1);
+    const binding = this.bindings.get(sessionId);
+    if (binding?.userId === userId && binding.viewerId === viewerId) this.cancelRelease(sessionId);
+    let closed = false;
+    return () => {
+      if (closed) return;
+      closed = true;
+      const count = (this.viewers.get(key) ?? 1) - 1;
+      if (count > 0) this.viewers.set(key, count); else this.viewers.delete(key);
+      const current = this.bindings.get(sessionId);
+      if (count <= 0 && current?.userId === userId && current.viewerId === viewerId) this.scheduleRelease(sessionId, current.lease);
+    };
+  }
+  /**
+   * Takes control for a connected viewer of this user. Agent control and this
+   * user's own control (another viewer, or an unbound take) can be taken;
+   * another human's control cannot.
+   */
+  async take(scope: BrowserScope, userId: string, viewerId: string) {
+    const { id } = await this.readySession(scope);
+    return this.exclusive(id, async () => {
+      const session = await this.readySession(scope);
+      if (session.id !== id) throw conflict("Browser session changed; refresh its status");
+      if (session.control.mode === "human" && session.control.userId !== userId) throw conflict("Another user controls this browser");
+      const binding: Binding = { ...scope, sessionId: id, userId, viewerId, lease: newSecret(18) };
+      if (!this.live(binding)) throw conflict("Connect this browser viewer before taking control");
+      try { await this.setControl(id, { mode: "human", userId }); }
+      catch (error) {
+        // Unknown outcome. A previous episode of this user stays current; otherwise
+        // control may now be human without any viewer, so schedule its return.
+        if (!this.bindings.has(id) && !this.timers.has(id)) this.scheduleRelease(id, null);
+        throw error;
+      }
+      this.cancelRelease(id);
+      this.bindings.set(id, binding);
+      return { sessionId: id, lease: binding.lease };
+    });
+  }
+  /**
+   * Returns control to the agent only when `lease` is still the current episode
+   * of this user. Without a lease (a pre-HOM-1173 viewer), it releases only
+   * this user's unbound control. Every other case is a no-op.
+   */
+  async release(scope: BrowserScope, userId: string, lease?: string) {
+    const found = await this.session(scope);
+    if (!found) return { released: false as const };
+    return this.exclusive(found.id, async () => {
+      const binding = this.bindings.get(found.id);
+      const current = lease ? binding?.userId === userId && binding.lease === lease : !binding;
+      if (!current) return { released: false as const };
+      const session = await this.session(scope);
+      if (!session || session.id !== found.id || session.state !== "ready"
+        || session.control.mode !== "human" || session.control.userId !== userId) {
+        if (binding) this.bindings.delete(found.id);
+        return { released: false as const };
+      }
+      await this.setControl(found.id, { mode: "agent" });
+      this.bindings.delete(found.id);
+      this.cancelRelease(found.id);
+      return { released: true as const, sessionId: found.id };
+    });
+  }
+  private async expire(sessionId: string, lease: string | null) {
+    await this.exclusive(sessionId, async () => {
+      const binding = this.bindings.get(sessionId);
+      if (lease ? binding?.lease !== lease : binding) return;
+      if (binding && this.live(binding)) return;
+      let session: UpstreamSession;
+      try {
+        const response = await this.request(`/v1/sessions/${encodeURIComponent(sessionId)}`);
+        session = upstreamSession.parse(await response.json());
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 404) { this.bindings.delete(sessionId); return; }
+        throw error;
+      }
+      const owner = binding?.userId ?? session.control.userId;
+      if (session.state !== "ready" || session.control.mode !== "human" || session.control.userId !== owner) {
+        this.bindings.delete(sessionId);
+        return;
+      }
+      await this.setControl(sessionId, { mode: "agent" });
+      this.bindings.delete(sessionId);
+      await this.options.audit?.({ scope: { issueId: session.issueId, companyId: session.companyId }, sessionId,
+        reason: binding ? "viewer_disconnected" : "unbound_control" });
+    });
+  }
+  /** Stops pending automatic releases (process shutdown). */
+  dispose() {
+    this.disposed = true;
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
   }
 }

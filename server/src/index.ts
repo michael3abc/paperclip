@@ -1131,6 +1131,9 @@ async function startServerWithDatabaseTeardown(
   const taskBrowserWs = setupTaskBrowserWebSocketServer(server, db as any, app.locals.taskBrowser, {
     resolveSessionFromHeaders, publicUrl: config.authPublicBaseUrl ?? process.env.PAPERCLIP_PUBLIC_URL,
   });
+  // HOM-1173: human control left by an earlier process returns to the agent after the grace period.
+  void app.locals.taskBrowser.sweep()
+    .catch((err: unknown) => logger.warn({ err }, "Task browser startup control sweep failed"));
   const localVoiceRelay = setupLocalVoiceRelayWebSocketServer(server, db as any, {
     deploymentMode: config.deploymentMode,
     resolveSessionFromHeaders,
@@ -2332,6 +2335,7 @@ async function startServerWithDatabaseTeardown(
     setStartupRecoveryPhase("draining");
     await hostTerminalWs.close().catch(() => logger.error("Host terminal shutdown failed"));
     taskBrowserWs.close();
+    app.locals.taskBrowser.dispose();
     await localVoiceRelay.close().catch((err) => logger.warn({ err }, "local voice relay shutdown failed"));
     for (const client of liveEventsWebSocketServer.clients) client.close(1012, "Server restarting");
     liveEventsWebSocketServer.close();

@@ -1,10 +1,22 @@
-import type { TaskBrowserControl, TaskBrowserStatus, TaskBrowserViewerTicket } from "@paperclipai/shared";
-import { api } from "./client";
+import type { TaskBrowserControlResult, TaskBrowserStatus, TaskBrowserViewerTicket } from "@paperclipai/shared";
+import { api, requestResponse } from "./client";
 
 const base = (issueId: string) => `/issues/${encodeURIComponent(issueId)}/browser-session`;
 export const taskBrowserApi = {
-  status: (issueId: string) => api.get<TaskBrowserStatus>(base(issueId), { cache: "no-store" }),
-  ticket: (issueId: string) => api.post<TaskBrowserViewerTicket>(`${base(issueId)}/viewer-ticket`, {}),
-  control: (issueId: string, body: TaskBrowserControl) => api.post<{ ok: true }>(`${base(issueId)}/control`, body),
-  close: (issueId: string) => api.delete<{ ok: true }>(base(issueId)),
+  // `fresh`: a read after a take must not join an older in-flight poll that predates it.
+  status: (issueId: string) => api.get<TaskBrowserStatus>(base(issueId), { cache: "no-store", fresh: true }),
+  /** One single-use VNC ticket for one mounted viewer; `viewerId` stays the same across its reconnects (HOM-1173). */
+  ticket: (issueId: string, viewerId: string) =>
+    api.post<TaskBrowserViewerTicket>(`${base(issueId)}/viewer-ticket`, { viewerId }),
+  /** Takes control for this connected viewer; the returned lease names this control episode. */
+  take: (issueId: string, viewerId: string) =>
+    api.post<TaskBrowserControlResult>(`${base(issueId)}/control`, { mode: "human", viewerId }),
+  /**
+   * Returns this episode's control to the agent. The server ignores a lease that is
+   * no longer current. `keepalive` lets the request finish while the page unloads.
+   */
+  release: async (issueId: string, lease: string) => {
+    await requestResponse(`${base(issueId)}/control`, {
+      method: "POST", body: JSON.stringify({ mode: "agent", lease }), keepalive: true });
+  },
 };

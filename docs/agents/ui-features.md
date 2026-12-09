@@ -29,8 +29,9 @@ use the viewer. Agent credentials, board keys and implicit local-board identity
 are rejected. Session company/task IDs must match the authorized task.
 
 The companion has no Paperclip event stream: this visible task polls status every
-five seconds, stops when hidden, disabled or failed, and exposes explicit refresh
-on failure. Opening the dialog loads `/api/task-browser/novnc/core/rfb.js` dynamically
+five seconds and stops when hidden or disabled. Before a viewer is shown, a status
+failure offers **重新整理**; an open viewer stops input and retries the status
+automatically (1, 2, 5, 10, then every 30 seconds). Opening the dialog loads `/api/task-browser/novnc/core/rfb.js` dynamically
 and mints a fresh single-use, 60-second ticket. WS upgrade repeats cookie, Origin,
 membership and current ready-session checks. A replaced or closed session cannot
 reuse an old ticket. Both binary WS peers close together; 30-second ping/pong
@@ -38,21 +39,44 @@ keeps idle viewers alive and detects lost peers.
 
 The viewer declares `aria-modal="true"`, so task archive/navigation shortcuts
 remain blocked while the dialog owns the keyboard, including view-only mode.
-noVNC starts view-only. When connected and ready under agent control, a primary
-mouse press or single touch on the canvas takes control, refetches status, and
-replays that first click only after the returned status confirms this user owns
-input. The canvas then receives keyboard focus. Pending operations cannot issue
-another takeover; failure, disconnect, or a replaced viewer cannot replay input.
-Another human's control is never taken by a canvas press; the explicit **接手**
-button remains available. **交回** restores agent control. Status failures
-disable input. The companion independently filters keyboard, pointer and clipboard
-input by controller user ID. **關閉瀏覽器** closes the session and all viewers;
-closing only the dialog disconnects the viewer and preserves control ownership.
-Mobile viewers can fit the screen or view original size and scroll. Connection
-failure is visible and **重新連線** gets a new ticket without replaying controls.
-Takeover, release and session close write task activity records containing only
-session ID, never browser content. See `docs/api/issues.md` and
-`doc/instance-configuration.md` for endpoints and configuration.
+noVNC starts view-only and always fits the viewport. When connected and ready
+under agent control, a primary mouse press or single touch on the canvas takes
+control, refetches status, and replays that first click only after the returned
+status confirms this viewer's lease. The canvas then receives keyboard focus.
+Pending operations cannot issue another takeover; failure, disconnect, or a
+replaced viewer cannot replay input. Another human's control is never taken.
+Status failures disable input. The companion independently filters keyboard,
+pointer and clipboard input by controller user ID. Takeover and release write task
+activity records containing only session ID and, for automatic release, a reason;
+never browser content. See `docs/api/issues.md` and `doc/instance-configuration.md`
+for endpoints and configuration.
+
+### Automatic control return (HOM-1173, Owner 2026-12-09)
+
+There are no control buttons under the viewer: no 接手/交回, 原始大小,
+重新連線, 重新整理狀態 or 關閉瀏覽器. A press on the screen is the only way to take
+control, and control returns to the agent by itself:
+
+- Each mounted viewer has a random `viewerId` that stays the same across its
+  reconnects. A take sends it and gets a `lease` for that control episode. Input is
+  enabled only while status shows `control.lease` equal to this viewer's lease, so
+  another viewer of the same user, a later person or an automatic release ends it.
+- A press outside the viewer region (`data-task-browser-region`: the dialog
+  content or the side-panel tab body), switching side-panel tabs, closing the
+  dialog, unmounting the task or `pagehide` releases this viewer's lease once.
+  The release uses `keepalive` and two retries; the server ignores a stale lease.
+  Window blur does not release, so Chrome native prompts, typing and login
+  verification in another app keep control.
+- A take that finishes after the user left releases its new lease at once and
+  never replays the first click.
+- A dropped connection reconnects automatically with backoff (1, 2, 5, 10, then
+  every 30 seconds) and the same `viewerId`. A hidden page disconnects; the server
+  keeps the control for a 120-second grace period after the last connection of
+  that viewer closes, and a reconnect within it keeps control. After the grace
+  period the server returns control to the agent and writes a system activity
+  event `task_browser.release` with the reason.
+- The browser, its tabs and profile stay open after a return. Only the agent's
+  own tool closes the session.
 
 ### Side-panel tab (HOM-1101)
 
@@ -72,11 +96,10 @@ see it. The dialog and the tab share `TaskBrowserViewer` and one status query
   **瀏覽器已關閉** and is never reopened.
 - VNC connects only while the tab is selected and the page visible. Switching tabs
   or hiding the page disconnects and clears the canvas; coming back mints a new
-  single-use ticket and starts view-only. Input follows the same "this user
-  controls" rule as the dialog. The view fits the panel width; **放大至原始大小**
-  shows the original size.
-- Viewer controls wrap within the panel width; long button labels can wrap, and
-  short panels scroll vertically so **接手** and **交回** remain reachable.
+  single-use ticket for the same `viewerId`, so control held within the server
+  grace period continues. Input follows the same lease rule as the dialog. The
+  view fits the panel width.
+- A press in Chat or anywhere outside the tab body returns control (HOM-1173).
 - The panel is not modal, so the viewer container carries
   `data-task-browser-viewer` and is part of
   `KEYBOARD_SHORTCUT_TEXT_INPUT_SELECTOR`; keystrokes there never trigger task or

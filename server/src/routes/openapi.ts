@@ -1,5 +1,8 @@
 import { completeIssueExternalWaitSchema, registerIssueExternalWaitSchema } from "@paperclipai/shared";
-import { taskBrowserControlSchema, taskBrowserStatusSchema, taskBrowserViewerTicketSchema } from "@paperclipai/shared";
+import {
+  taskBrowserControlResultSchema, taskBrowserControlSchema, taskBrowserStatusSchema, taskBrowserViewerTicketRequestSchema,
+  taskBrowserViewerTicketSchema,
+} from "@paperclipai/shared";
 import { delegateWorkerSecretSchema } from "../services/worker-secret-delegation.js";
 import { managedWorktreeOperationSchema, managedWorktreeRecheckSchema, catalogTeamInstallSchema, catalogTeamPreviewSchema, updateWorkspacePreferenceSchema, issueDocumentBatchQuerySchema } from "@paperclipai/shared";
 import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
@@ -6985,18 +6988,18 @@ registry.registerPath({
 registry.registerPath({
   method: "post", path: "/api/issues/{id}/browser-session/viewer-ticket", tags: ["issues"],
   summary: "Mint a task browser viewer ticket",
-  description: "Human instance_admin with active company membership only. Memory-only ticket expires after 60 seconds, is single-use and binds task, current ready session and human user. WS upgrade repeats cookie, Origin, membership and session checks.",
+  description: "Human instance_admin with active company membership only. Memory-only ticket expires after 60 seconds, is single-use and binds task, current ready session and human user. The optional viewerId names the mounted viewer; it stays the same across that viewer's reconnects, so a reconnect within the release grace period keeps its control (HOM-1173). WS upgrade repeats cookie, Origin, membership and session checks.",
   "x-paperclip-transport": "protocol",
-  request: { params: z.object({ id: z.string().uuid() }) },
+  request: { params: z.object({ id: z.string().uuid() }), body: { ...jsonBody(taskBrowserViewerTicketRequestSchema), required: false } },
   responses: { 200: r.ok(taskBrowserViewerTicketSchema), 403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
 registry.registerPath({
   method: "post", path: "/api/issues/{id}/browser-session/control", tags: ["issues"],
   summary: "Take or return task browser control",
-  description: "Human cookie instance_admin with active company membership only. The server supplies the controller user ID. Takeover and release write activity events. The companion enforces RFB input ownership.",
+  description: "Human cookie instance_admin with active company membership only. The server supplies the controller user ID. mode human takes control for a connected viewerId and returns a lease; it is refused with 409 while another person controls the browser or the viewer is not connected. mode agent returns control only for the current lease (a stale lease is a no-op with released:false); without a lease it returns only control that no viewer holds. Control held by a viewer returns automatically after its last connection has been closed for the grace period, with a system activity event. Takeover and release write activity events. The companion enforces RFB input ownership (HOM-1173).",
   "x-paperclip-transport": "protocol",
   request: { params: z.object({ id: z.string().uuid() }), body: { content: { "application/json": { schema: taskBrowserControlSchema } } } },
-  responses: { 200: r.ok(), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+  responses: { 200: r.ok(taskBrowserControlResultSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
 registry.registerPath({
   method: "delete", path: "/api/issues/{id}/browser-session", tags: ["issues"],

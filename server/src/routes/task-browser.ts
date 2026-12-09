@@ -1,6 +1,6 @@
 import { Router } from "express";
 import type { Db } from "@paperclipai/db";
-import { taskBrowserControlSchema } from "@paperclipai/shared";
+import { taskBrowserControlSchema, taskBrowserViewerTicketRequestSchema } from "@paperclipai/shared";
 import { z } from "zod";
 import { badRequest, forbidden, notFound } from "../errors.js";
 import { assertCompanyAccess, assertInstanceAdmin } from "./authz.js";
@@ -27,12 +27,15 @@ export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
   router.get("/issues/:id/browser-session", async (req, res) => {
     if (!browser.configured) { res.json({ configured: false, session: null }); return; }
     const session = await browser.session(res.locals.browserScope);
+    if (session) browser.observe(session);
     res.json({ configured: true, session: session ? browser.publicSession(session, req.actor.userId!) : null });
   });
   router.post("/issues/:id/browser-session/viewer-ticket", async (req, res) => {
+    const parsed = taskBrowserViewerTicketRequestSchema.safeParse(req.body ?? {});
+    if (!parsed.success) throw badRequest("Expected an optional viewerId");
     const scope = res.locals.browserScope;
     const session = await browser.readySession(scope);
-    res.json(browser.mint(scope, session.id, req.actor.userId!));
+    res.json(browser.mint(scope, session.id, req.actor.userId!, parsed.data.viewerId));
   });
   router.get("/issues/:id/browser-session/vnc", (_req, res) => {
     browser.requireConfigured();
@@ -41,16 +44,20 @@ export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
   router.post("/issues/:id/browser-session/control", async (req, res) => {
     browser.requireConfigured();
     const parsed = taskBrowserControlSchema.safeParse(req.body);
-    if (!parsed.success) throw badRequest("Expected mode human or agent");
+    if (!parsed.success) throw badRequest("Expected mode human with viewerId, or mode agent with an optional lease");
     const scope = res.locals.browserScope;
-    const session = await browser.readySession(scope);
-    const response = await browser.request(`/v1/sessions/${encodeURIComponent(session.id)}/control`, {
-      method: "POST", body: JSON.stringify({ mode: parsed.data.mode, userId: req.actor.userId! }) });
-    await response.body?.cancel();
-    await logActivity(db, { companyId: scope.companyId, actorType: "user", actorId: req.actor.userId!,
-      action: parsed.data.mode === "human" ? "task_browser.takeover" : "task_browser.release",
-      entityType: "issue", entityId: scope.issueId, details: { sessionId: session.id } });
-    res.json({ ok: true });
+    const userId = req.actor.userId!;
+    const audit = (action: string, sessionId: string) => logActivity(db, { companyId: scope.companyId, actorType: "user",
+      actorId: userId, action, entityType: "issue", entityId: scope.issueId, details: { sessionId } });
+    if (parsed.data.mode === "human") {
+      const { sessionId, lease } = await browser.take(scope, userId, parsed.data.viewerId);
+      await audit("task_browser.takeover", sessionId);
+      res.json({ ok: true, lease });
+      return;
+    }
+    const result = await browser.release(scope, userId, parsed.data.lease);
+    if (result.released) await audit("task_browser.release", result.sessionId);
+    res.json({ ok: true, released: result.released });
   });
   router.delete("/issues/:id/browser-session", async (req, res) => {
     const scope = res.locals.browserScope;

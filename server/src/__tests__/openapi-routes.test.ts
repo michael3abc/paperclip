@@ -1499,9 +1499,15 @@ describe("openapi routes", () => {
       expect(operation["x-paperclip-authorization"]).toMatchObject({ actor: "board", instanceAdmin: true, humanOnly: true });
       if (path.startsWith("/api/issues/")) expect(operation["x-paperclip-authorization"].activeCompanyMember).toBe(true);
     }
+    // HOM-1173: a take names its connected viewer; a release names the lease of its take.
     const body = spec.paths["/api/issues/{id}/browser-session/control"].post.requestBody.content["application/json"].schema;
-    expect(body.additionalProperties).toBe(false);
-    expect(Object.keys(body.properties)).toEqual(["mode"]);
+    expect(body.oneOf).toHaveLength(2);
+    for (const variant of body.oneOf) expect(variant.additionalProperties).toBe(false);
+    expect(body.oneOf.map((variant: { properties: object; required?: string[] }) => [Object.keys(variant.properties), variant.required]))
+      .toEqual([[["mode", "viewerId"], ["mode", "viewerId"]], [["mode", "lease"], ["mode"]]]);
+    const ticket = spec.paths["/api/issues/{id}/browser-session/viewer-ticket"].post.requestBody;
+    expect(ticket.required).toBe(false);
+    expect(Object.keys(ticket.content["application/json"].schema.properties)).toEqual(["viewerId"]);
   });
 
   it("covers the mounted server routes exactly", () => {

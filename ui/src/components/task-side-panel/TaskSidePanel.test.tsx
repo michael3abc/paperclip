@@ -131,7 +131,7 @@ vi.mock("@/api/task-browser", () => ({
   taskBrowserApi: {
     status: vi.fn(async () => structuredClone(taskBrowserFixture.status)),
     ticket: vi.fn(async () => ({ ticket: "one-use", wsPath: "/api/issues/task-1/browser-session/vnc?ticket=one-use", expiresAt: "later" })),
-    control: vi.fn(async () => ({ ok: true })), close: vi.fn(async () => ({ ok: true })),
+    take: vi.fn(async () => ({ ok: true, lease: "lease-1" })), release: vi.fn(async () => {}),
   },
 }));
 vi.mock("@/lib/task-browser-rfb", () => ({ loadBrowserRfb: async () => class extends EventTarget {
