@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "@paperclipai/db";
-import { agents, agentWakeupRequests, chatTaskHandoffs, companies, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, executionWorkspaces, heartbeatRunEvents, heartbeatRuns, issueComments, issueThreadInteractions, projects, issues, activityLog, projectWorkspaces } from "@paperclipai/db";
-import { and, eq } from "drizzle-orm";
+import { agents, agentWakeupRequests, chatTaskHandoffs, companies, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, executionWorkspaces, heartbeatRunEvents, heartbeatRuns, issueComments, issueExternalWaits, issueThreadInteractions, projects, issues, activityLog, projectWorkspaces } from "@paperclipai/db";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { writePaperclipSkillSyncPreference } from "@paperclipai/adapter-utils/server-utils";
 import { HttpError } from "../../errors.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { createRunDispatch, isResolvedInteractionContinuationWakeContext, type PostCommitEffect } from "../../modules/run-dispatch/index.js";
+import { createPostgresWakeQueueAdapter } from "../../modules/wake-queue/adapters/postgres.js";
+import { createReleaseIssueExecution } from "../../modules/wake-queue/application/use-cases.js";
 import { evaluateAgentInvokabilityFromDb } from "../agent-invokability.js";
 import * as legacy from "../heartbeat.js";
 import { createHeartbeatRunState } from "./run-state.js";
@@ -817,6 +819,8 @@ describePostgres("heartbeat retry module database wiring", () => {
       runStartHandover: { isYielding: () => true, refreshIfStale: () => null },
     });
     const scope = { companyId: run.companyId, requestId: wakes[0].id };
+    // HOM-1170: delivery waits out the settle window before its recheck.
+    await db.update(agentWakeupRequests).set({ requestedAt: new Date(Date.now() - 60_000) }).where(eq(agentWakeupRequests.id, wakes[0].id));
     await Promise.all([heartbeat.resumeDeferredExecutionReceipts(scope), heartbeat.resumeDeferredExecutionReceipts(scope)]);
     const mainRuns = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, main.id));
     expect(mainRuns).toEqual([expect.objectContaining({
@@ -827,6 +831,124 @@ describePostgres("heartbeat retry module database wiring", () => {
     expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wakes[0].id)))[0])
       .toMatchObject({ status: "coalesced", runId: mainRuns[0].id });
 
+  });
+
+  // HOM-1170: one saved notice wake, rechecked at every delivery attempt.
+  async function stallNotice() {
+    const { run, agent } = await fixture();
+    const { main, chat } = await mainChat(run);
+    await independentComment(run);
+    await boundRetries().retries.scheduleBoundedRetryForRun(run, agent, { now });
+    const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, main.id));
+    expect(wake).toMatchObject({ reason: "worker_task_stalled", status: "deferred_issue_execution",
+      payload: expect.objectContaining({ workerStall: { sourceRunId: run.id, workerAgentId: agent.id, transientStreak: false } }) });
+    const heartbeat = legacy.heartbeatService(db, {
+      runtimeEnv: {},
+      runStartHandover: { isYielding: () => true, refreshIfStale: () => null },
+    });
+    const age = () => db.update(agentWakeupRequests).set({ requestedAt: new Date(Date.now() - 60_000) })
+      .where(eq(agentWakeupRequests.id, wake.id));
+    const mainWakes = () => db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, main.id));
+    const mainRuns = () => db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, main.id));
+    const busyMain = async () => {
+      const [busy] = await db.insert(heartbeatRuns).values({ companyId: run.companyId, agentId: main.id, scopeKind: "issue",
+        issueId: chat.id, status: "running", startedAt: new Date(), contextSnapshot: { issueId: chat.id } }).returning();
+      await db.update(issues).set({ executionRunId: busy.id, executionLockedAt: new Date() }).where(eq(issues.id, chat.id));
+      return busy;
+    };
+    const finish = async (mainRun: Run) => {
+      await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, mainRun.id));
+      // The main's own release drain, without starting a provider.
+      await createReleaseIssueExecution({
+        issueLock: createPostgresWakeQueueAdapter(db, {
+          resolveResponsibleUserId: async () => "owner",
+          getRoutineEnv: async () => ({ routineId: null, env: null, responsibleUserId: null }),
+          resolveSessionBeforeForWakeup: async () => null,
+        } as never),
+        recovery: { escalateStrandedAssignedIssue: async () => undefined, escalateStrandedRecoveryIssueInPlace: async () => undefined } as never,
+      })({ companyId: mainRun.companyId, runId: mainRun.id, now: new Date() });
+    };
+    return { run, agent, main, chat, wake, heartbeat, scope: { companyId: run.companyId, requestId: wake.id },
+      age, mainWakes, mainRuns, busyMain, finish };
+  }
+
+  it("HOM-1170 keeps one notice wake across busy rescans and delivers it once after the main's turn", async () => {
+    const notice = await stallNotice();
+    await notice.age();
+    const busy = await notice.busyMain();
+    for (let pass = 0; pass < 3; pass += 1) await notice.heartbeat.resumeDeferredExecutionReceipts(notice.scope);
+    await notice.heartbeat.resumeDeferredExecutionReceipts({ companyId: notice.run.companyId });
+    expect(await notice.mainWakes()).toEqual([expect.objectContaining({ id: notice.wake.id, status: "deferred_issue_execution" })]);
+
+    await notice.finish(busy);
+    const delivered = (await notice.mainRuns()).filter(row => row.id !== busy.id);
+    expect(delivered).toEqual([expect.objectContaining({ issueId: notice.chat.id, status: "queued",
+      contextSnapshot: expect.objectContaining({ wakeCommentIds: [notice.wake.payload?.commentId] }) })]);
+
+    // The delivered turn ends. Later rescans and releases find nothing to resend.
+    await notice.finish(delivered[0]);
+    await notice.heartbeat.resumeDeferredExecutionReceipts({ companyId: notice.run.companyId });
+    expect(await notice.mainRuns()).toHaveLength(2);
+    expect(await notice.mainWakes()).toEqual([expect.objectContaining({ id: notice.wake.id, runId: delivered[0].id })]);
+  });
+
+  it.each([
+    ["queued", "newer_work", "sweeper"], ["running", "newer_work", "release"],
+    ["succeeded", "newer_success", "sweeper"], ["running", "newer_work", "legacy"],
+  ] as const)("HOM-1170 settles a notice superseded by %s worker work (%s via %s)", async (status, cause, path) => {
+    const notice = await stallNotice();
+    if (path === "legacy") {
+      // Notices saved before HOM-1170 keep their source run only in the comment.
+      await db.update(agentWakeupRequests).set({ payload: sql`${agentWakeupRequests.payload} - 'workerStall'` })
+        .where(eq(agentWakeupRequests.id, notice.wake.id));
+    }
+    await notice.age();
+    const busy = path === "release" ? await notice.busyMain() : null;
+    if (busy) await notice.heartbeat.resumeDeferredExecutionReceipts(notice.scope);
+    await db.insert(heartbeatRuns).values({ companyId: notice.run.companyId, agentId: notice.agent.id, scopeKind: "issue",
+      issueId: notice.run.issueId, status, startedAt: status === "queued" ? null : new Date(),
+      finishedAt: status === "succeeded" ? new Date() : null, contextSnapshot: { issueId: notice.run.issueId } });
+    if (busy) await notice.finish(busy);
+    else await Promise.all([notice.heartbeat.resumeDeferredExecutionReceipts(notice.scope),
+      notice.heartbeat.resumeDeferredExecutionReceipts(notice.scope)]);
+
+    expect(await notice.mainWakes()).toEqual([expect.objectContaining({ id: notice.wake.id, status: "skipped",
+      error: "worker_stall_resolved", runId: null,
+      payload: expect.objectContaining({ workerStallResolution: expect.objectContaining({ cause }) }) })]);
+    expect((await notice.mainRuns()).filter(row => row.id !== busy?.id)).toEqual([]);
+    expect(await db.select({ id: issueComments.id }).from(issueComments).where(eq(issueComments.issueId, notice.chat.id)))
+      .toEqual([{ id: notice.wake.payload?.commentId }]);
+    await notice.heartbeat.resumeDeferredExecutionReceipts({ companyId: notice.run.companyId });
+    expect((await notice.mainRuns()).filter(row => row.id !== busy?.id)).toEqual([]);
+  });
+
+  it("HOM-1170 settles a notice while the stalled task waits on an external run", async () => {
+    const notice = await stallNotice();
+    await notice.age();
+    await db.insert(issueExternalWaits).values({ companyId: notice.run.companyId, issueId: notice.run.issueId!,
+      agentId: notice.agent.id, service: "long-running-harness", externalRef: "lrh-run" });
+    await notice.heartbeat.resumeDeferredExecutionReceipts(notice.scope);
+    expect(await notice.mainWakes()).toEqual([expect.objectContaining({ status: "skipped", error: "worker_stall_resolved",
+      payload: expect.objectContaining({ workerStallResolution: expect.objectContaining({ cause: "external_wait" }) }) })]);
+    expect(await notice.mainRuns()).toEqual([]);
+  });
+
+  it("HOM-1170 holds a fresh notice for its settle window and reports the deadline", async () => {
+    const notice = await stallNotice();
+    const onDeferredDeadline = vi.fn<(at: number) => void>();
+    await notice.heartbeat.resumeDeferredExecutionReceipts({ ...notice.scope, onDeferredDeadline });
+    expect(onDeferredDeadline).toHaveBeenCalledWith(notice.wake.requestedAt.getTime() + 15_000);
+    expect(await notice.mainWakes()).toEqual([expect.objectContaining({ status: "deferred_issue_execution" })]);
+    expect(await notice.mainRuns()).toEqual([]);
+    // A release inside the window keeps the notice for the sweeper.
+    const busy = await notice.busyMain();
+    await notice.finish(busy);
+    expect(await notice.mainWakes()).toEqual([expect.objectContaining({ status: "deferred_issue_execution" })]);
+    expect((await notice.mainRuns()).filter(row => row.id !== busy.id)).toEqual([]);
+    await notice.age();
+    await notice.heartbeat.resumeDeferredExecutionReceipts(notice.scope);
+    expect((await notice.mainRuns()).filter(row => row.id !== busy.id)).toEqual([
+      expect.objectContaining({ issueId: notice.chat.id, status: "queued" })]);
   });
 
   it("does not notify the main Chat for an Owner Stop behind a prior retry denial", async () => {

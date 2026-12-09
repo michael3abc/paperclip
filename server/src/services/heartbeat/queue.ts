@@ -1,4 +1,5 @@
-import { maybePostWorkerTaskStalledNotice, WORKER_TASK_STALLED_WAKE_REASON } from "../recovery/worker-task-stalled-notice.js";
+import { maybePostWorkerTaskStalledNotice, readWorkerTaskStallNoticeState, settleResolvedWorkerStallNotice,
+  WORKER_TASK_STALLED_WAKE_REASON } from "../recovery/worker-task-stalled-notice.js";
 import { readOwnerRetryInput } from "../owner-retry-input.js";
 import { liftTaskRetryInterruptionBlock } from "../interruption-block-release.js";
 import { loadBridgeWorkerCapacity } from "./bridge-worker-routing.js";
@@ -2229,6 +2230,25 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       cutoff ? gte(agentWakeupRequests.requestedAt, cutoff) : undefined,
     )).orderBy(asc(agentWakeupRequests.updatedAt)).limit(50);
     for (const wake of workerNotices) {
+      // HOM-1170: recheck the stalled task before each delivery attempt.
+      const state = await readWorkerTaskStallNoticeState(db, wake).catch(err => {
+        scope.onError?.(err);
+        logger.warn({ err, requestId: wake.id }, "worker stall notice could not be rechecked");
+        return null;
+      });
+      if (!state) continue;
+      if (state.kind === "settling") {
+        scope.onDeferredDeadline?.(state.until);
+        continue;
+      }
+      if (state.kind === "resolved") {
+        // Its status notifications are registered with the settling write.
+        await db.transaction(tx => settleResolvedWorkerStallNotice(tx as unknown as Db, wake, state.cause)).catch(err => {
+          scope.onError?.(err);
+          logger.warn({ err, requestId: wake.id }, "worker stall notice could not be settled");
+        });
+        continue;
+      }
       const { executionWait: _wait, [DEFERRED_WAKE_CONTEXT_KEY]: context, ...payload } = parseObject(wake.payload);
       await enqueueWakeup(wake.agentId, {
         source: "automation", triggerDetail: "system", reason: WORKER_TASK_STALLED_WAKE_REASON,
@@ -3768,6 +3788,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
 
     if (issueId) {
       const agentNameKey = normalizeAgentNameKey(agent.name);
+      const isWorkerStallNoticeReceipt = Boolean(executionWaitRequestId) && reason === WORKER_TASK_STALLED_WAKE_REASON
+        && source === "automation" && opts.requestedByActorType === "system"
+        && opts.requestedByActorId === WORKER_TASK_STALLED_WAKE_REASON;
 
       const cancelledRunsToEmit: (typeof heartbeatRuns.$inferSelect)[] = [];
       const issueActivityPublications: ActivityPublication[] = [];
@@ -3779,9 +3802,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           if (workspaceRequest) await verifyWorkspaceRequest(tx as unknown as Db);
           if (mainBlockerRequest) await verifyMainRequest(tx as unknown as Db);
           if (executionWaitRequestId) {
-            const isWorkerStallNotice = reason === WORKER_TASK_STALLED_WAKE_REASON
-              && source === "automation" && opts.requestedByActorType === "system"
-              && opts.requestedByActorId === WORKER_TASK_STALLED_WAKE_REASON;
+            const isWorkerStallNotice = isWorkerStallNoticeReceipt;
             const [pending] = await tx.select().from(agentWakeupRequests).where(and(
               eq(agentWakeupRequests.id, executionWaitRequestId), eq(agentWakeupRequests.companyId, agent.companyId),
               eq(agentWakeupRequests.agentId, agentId), eq(agentWakeupRequests.status, "deferred_issue_execution"),
@@ -5187,6 +5208,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             if (opts.queuedCommentInterruptId || opts.queuedCommentRequestId || opts.taskRetryRequestId) {
               return { kind: "deferred" as const };
             }
+            // HOM-1170: a saved worker stall notice is also its own outbox. The
+            // release drain delivers it after the main's turn; a periodic rescan
+            // must never add another deferred wake for the same notice.
+            if (isWorkerStallNoticeReceipt) return { kind: "deferred" as const };
 
             // Offer the input to the active external agent, but keep a durable queued wake
             // until it reads the comment. A finish racing the event tick must

@@ -100,6 +100,7 @@ function createFakeTransaction(overrides: Partial<WakeQueueTransaction> = {}): W
     findInvokableAgent: vi.fn(async () => AGENT),
     isCompletedOnboardingHandoffWake: vi.fn(async () => false),
     skipAlreadyReportedChatWake: vi.fn(async () => false),
+    recheckWorkerStallNotice: vi.fn(async (): Promise<"deliver" | "settling" | "settled"> => "deliver"),
     findNextDeferredWake: vi.fn(async () => null),
     getQueuedCommentLiveness: vi.fn(async () => ({ liveNonSelfCommentIds: [], containedSelfAuthoredComment: false })),
     cancelDeferredWake: vi.fn(async () => true),
@@ -180,6 +181,34 @@ describe("releaseIssueExecution", () => {
       expect(result.outcome.kind).toBe("promoted");
     }
   });
+  it.each(["deliver", "settling", "settled"] as const)(
+    "HOM-1170 rechecks a worker stall notice at release before promotion (%s)", async verdict => {
+      const notice = wakeCandidate({ id: "stall-wake", reason: "worker_task_stalled", wakeReason: "worker_task_stalled",
+        requestedByActorType: "system", requestedByActorId: "worker_task_stalled", queuedCommentIds: ["notice-comment"] });
+      // A mention reaches its own agent; an ordinary task comment for a former owner would be cancelled.
+      const follower = wakeCandidate({ id: "follower-wake", wakeReason: "issue_comment_mentioned", queuedCommentIds: ["owner-comment"] });
+      const pending = [notice, follower];
+      const transaction = createFakeTransaction({
+        findNextDeferredWake: vi.fn(async input => pending.find(wake => !input.excludedWakeIds?.includes(wake.id)) ?? null),
+        recheckWorkerStallNotice: vi.fn(async ({ wake }) => {
+          if (wake.id !== notice.id) return "deliver";
+          if (verdict === "settled") pending.splice(pending.indexOf(notice), 1);
+          return verdict;
+        }),
+        getQueuedCommentLiveness: vi.fn(async input => ({ liveNonSelfCommentIds: input.queuedCommentIds, containedSelfAuthoredComment: false })),
+      });
+      const release = createReleaseIssueExecution({
+        issueLock: createFakeIssueLock(createFakeHost(), transaction), recovery: createFakeRecovery(),
+      });
+      const result = await release({ companyId: RUN.companyId, runId: RUN.id, now: new Date() });
+      expect(transaction.recheckWorkerStallNotice).toHaveBeenCalledWith(expect.objectContaining({ wake: notice }));
+      expect(result.outcome.kind).toBe("promoted");
+      expect(transaction.finalizePromotedWake).toHaveBeenCalledTimes(1);
+      expect(transaction.finalizePromotedWake).toHaveBeenCalledWith(expect.objectContaining({
+        wakeId: verdict === "deliver" ? notice.id : follower.id }));
+      expect(transaction.cancelDeferredWake).not.toHaveBeenCalled();
+    },
+  );
   it.each([false, true])("preserves a paused head without blocking an eligible follower (%s)", async withFollower => {
     const paused = wakeCandidate({ id: "paused-wake", wakeReason: "issue_comment_mentioned", queuedCommentIds: ["paused-comment"] });
     const ready = wakeCandidate({ id: "ready-wake", agentId: "ready-agent", queuedCommentIds: ["ready-comment"] });

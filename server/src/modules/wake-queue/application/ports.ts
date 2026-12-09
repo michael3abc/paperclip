@@ -209,6 +209,14 @@ export interface WakeQueueTransaction {
    * Returns `false`, with no write to the wake, when anything is still owed to the person.
    */
   skipAlreadyReportedChatWake(input: { companyId: string; issueId: string; wake: DeferredWakeCandidate; now: Date }): Promise<boolean>;
+  /**
+   * Rechecks a saved worker stall notice before promotion (HOM-1170). "settled"
+   * moved the wake off the deferred status because newer work, a success, a
+   * newer notice, an external wait or a task change resolved the stall.
+   * "settling" leaves a fresh notice deferred for the receipt sweeper.
+   * "deliver" applies to every other wake.
+   */
+  recheckWorkerStallNotice(input: { companyId: string; wake: DeferredWakeCandidate; now: Date }): Promise<"deliver" | "settling" | "settled">;
   /** Verifies a Done onboarding parent's completion wake against its own completed children. */
   isCompletedOnboardingHandoffWake(input: { companyId: string; issueId: string; agentId: string;
     reason: string | null; contextSnapshot: Record<string, unknown> }): Promise<boolean>;

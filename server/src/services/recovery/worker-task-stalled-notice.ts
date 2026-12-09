@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { agents, agentWakeupRequests, chatTaskHandoffs, companies, heartbeatRuns, issueComments, issues, projects, type Db } from "@paperclipai/db";
+import { and, asc, desc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { agents, agentWakeupRequests, chatTaskHandoffs, companies, heartbeatRuns, issueComments, issueExternalWaits, issues, projects, type Db } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
 import { DEFERRED_WAKE_CONTEXT_KEY } from "../../lib/queued-comment-context.js";
 import { logger } from "../../middleware/logger.js";
@@ -10,11 +10,14 @@ import { readChatControlRecoveryStop } from "../chat-control-recovery-stop.js";
 import { notifyDeferredExecutionWork } from "../deferred-execution-notifications.js";
 import { findAddresseeConversation } from "../interaction-addressee-conversation.js";
 import { issueTreeControlService } from "../issue-tree-control.js";
+import { notifyChatInboundWakeNotices } from "../chat-inbound-wake-notice-notifications.js";
+import { notifyStrandedAgentStatus } from "../live-run-recovery-notifications.js";
 import { isMainAgent, mainAgentProjectId } from "../main-agent-workers.js";
 import { recordedUserStop } from "../run-cancellation.js";
 import { issueLinkRow, keyValueRow, runLinkRow, systemNoticePresentation } from "./notice-format.js";
 
 export const WORKER_TASK_STALLED_WAKE_REASON = "worker_task_stalled";
+const WORKER_STALL_PAYLOAD_KEY = "workerStall";
 
 // main_blocker_owns_recovery already wakes the main through its own recovery action.
 const INTENTIONAL_REFUSALS = new Set(["issue_paused", "issue_cancelled", "issue_reassigned", "input_before_owner_stop",
@@ -127,6 +130,7 @@ export async function maybePostWorkerTaskStalledNotice(db: Db, input: StallInput
         reason: WORKER_TASK_STALLED_WAKE_REASON, requestedByActorType: "system", requestedByActorId: WORKER_TASK_STALLED_WAKE_REASON,
         status: "deferred_issue_execution", idempotencyKey: key,
         payload: { issueId: conversation.id, commentId, stalledIssueId: issue.id,
+          [WORKER_STALL_PAYLOAD_KEY]: { sourceRunId: latest.id, workerAgentId: worker.id, transientStreak: Boolean(input.transientStreak) },
           conversationGeneration: conversation.conversationSessionGeneration,
           [DEFERRED_WAKE_CONTEXT_KEY]: { issueId: conversation.id, taskId: conversation.id,
             source: "issue.worker_task_stalled", wakeReason: WORKER_TASK_STALLED_WAKE_REASON,
@@ -137,4 +141,98 @@ export async function maybePostWorkerTaskStalledNotice(db: Db, input: StallInput
   } catch (err) {
     logger.warn({ err, issueId, runId: input.run.id, errorCode }, "worker stall notice could not be saved");
   }
+}
+
+/** The input that superseded a worker repair saves its own wake just after the
+ * notice (HOM-1170). Delivery waits this long so that newer work is visible. */
+export const WORKER_STALL_NOTICE_SETTLE_MS = 15_000;
+export const WORKER_STALL_RESOLVED = "worker_stall_resolved";
+
+type StallNoticeWake = Pick<typeof agentWakeupRequests.$inferSelect,
+  "id" | "companyId" | "agentId" | "reason" | "requestedByActorType" | "requestedByActorId" | "requestedAt" | "payload">;
+export type WorkerStallNoticeState =
+  | { kind: "deliver" }
+  | { kind: "settling"; until: number }
+  | { kind: "resolved"; cause: "task_changed" | "external_wait" | "newer_work" | "newer_success" | "newer_notice" };
+
+export function isWorkerTaskStallNoticeWake(wake: Pick<StallNoticeWake, "reason" | "requestedByActorType" | "requestedByActorId">) {
+  return wake.reason === WORKER_TASK_STALLED_WAKE_REASON && wake.requestedByActorType === "system"
+    && wake.requestedByActorId === WORKER_TASK_STALLED_WAKE_REASON;
+}
+
+const uuidOrNull = (value: unknown) => typeof value === "string" && isUuidLike(value) ? value : null;
+
+/**
+ * Rechecks a saved stall notice at delivery. The notice only reports work that
+ * nobody continues: newer task work, a success, a newer notice, a waiting
+ * external wait or a changed task settles it. A transient-streak notice keeps
+ * its automatic retries, so only a success or a task change settles it.
+ */
+export async function readWorkerTaskStallNoticeState(db: Db, wake: StallNoticeWake, now = new Date()): Promise<WorkerStallNoticeState> {
+  const until = wake.requestedAt.getTime() + WORKER_STALL_NOTICE_SETTLE_MS;
+  if (now.getTime() < until) return { kind: "settling", until };
+  const payload = wake.payload ?? {};
+  const stalledIssueId = uuidOrNull(payload.stalledIssueId);
+  if (!stalledIssueId) return { kind: "deliver" };
+  const saved = payload[WORKER_STALL_PAYLOAD_KEY] && typeof payload[WORKER_STALL_PAYLOAD_KEY] === "object"
+    ? payload[WORKER_STALL_PAYLOAD_KEY] as Record<string, unknown> : {};
+  // Notices saved before HOM-1170 keep their source run only in the comment.
+  const commentId = uuidOrNull(payload.commentId);
+  const sourceRunId = uuidOrNull(saved.sourceRunId) ?? (commentId ? await db.select({
+    sourceRunId: sql<string | null>`${issueComments.metadata}->>'sourceRunId'`,
+  }).from(issueComments).where(and(eq(issueComments.companyId, wake.companyId), eq(issueComments.id, commentId)))
+    .then(rows => uuidOrNull(rows[0]?.sourceRunId)) : null);
+  const [source] = sourceRunId ? await db.select({ id: heartbeatRuns.id, agentId: heartbeatRuns.agentId, createdAt: heartbeatRuns.createdAt })
+    .from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, wake.companyId), eq(heartbeatRuns.id, sourceRunId))).limit(1) : [];
+  const workerAgentId = uuidOrNull(saved.workerAgentId) ?? source?.agentId ?? null;
+
+  const [issue] = await db.select({ status: issues.status, assigneeAgentId: issues.assigneeAgentId,
+    conversationAgentId: issues.conversationAgentId, hiddenAt: issues.hiddenAt }).from(issues)
+    .where(and(eq(issues.companyId, wake.companyId), eq(issues.id, stalledIssueId))).limit(1);
+  if (!issue || issue.hiddenAt || issue.conversationAgentId || !["todo", "in_progress"].includes(issue.status)
+    || !issue.assigneeAgentId || (workerAgentId && issue.assigneeAgentId !== workerAgentId)) {
+    return { kind: "resolved", cause: "task_changed" };
+  }
+  if ((await db.select({ id: issueExternalWaits.id }).from(issueExternalWaits).where(and(
+    eq(issueExternalWaits.companyId, wake.companyId), eq(issueExternalWaits.issueId, stalledIssueId),
+    eq(issueExternalWaits.status, "waiting"),
+  )).limit(1)).length > 0) return { kind: "resolved", cause: "external_wait" };
+
+  const transientStreak = saved.transientStreak === true;
+  const taskRuns = and(eq(heartbeatRuns.companyId, wake.companyId),
+    or(eq(heartbeatRuns.issueId, stalledIssueId), eq(heartbeatRuns.nativeIssueId, stalledIssueId),
+      sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${stalledIssueId}`));
+  if (!transientStreak && (await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
+    .where(and(taskRuns, inArray(heartbeatRuns.status, ["queued", "running"]))).limit(1)).length > 0) {
+    return { kind: "resolved", cause: "newer_work" };
+  }
+  if (source && (await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(taskRuns,
+    eq(heartbeatRuns.agentId, source.agentId), eq(heartbeatRuns.status, "succeeded"),
+    ne(heartbeatRuns.id, source.id), gt(heartbeatRuns.createdAt, source.createdAt),
+  )).limit(1)).length > 0) return { kind: "resolved", cause: "newer_success" };
+  // A later notice for the same task reports its current episode.
+  if (!transientStreak && (await db.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
+    eq(agentWakeupRequests.companyId, wake.companyId), eq(agentWakeupRequests.agentId, wake.agentId),
+    ne(agentWakeupRequests.id, wake.id), eq(agentWakeupRequests.requestedByActorType, "system"),
+    eq(agentWakeupRequests.requestedByActorId, WORKER_TASK_STALLED_WAKE_REASON),
+    sql`${agentWakeupRequests.payload}->>'stalledIssueId' = ${stalledIssueId}`,
+    gt(agentWakeupRequests.requestedAt, wake.requestedAt),
+  )).limit(1)).length > 0) return { kind: "resolved", cause: "newer_notice" };
+  return { kind: "deliver" };
+}
+
+/** Settles a resolved notice wake. Its comment stays as history. */
+export async function settleResolvedWorkerStallNotice(db: Db, wake: Pick<StallNoticeWake, "id" | "companyId" | "agentId">,
+  cause: string, now = new Date()) {
+  const rows = await db.update(agentWakeupRequests).set({
+    status: "skipped", error: WORKER_STALL_RESOLVED, finishedAt: now, updatedAt: now,
+    payload: sql`coalesce(${agentWakeupRequests.payload}, '{}'::jsonb) || ${JSON.stringify({
+      workerStallResolution: { cause, checkedAt: now.toISOString() } })}::jsonb`,
+  }).where(and(eq(agentWakeupRequests.companyId, wake.companyId), eq(agentWakeupRequests.id, wake.id),
+    eq(agentWakeupRequests.status, "deferred_issue_execution"))).returning({ id: agentWakeupRequests.id });
+  if (rows.length === 0) return false;
+  await notifyStrandedAgentStatus(db, { companyId: wake.companyId, agentId: wake.agentId });
+  await notifyChatInboundWakeNotices(db, { companyId: wake.companyId });
+  logger.info({ requestId: wake.id, cause }, "worker stall notice settled before delivery");
+  return true;
 }
