@@ -3,7 +3,7 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { Issue, IssueDocument } from "@paperclipai/shared";
+import type { Issue, IssueDocument, TaskBrowserStatus } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -12,6 +12,7 @@ import {
   taskPanelDocumentTab,
   taskPanelPropertiesTab,
   taskPanelTodoTab,
+  taskPanelTaskBrowserTab,
   taskPanelPluginTab,
   readTaskSidePanelState,
   writeTaskSidePanelState,
@@ -124,14 +125,17 @@ vi.mock("../task-progress/TaskProgressPanel", () => ({ TaskProgressPanel: ({ iss
 
 // Linux task browser tab (HOM-1101): status and the noVNC loader are fixtures.
 const taskBrowserFixture = vi.hoisted(() => ({
-  status: { configured: true, session: null } as { configured: boolean; session: null | Record<string, unknown> },
+  status: { configured: true, session: null } as {
+    configured: boolean; session: null | Record<string, unknown>; personalProfile?: TaskBrowserStatus["personalProfile"];
+  },
   sockets: [] as { disconnect: ReturnType<typeof vi.fn> }[],
 }));
 vi.mock("@/api/task-browser", () => ({
   taskBrowserApi: {
     status: vi.fn(async () => structuredClone(taskBrowserFixture.status)),
+    open: vi.fn(),
     ticket: vi.fn(async () => ({ ticket: "one-use", wsPath: "/api/issues/task-1/browser-session/vnc?ticket=one-use", expiresAt: "later" })),
-    control: vi.fn(async () => ({ ok: true })), close: vi.fn(async () => ({ ok: true })),
+    take: vi.fn(async () => ({ ok: true, lease: "lease-1" })), release: vi.fn(async () => {}),
   },
 }));
 vi.mock("@/lib/task-browser-rfb", () => ({ loadBrowserRfb: async () => class extends EventTarget {
@@ -208,7 +212,11 @@ describe("TaskSidePanel", () => {
     browserFixture.control.mockClear();
     taskBrowserFixture.status = { configured: true, session: null };
     taskBrowserFixture.sockets = [];
-    vi.mocked(taskBrowserApi.status).mockClear();
+    vi.mocked(taskBrowserApi.status).mockReset().mockImplementation(async () => structuredClone(taskBrowserFixture.status) as TaskBrowserStatus);
+    vi.mocked(taskBrowserApi.open).mockReset();
+    vi.mocked(taskBrowserApi.ticket).mockClear();
+    vi.mocked(taskBrowserApi.take).mockClear();
+    vi.mocked(taskBrowserApi.release).mockClear();
     resetTaskBrowserArrivalsForTest();
     fixture.documents = [];
     fixture.plan = null;
@@ -492,6 +500,69 @@ describe("TaskSidePanel", () => {
       expect(taskBrowserApi.status).toHaveBeenCalled();
       expect(tabIds()).not.toContain("task-browser");
       expect((await openLauncher()).some((item) => item.textContent?.includes("瀏覽器"))).toBe(false);
+    });
+
+    it("offers Linux Chrome with no run, opens once on selection and reconnects without another POST", async () => {
+      const personalProfile = { name: "owner-fixture", holder: null };
+      taskBrowserFixture.status = { configured: true, personalProfile, session: null };
+      vi.mocked(taskBrowserApi.open).mockImplementation(async () => {
+        const status = { configured: true, personalProfile, session: {
+          ...browserSession(), profile: personalProfile.name, consent: true,
+        } } as TaskBrowserStatus;
+        taskBrowserFixture.status = status;
+        return status;
+      });
+      await render(panel({ issue: issue({ conversationAgentId: "agent-1" }), taskBrowserEnabled: true }));
+      await settle();
+      const choice = (await openLauncher()).find(item => item.textContent?.includes("Linux Chrome"));
+      expect(choice?.textContent).toContain("可開啟");
+      expect(taskBrowserApi.open).not.toHaveBeenCalled();
+      await act(async () => choice!.click());
+      await settle();
+      expect(taskBrowserApi.open).toHaveBeenCalledExactlyOnceWith("task-1");
+      expect(selected()).toBe("task-browser");
+      expect(tabIds().filter(id => id === "task-browser")).toHaveLength(1);
+      expect(taskBrowserApi.take).not.toHaveBeenCalled();
+      await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Close Linux Chrome"]')?.click());
+      expect(tabIds()).not.toContain("task-browser");
+      const items = await openLauncher();
+      expect(items.some(item => item.textContent?.startsWith("瀏覽器"))).toBe(false);
+      const reconnect = items.find(item => item.textContent?.includes("Linux Chrome"));
+      expect(reconnect?.textContent).toContain("執行中・接回");
+      await act(async () => reconnect!.click());
+      await settle();
+      expect(selected()).toBe("task-browser");
+      expect(taskBrowserApi.open).toHaveBeenCalledTimes(1);
+    });
+
+    it("restores the Linux Chrome tab without starting the browser", async () => {
+      taskBrowserFixture.status = { configured: true, personalProfile: { name: "owner-fixture", holder: null }, session: null };
+      writeTaskSidePanelState("user-1", "company-1", "task-1", {
+        state: { tabs: [taskPanelTaskBrowserTab(true)], activeTabId: "task-browser" },
+        launcherOpen: false, userInteracted: true, autoPlanHandled: true, updatedAt: Date.now(),
+      });
+      await render(panel({ taskBrowserEnabled: true })); await settle();
+      expect(selected()).toBe("task-browser");
+      expect(container.textContent).toContain("開啟 Linux Chrome");
+      expect(taskBrowserApi.open).not.toHaveBeenCalled();
+    });
+
+    it("views the other holder with its own ticket and offers a link to its Browser tab", async () => {
+      const holder = { issueId: "holder-task", identifier: "HOM-2", title: "Other task", state: "ready" as const };
+      const personalProfile = { name: "owner-fixture", holder };
+      taskBrowserFixture.status = { configured: true, personalProfile, session: null };
+      vi.mocked(taskBrowserApi.status).mockImplementation(async id => (id === holder.issueId
+        ? { configured: true, personalProfile: { ...personalProfile, holder: null },
+          session: { ...browserSession(), profile: personalProfile.name, consent: true } }
+        : structuredClone(taskBrowserFixture.status)) as TaskBrowserStatus);
+      await render(panel({ taskBrowserEnabled: true })); await settle();
+      const choice = (await openLauncher()).find(item => item.textContent?.includes("Linux Chrome"));
+      expect(choice?.textContent).toContain("正在 HOM-2 使用中");
+      await act(async () => choice!.click()); await settle();
+      expect(container.querySelector('a[href="/issues/HOM-2#task-browser"]')?.textContent).toContain("HOM-2");
+      expect(taskBrowserApi.ticket).toHaveBeenCalledExactlyOnceWith(holder.issueId, expect.stringMatching(/^[0-9a-f]{32}$/));
+      expect(taskBrowserApi.open).not.toHaveBeenCalled();
+      expect(taskBrowserApi.take).not.toHaveBeenCalled();
     });
 
     it.each([false, true])("opens the tab once for a new active session without taking selection (conversation: %s)", async (conversation) => {

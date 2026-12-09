@@ -9,7 +9,7 @@ import { loadBrowserRfb } from "@/lib/task-browser-rfb";
 import { isKeyboardShortcutTextInputTarget } from "@/lib/keyboardShortcuts";
 import { TaskBrowser, TaskBrowserTabContent } from "./TaskBrowser";
 
-vi.mock("@/api/task-browser", () => ({ taskBrowserApi: { status: vi.fn(), ticket: vi.fn(), control: vi.fn(), close: vi.fn() } }));
+vi.mock("@/api/task-browser", () => ({ taskBrowserApi: { status: vi.fn(), open: vi.fn(), ticket: vi.fn(), take: vi.fn(), release: vi.fn() } }));
 vi.mock("@/lib/task-browser-rfb", () => ({ loadBrowserRfb: vi.fn() }));
 const pageVisibility = vi.hoisted(() => ({ visible: true }));
 vi.mock("@/lib/page-visibility", () => ({ usePageVisibility: () => ({ visible: pageVisibility.visible, focused: pageVisibility.visible }) }));
@@ -39,25 +39,33 @@ class Rfb extends EventTarget {
     });
   }
 }
-let sockets: Rfb[], root: Root, container: HTMLDivElement, client: QueryClient, value: TaskBrowserStatus;
+let sockets: Rfb[], root: Root, container: HTMLDivElement, client: QueryClient, value: TaskBrowserStatus, leases: number;
 beforeEach(() => {
-  vi.clearAllMocks(); sockets = []; pageVisibility.visible = true;
+  vi.clearAllMocks(); sockets = []; pageVisibility.visible = true; leases = 0;
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  value = { configured: true, session: { id: "session-1", state: "ready", control: { mode: "agent", isMe: false, since: "now" },
-    takeoverRequest: { reason: "請登入", at: "now" }, createdAt: "now", pageTitle: "測試頁面" } };
+  value = { configured: true, personalProfile: null, session: { id: "session-1", state: "ready", control: { mode: "agent", isMe: false, since: "now" },
+    takeoverRequest: { reason: "請登入", at: "now" }, createdAt: "now", pageTitle: "測試頁面", profile: null, consent: false } };
   vi.mocked(taskBrowserApi.status).mockImplementation(async () => structuredClone(value));
   vi.mocked(taskBrowserApi.ticket).mockResolvedValue({ ticket: "one-use", wsPath: "/api/issues/task/browser-session/vnc?ticket=one-use", expiresAt: "later" });
   vi.mocked(loadBrowserRfb).mockResolvedValue(Rfb);
-  vi.mocked(taskBrowserApi.control).mockImplementation(async (_id, { mode }) => {
-    value.session!.control = { mode, isMe: mode === "human", since: "later" }; return { ok: true };
+  vi.mocked(taskBrowserApi.take).mockImplementation(async () => grant());
+  // The server ignores a lease that is no longer current.
+  vi.mocked(taskBrowserApi.release).mockImplementation(async (_id, lease) => {
+    if (value.session?.control.lease === lease) value.session.control = { mode: "agent", isMe: false, since: "later" };
   });
-  vi.mocked(taskBrowserApi.close).mockImplementation(async () => { value.session = null; return { ok: true }; });
 });
 afterEach(async () => { await act(async () => root.unmount()); client.clear(); container.remove(); });
+/** What the server does on a take: this viewer's user controls the browser under a new lease. */
+function grant() {
+  const lease = `lease-${++leases}`;
+  value.session!.control = { mode: "human", isMe: true, since: "later", lease };
+  return { ok: true as const, lease };
+}
+const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
 async function mount(enabled = true) {
   await act(async () => root.render(<QueryClientProvider client={client}><TaskBrowser issueId="task" enabled={enabled} /></QueryClientProvider>));
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  await settle();
 }
 function button(text: string) {
   const buttons = [...document.querySelectorAll("button")];
@@ -66,24 +74,46 @@ function button(text: string) {
 }
 async function click(text: string) {
   await act(async () => button(text).click());
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  await settle();
 }
 async function open() {
   await mount(); await click("查看瀏覽器");
   expect(sockets).toHaveLength(1);
   await act(async () => sockets[0].dispatchEvent(new Event("connect")));
 }
-function pressCanvas() {
-  sockets[0].canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 41, clientY: 29 }));
+function pressCanvas(socket = sockets[0]) {
+  socket.canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0, clientX: 41, clientY: 29 }));
+}
+/** A canvas press plus the take, status read and replay that follow it. */
+async function press(socket = sockets[0]) {
+  await act(async () => pressCanvas(socket));
+  await settle();
+}
+async function pointerDown(node: Element) {
+  await act(async () => { node.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true })); });
+  await settle();
+}
+/** A status poll, then the batched query update that reaches the components. */
+async function refetchStatus() {
+  await act(async () => { await client.refetchQueries({ queryKey: ["task-browser", "task"] }); });
+  await settle();
+}
+const viewerId = () => vi.mocked(taskBrowserApi.ticket).mock.calls[0]![1];
+function deferredTake() {
+  let finish!: () => void;
+  vi.mocked(taskBrowserApi.take).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(grant()); }));
+  return async () => { await act(async () => finish()); await settle(); };
 }
 it("takes agent control on the first canvas press, replays it once and focuses input", async () => {
   await open();
+  expect(viewerId()).toMatch(/^[0-9a-f]{32}$/);
   expect(document.body.textContent).toContain("點擊畫面即可接手操作。");
-  await act(async () => pressCanvas());
-  expect(taskBrowserApi.control).toHaveBeenCalledExactlyOnceWith("task", { mode: "human" });
+  await press();
+  expect(taskBrowserApi.take).toHaveBeenCalledExactlyOnceWith("task", viewerId());
   expect(sockets[0].viewOnly).toBe(false);
   expect(sockets[0].inputs).toEqual([{ type: "mousedown", x: 41, y: 29 }, { type: "mouseup", x: 41, y: 29 }]);
   expect(document.activeElement).toBe(sockets[0].canvas);
+  expect(document.body.textContent).toContain("你正在操作；點畫面外或離開此面板會自動交回 Agent。");
   await act(async () => sockets[0].canvas.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0 })));
   expect(sockets[0].inputs).toHaveLength(2);
 });
@@ -92,128 +122,156 @@ it("takes control on a touch and suppresses the original touch gesture", async (
   const event = new TouchEvent("touchstart", { bubbles: true, cancelable: true,
     touches: [{ clientX: 41, clientY: 29 } as Touch] });
   const originalGesture = vi.fn(); sockets[0].canvas.addEventListener("touchstart", originalGesture);
-  await act(async () => { sockets[0].canvas.dispatchEvent(event); });
+  await act(async () => { sockets[0].canvas.dispatchEvent(event); }); await settle();
   expect(event.defaultPrevented).toBe(true); expect(originalGesture).not.toHaveBeenCalled();
-  expect(taskBrowserApi.control).toHaveBeenCalledExactlyOnceWith("task", { mode: "human" });
+  expect(taskBrowserApi.take).toHaveBeenCalledExactlyOnceWith("task", viewerId());
   expect(sockets[0].inputs).toHaveLength(2); expect(sockets[0].viewOnly).toBe(false);
 });
-it.each(["control", "status", "denied"])("does not replay a first click after %s failure", async failure => {
+it.each(["take", "status", "denied"])("does not replay a first click after %s failure", async failure => {
   await open();
-  if (failure === "control") vi.mocked(taskBrowserApi.control).mockRejectedValueOnce(new Error("failed"));
+  if (failure === "take") vi.mocked(taskBrowserApi.take).mockRejectedValueOnce(new Error("failed"));
   if (failure === "status") vi.mocked(taskBrowserApi.status).mockRejectedValueOnce(new Error("offline"));
-  if (failure === "denied") vi.mocked(taskBrowserApi.control).mockResolvedValueOnce({ ok: true });
-  await act(async () => pressCanvas());
+  if (failure === "denied") vi.mocked(taskBrowserApi.take).mockResolvedValueOnce({ ok: true, lease: "not-current" });
+  await press();
   expect(sockets[0].viewOnly).toBe(true); expect(sockets[0].inputs).toHaveLength(0);
-  if (failure !== "denied") {
-    await act(async () => pressCanvas()); expect(taskBrowserApi.control).toHaveBeenCalledTimes(1);
-    expect(document.body.querySelector("[role='alert']")).toBeTruthy();
+  if (failure === "take") {
+    expect(document.body.querySelector("[role='alert']")?.textContent).toBe("無法接手，請再點一次畫面。");
+    // Another press is a new attempt.
+    await press(); expect(taskBrowserApi.take).toHaveBeenCalledTimes(2);
+    expect(sockets[0].viewOnly).toBe(false); expect(document.body.querySelector("[role='alert']")).toBeNull();
   }
+  if (failure === "status") expect(document.body.querySelector("[role='alert']")?.textContent).toContain("無法取得瀏覽器狀態");
 });
-it("does not take control while closing is pending", async () => {
-  await open(); let finish!: () => void;
-  vi.mocked(taskBrowserApi.close).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ok: true }); }));
-  await click("關閉瀏覽器"); await act(async () => pressCanvas());
-  expect(taskBrowserApi.control).not.toHaveBeenCalled(); expect(sockets[0].viewOnly).toBe(true);
-  await act(async () => finish());
+it("has no bottom control rows; a press on the screen is the only control", async () => {
+  await open();
+  const dialog = document.querySelector("[role='dialog']")!;
+  expect(dialog.querySelector(".task-browser-controls")).toBeNull();
+  const labels = [...dialog.querySelectorAll("button")].map(button => button.textContent ?? "");
+  for (const label of ["放大至原始大小", "縮放至符合視窗", "重新連線", "重新整理狀態", "關閉瀏覽器", "交回", "接手"]) {
+    expect(labels.some(text => text.includes(label))).toBe(false);
+  }
+  expect(sockets[0].scaleViewport).toBe(true);
 });
 it("does not take another human's control by pressing the canvas", async () => {
   value.session!.control = { mode: "human", isMe: false, since: "now" };
-  await open(); await act(async () => pressCanvas());
-  expect(taskBrowserApi.control).not.toHaveBeenCalled(); expect(sockets[0].viewOnly).toBe(true);
+  await open(); await press();
+  expect(taskBrowserApi.take).not.toHaveBeenCalled(); expect(sockets[0].viewOnly).toBe(true);
+  expect(document.body.textContent).toContain("另一位使用者正在操作；目前僅供觀看。");
 });
 it("deduplicates repeated presses while takeover is pending", async () => {
-  await open(); let finish!: () => void;
-  vi.mocked(taskBrowserApi.control).mockImplementationOnce(() => new Promise(resolve => { finish = () => {
-    value.session!.control = { mode: "human", isMe: true, since: "later" }; resolve({ ok: true });
-  }; }));
+  await open(); const finish = deferredTake();
   await act(async () => { pressCanvas(); pressCanvas(); });
-  expect(taskBrowserApi.control).toHaveBeenCalledTimes(1); expect(sockets[0].viewOnly).toBe(true);
-  await act(async () => pressCanvas()); expect(taskBrowserApi.control).toHaveBeenCalledTimes(1);
-  await act(async () => finish()); expect(sockets[0].inputs).toHaveLength(2);
+  expect(taskBrowserApi.take).toHaveBeenCalledTimes(1); expect(sockets[0].viewOnly).toBe(true);
+  expect(document.body.textContent).toContain("正在接手…");
+  await press(); expect(taskBrowserApi.take).toHaveBeenCalledTimes(1);
+  await finish(); expect(sockets[0].inputs).toHaveLength(2);
 });
 it("preserves the clicked remote position when the canvas moves and scales during takeover", async () => {
-  await open(); let finish!: () => void;
-  vi.mocked(taskBrowserApi.control).mockImplementationOnce(() => new Promise(resolve => { finish = () => {
-    value.session!.control = { mode: "human", isMe: true, since: "later" }; resolve({ ok: true });
-  }; }));
-  await act(async () => pressCanvas());
+  await open(); const finish = deferredTake();
+  await press();
   sockets[0].canvas.getBoundingClientRect = () => ({ left: 10, top: 20, width: 400, height: 200, right: 410, bottom: 220 } as DOMRect);
-  await act(async () => finish());
+  await finish();
   expect(sockets[0].inputs).toEqual([{ type: "mousedown", x: 92, y: 78 }, { type: "mouseup", x: 92, y: 78 }]);
 });
 it("does not replay a pending takeover into a viewer that disconnected", async () => {
-  await open(); let finish!: () => void;
-  vi.mocked(taskBrowserApi.control).mockImplementationOnce(() => new Promise(resolve => { finish = () => {
-    value.session!.control = { mode: "human", isMe: true, since: "later" }; resolve({ ok: true });
-  }; }));
-  await act(async () => pressCanvas());
+  await open(); const finish = deferredTake();
+  await press();
   await act(async () => sockets[0].dispatchEvent(new Event("disconnect")));
-  await act(async () => finish()); expect(sockets[0].inputs).toHaveLength(0);
-  await click("重新連線"); await act(async () => sockets[1].dispatchEvent(new Event("connect")));
-  expect(sockets[1].inputs).toHaveLength(0);
+  await finish(); expect(sockets[0].inputs).toHaveLength(0); expect(sockets[0].viewOnly).toBe(true);
 });
 it.each(["disconnect", "securityfailure"])("ignores canvas presses after %s", async event => {
   await open(); await act(async () => sockets[0].dispatchEvent(new Event(event)));
-  await act(async () => pressCanvas()); expect(taskBrowserApi.control).not.toHaveBeenCalled();
+  await press(); expect(taskBrowserApi.take).not.toHaveBeenCalled();
+});
+it("reconnects automatically with the same viewer after the connection drops, keeping this viewer's control", async () => {
+  await open(); await press(); expect(sockets[0].viewOnly).toBe(false);
+  await act(async () => sockets[0].dispatchEvent(new Event("disconnect")));
+  expect(document.body.textContent).toContain("連線中斷，正在重新連線…"); expect(sockets[0].viewOnly).toBe(true);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
+  expect(sockets).toHaveLength(2); expect(sockets[0].disconnect).toHaveBeenCalled();
+  expect(vi.mocked(taskBrowserApi.ticket).mock.calls.map(call => call[1])).toEqual([viewerId(), viewerId()]);
+  await act(async () => sockets[1].dispatchEvent(new Event("connect")));
+  expect(sockets[1].viewOnly).toBe(false); expect(sockets[1].inputs).toHaveLength(0);
+  expect(taskBrowserApi.release).not.toHaveBeenCalled();
 });
 it("does no work without human admin eligibility", async () => {
   await mount(false); expect(taskBrowserApi.status).not.toHaveBeenCalled(); expect(container.textContent).toBe("");
 });
-it.each([{ configured: false, session: null }, { configured: true, session: null }])("hides absent or disabled browser: %j", async status => {
+it.each([{ configured: false, session: null, personalProfile: null }, { configured: true, session: null, personalProfile: null }])("hides absent or disabled browser: %j", async status => {
   value = status; await mount(); expect(container.textContent).toBe(""); expect(loadBrowserRfb).not.toHaveBeenCalled();
 });
-it("highlights takeover, starts view-only, enables only own control and returns it", async () => {
+it("highlights the agent's request and starts view-only and fitted to the viewport", async () => {
   await open(); const socket = sockets[0];
   expect(document.body.textContent).toContain("Agent 請你接手");
   expect(socket.viewOnly).toBe(true); expect(socket.scaleViewport).toBe(true); expect(socket.resizeSession).toBe(false);
   expect(socket.url).toMatch(/^ws.*\/api\/issues\/task\/browser-session\/vnc\?ticket=one-use$/);
-  await click("接手"); expect(taskBrowserApi.control).toHaveBeenCalledWith("task", { mode: "human" });
-  expect(socket.viewOnly).toBe(false);
-  await click("交回"); expect(socket.viewOnly).toBe(true);
-  await click("原始大小"); expect(socket.scaleViewport).toBe(false);
-  await click("符合視窗"); expect(socket.scaleViewport).toBe(true);
 });
-it("keeps another controller view-only and revokes local input when ownership changes", async () => {
-  value.session!.control = { mode: "human", isMe: true, since: "now" };
-  await open(); expect(sockets[0].viewOnly).toBe(false);
-  value.session!.control.isMe = false;
-  await click("重新整理狀態");
-  expect(sockets[0].viewOnly).toBe(true); expect(document.body.textContent).toContain("另一位使用者已接手");
+it("returns control once when the user presses outside the viewer region, but not inside it", async () => {
+  await open(); await press();
+  await pointerDown(document.querySelector("[role='dialog'] h2")!);
+  await press();
+  expect(taskBrowserApi.release).not.toHaveBeenCalled(); expect(sockets[0].viewOnly).toBe(false);
+  const outside = document.createElement("button"); document.body.append(outside);
+  try { await pointerDown(outside); } finally { outside.remove(); }
+  expect(taskBrowserApi.release).toHaveBeenCalledExactlyOnceWith("task", "lease-1");
+  expect(sockets[0].viewOnly).toBe(true);
+  expect(value.session!.control.mode).toBe("agent");
 });
-it("shows disconnect and creates a fresh ticket/RFB on explicit reconnect", async () => {
-  await open(); const socket = sockets[0];
-  await act(async () => socket.dispatchEvent(new Event("disconnect")));
-  expect(document.body.textContent).toContain("連線已中斷"); expect(socket.viewOnly).toBe(true);
-  await click("重新連線");
-  expect(socket.disconnect).toHaveBeenCalled(); expect(sockets).toHaveLength(2);
-  expect(taskBrowserApi.ticket).toHaveBeenCalledTimes(2);
+it("returns control when the page is hidden for good (pagehide)", async () => {
+  await open(); await press();
+  await act(async () => { window.dispatchEvent(new Event("pagehide")); });
+  expect(taskBrowserApi.release).toHaveBeenCalledExactlyOnceWith("task", "lease-1");
+  expect(sockets[0].viewOnly).toBe(true);
 });
-it("surfaces status errors, disables input and allows explicit refresh", async () => {
-  value.session!.control = { mode: "human", isMe: true, since: "now" };
-  await open(); expect(sockets[0].viewOnly).toBe(false);
+it("releases a take that finishes after the user already left, without replaying it", async () => {
+  await open(); const finish = deferredTake();
+  await press();
+  const outside = document.createElement("div"); document.body.append(outside);
+  try { await pointerDown(outside); } finally { outside.remove(); }
+  expect(taskBrowserApi.release).not.toHaveBeenCalled();
+  await finish(); await settle();
+  expect(taskBrowserApi.release).toHaveBeenCalledExactlyOnceWith("task", "lease-1");
+  expect(sockets[0].inputs).toHaveLength(0);
+});
+it("retries a failed automatic release; a later release attempt is harmless", async () => {
+  await open(); await press();
+  vi.mocked(taskBrowserApi.release).mockRejectedValueOnce(new Error("offline"));
+  await act(async () => root.render(<div />));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
+  expect(vi.mocked(taskBrowserApi.release).mock.calls).toEqual([["task", "lease-1"], ["task", "lease-1"]]);
+  expect(value.session!.control.mode).toBe("agent");
+});
+it("revokes local input when another viewer of this user or another person takes control", async () => {
+  await open(); await press(); expect(sockets[0].viewOnly).toBe(false);
+  // This user's other viewer took control under a new lease.
+  value.session!.control = { mode: "human", isMe: true, since: "later", lease: "lease-other" };
+  await refetchStatus();
+  expect(sockets[0].viewOnly).toBe(true);
+  expect(document.body.textContent).toContain("你在其他畫面持有控制權；點擊畫面即可改在此操作。");
+  // A press here moves control back to this viewer under a new lease.
+  await press();
+  expect(taskBrowserApi.take).toHaveBeenCalledTimes(2); expect(sockets[0].viewOnly).toBe(false);
+  value.session!.control = { mode: "human", isMe: false, since: "later" };
+  await refetchStatus();
+  expect(sockets[0].viewOnly).toBe(true); expect(document.body.textContent).toContain("另一位使用者正在操作");
+  // Leaving now must not return the other person's control.
+  await act(async () => root.render(<div />));
+  expect(taskBrowserApi.release).not.toHaveBeenCalled();
+});
+it("stops input on a status failure and retries the status automatically", async () => {
+  await open(); await press(); expect(sockets[0].viewOnly).toBe(false);
   vi.mocked(taskBrowserApi.status).mockRejectedValueOnce(new Error("offline"));
-  await click("重新整理狀態");
-  expect(sockets[0].viewOnly).toBe(true); expect(document.body.textContent).toContain("無法取得瀏覽器狀態");
-  expect(button("交回").disabled).toBe(true);
-  await click("重新整理狀態"); expect(sockets[0].viewOnly).toBe(false);
+  await refetchStatus();
+  expect(sockets[0].viewOnly).toBe(true);
+  expect(document.body.querySelector("[role='alert']")?.textContent).toBe("無法取得瀏覽器狀態，已停止輸入；正在重試。");
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 1100)); });
+  expect(sockets[0].viewOnly).toBe(false); expect(document.body.querySelector("[role='alert']")).toBeNull();
 });
-it("shows failed takeover without enabling input, and closes the browser with cleanup", async () => {
-  await open(); vi.mocked(taskBrowserApi.control).mockRejectedValueOnce(new Error("failed"));
-  await click("接手"); expect(sockets[0].viewOnly).toBe(true); expect(document.body.textContent).toContain("操作失敗");
-  await click("關閉瀏覽器");
-  expect(taskBrowserApi.close).toHaveBeenCalledWith("task"); expect(sockets[0].disconnect).toHaveBeenCalled();
-  expect(document.body.textContent).toContain("瀏覽器已關閉");
-});
-it("keeps uncertain controls read-only until an explicit successful status refresh", async () => {
-  value.session!.control = { mode: "human", isMe: true, since: "now" };
-  await open(); expect(sockets[0].viewOnly).toBe(false);
-  vi.mocked(taskBrowserApi.control).mockRejectedValueOnce(new Error("unknown outcome"));
-  await click("交回"); expect(sockets[0].viewOnly).toBe(true);
-  await click("重新整理狀態"); expect(sockets[0].viewOnly).toBe(false);
-});
-it("cleans up an open viewer when its task unmounts", async () => {
+it("cleans up an open viewer and returns its control when its task unmounts", async () => {
   await open(); const socket = sockets[0];
+  await press();
   await act(async () => root.render(<div />)); expect(socket.disconnect).toHaveBeenCalledOnce();
+  expect(taskBrowserApi.release).toHaveBeenCalledExactlyOnceWith("task", "lease-1");
 });
 
 it("keeps task shortcuts blocked while the browser dialog owns the keyboard", async () => {
@@ -237,8 +295,7 @@ describe("keypad and paste input (HOM-411)", () => {
   const releases = [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec, 0xfe03]
     .map(keysym => [keysym, null, false]);
   async function openWithInput() {
-    value.session!.control = { mode: "human", isMe: true, since: "now" };
-    await open(); expect(sockets[0].viewOnly).toBe(false);
+    await open(); await press(); expect(sockets[0].viewOnly).toBe(false);
   }
 
   it("sends NumLock-on keypad digits as main-row digits and keeps NumLock local", async () => {
@@ -290,8 +347,8 @@ describe("keypad and paste input (HOM-411)", () => {
 });
 
 describe("side-panel tab content (HOM-1101)", () => {
-  async function renderPanel(enabled = true, extra: React.ReactNode = null) {
-    await act(async () => root.render(<QueryClientProvider client={client}>{extra}<TaskBrowserTabContent issueId="task" enabled={enabled} /></QueryClientProvider>));
+  async function renderPanel(enabled = true, extra: React.ReactNode = null, props: Partial<React.ComponentProps<typeof TaskBrowserTabContent>> = {}) {
+    await act(async () => root.render(<QueryClientProvider client={client}>{extra}<TaskBrowserTabContent issueId="task" enabled={enabled} {...props} /></QueryClientProvider>));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
   }
   it("does no work and explains itself without human admin eligibility", async () => {
@@ -307,8 +364,20 @@ describe("side-panel tab content (HOM-1101)", () => {
     expect(container.textContent).toContain("測試頁面");
     expect(document.querySelector("[role='dialog']")).toBeNull();
     await act(async () => sockets[0].dispatchEvent(new Event("connect")));
-    await act(async () => pressCanvas()); expect(sockets[0].viewOnly).toBe(false);
-    await click("原始大小"); expect(sockets[0].scaleViewport).toBe(false);
+    await press(); expect(sockets[0].viewOnly).toBe(false);
+    expect([...container.querySelectorAll("button")]).toHaveLength(0);
+  });
+  it("keeps control for presses inside the tab and returns it on a press in Chat", async () => {
+    const chat = <button type="button" data-testid="chat">Chat</button>;
+    await renderPanel(true, chat);
+    await act(async () => sockets[0].dispatchEvent(new Event("connect")));
+    await press();
+    await pointerDown(container.querySelector("[role='status']")!);
+    expect(taskBrowserApi.release).not.toHaveBeenCalled(); expect(sockets[0].viewOnly).toBe(false);
+    await pointerDown(container.querySelector("[data-testid='chat']")!);
+    expect(taskBrowserApi.release).toHaveBeenCalledExactlyOnceWith("task", "lease-1");
+    expect(sockets[0].viewOnly).toBe(true);
+    expect(container.textContent).toContain("點擊畫面即可接手操作。");
   });
   it("keeps page and task shortcuts out of the focused viewer, view-only included", async () => {
     await renderPanel();
@@ -328,10 +397,28 @@ describe("side-panel tab content (HOM-1101)", () => {
     expect(sockets).toHaveLength(2); expect(taskBrowserApi.ticket).toHaveBeenCalledTimes(2);
     expect(sockets[1]).not.toBe(first);
   });
-  it("disconnects when the tab is left and does not replay control", async () => {
+  it("disconnects when the tab is left and takes nothing it did not hold", async () => {
     await renderPanel(); const socket = sockets[0];
     await act(async () => root.render(<div />));
-    expect(socket.disconnect).toHaveBeenCalledOnce(); expect(taskBrowserApi.control).not.toHaveBeenCalled();
+    expect(socket.disconnect).toHaveBeenCalledOnce();
+    expect(taskBrowserApi.take).not.toHaveBeenCalled(); expect(taskBrowserApi.release).not.toHaveBeenCalled();
+  });
+  it("returns control when the user switches to another tab", async () => {
+    await renderPanel(); await act(async () => sockets[0].dispatchEvent(new Event("connect")));
+    await press();
+    await act(async () => root.render(<div />));
+    expect(sockets[0].disconnect).toHaveBeenCalledOnce();
+    expect(taskBrowserApi.release).toHaveBeenCalledExactlyOnceWith("task", "lease-1");
+  });
+  it("keeps this viewer's control while the page is hidden; the server grace period covers it", async () => {
+    await renderPanel(); await act(async () => sockets[0].dispatchEvent(new Event("connect")));
+    await press();
+    pageVisibility.visible = false; await renderPanel();
+    expect(sockets[0].disconnect).toHaveBeenCalledOnce(); expect(taskBrowserApi.release).not.toHaveBeenCalled();
+    pageVisibility.visible = true; await renderPanel();
+    await act(async () => sockets[1].dispatchEvent(new Event("connect")));
+    expect(sockets[1].viewOnly).toBe(false);
+    expect(vi.mocked(taskBrowserApi.ticket).mock.calls.map(call => call[1])).toEqual([viewerId(), viewerId()]);
   });
   it.each([
     ["closed", { configured: true, session: null }],
@@ -341,10 +428,27 @@ describe("side-panel tab content (HOM-1101)", () => {
     expect(sockets).toHaveLength(0); expect(taskBrowserApi.ticket).not.toHaveBeenCalled();
     expect(container.textContent).toMatch(_name === "closed" ? /瀏覽器已關閉/ : /未啟用/);
   });
-  it("shows the closed state after the browser is closed from the tab", async () => {
-    await renderPanel(); await click("關閉瀏覽器");
-    expect(taskBrowserApi.close).toHaveBeenCalledWith("task"); expect(sockets[0].disconnect).toHaveBeenCalled();
-    expect(container.textContent).toContain("瀏覽器已關閉");
+  it("shows the closed state after the agent closes the browser", async () => {
+    await renderPanel();
+    value = { configured: true, session: null, personalProfile: null }; await refetchStatus();
+    expect(sockets[0].disconnect).toHaveBeenCalled(); expect(container.textContent).toContain("瀏覽器已關閉");
+  });
+  it("shows the personal-profile error and opens only when the button is pressed", async () => {
+    value = { configured: true, personalProfile: { name: "owner-fixture", holder: null }, session: null };
+    const onOpen = vi.fn();
+    const openError = new Error("瀏覽器服務尚未支援從 Paperclip 開啟。");
+    await renderPanel(true, null, { onOpen, openError });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(openError.message);
+    expect(onOpen).not.toHaveBeenCalled();
+    await click("開啟 Linux Chrome");
+    expect(onOpen).toHaveBeenCalledOnce();
+    await renderPanel(true, null, { onOpen, opening: true });
+    expect(container.textContent).toContain("Linux Chrome 啟動中");
+  });
+  it("does not attach to a replacement browser with the wrong profile", async () => {
+    await renderPanel(true, null, { expectedProfile: "owner-fixture" });
+    expect(container.textContent).toContain("此設定檔的瀏覽器工作階段已關閉");
+    expect(taskBrowserApi.ticket).not.toHaveBeenCalled();
   });
   it("surfaces a status failure with a manual refresh and no polling", async () => {
     vi.mocked(taskBrowserApi.status).mockRejectedValueOnce(new Error("offline"));

@@ -267,6 +267,15 @@ retain the fork failure scheduler and never restore automatic blocked recovery.
   refusal episode and success resets transient-streak notices. The wake uses
   ordinary Chat admission, including pause and input checks. The notice leaves
   task disposition to the main and the existing retry policy.
+  The saved receipt is its own outbox (HOM-1170): a busy main keeps that one
+  deferred row, and periodic rescans never add a busy duplicate. Delivery waits
+  15 seconds after the notice, so that superseding input becomes visible. The
+  sweeper and the release drain then recheck the stalled task. Newer queued or
+  running task work, a later source-agent success, a newer notice, a `waiting`
+  external wait, or a task that is no longer the worker's open task sets the
+  wake to `skipped` with `worker_stall_resolved`. The notice comment stays.
+  A transient-streak notice ignores newer work and newer notices, because its
+  automatic retries continue. A real new stall saves a new receipt and notifies once.
 - A board actor or the task project's main may supersede an issue-bound automatic
   retry with an explicit assignee/status change while it is `scheduled_retry` or
   `queued`. Cancel that retry with a status guard and release its execution lock

@@ -19,6 +19,7 @@ import { isAcknowledgedNativeReassignmentStop, isAcknowledgedNativeStop } from "
 import { readRunCancellation } from "../../../services/run-cancellation.js";
 import { withRunRedactionHistory } from "../../../services/run-secret-redaction.js";
 import { CHAT_COMPLETION_WAKE_REASON, isCompletedOnboardingHandoffWake, settleReportedChatCompletions } from "../../../services/chat-completion-delivery.js";
+import { isWorkerTaskStallNoticeWake, readWorkerTaskStallNoticeState, settleResolvedWorkerStallNotice } from "../../../services/recovery/worker-task-stalled-notice.js";
 import { earlierDeclinedOutcomeReply } from "../../../services/chat-interaction-outcome-report.js";
 import { currentConversationCommentCondition, isConversation, isConversationReset } from "../../../services/agent-conversations.js";
 import { getExecutionBlocker, getExecutionOwnershipBlocker, hasPendingRunCleanup } from "../../../services/execution-blocker.js";
@@ -586,6 +587,19 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
           eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.status, DEFERRED_WAKE_STATUS)))
         .returning({ id: agentWakeupRequests.id });
       return rows.length > 0;
+    },
+
+    async recheckWorkerStallNotice({ companyId, wake, now }) {
+      if (!isWorkerTaskStallNoticeWake(wake)) return "deliver";
+      const [row] = await tx.select().from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, companyId),
+        eq(agentWakeupRequests.id, wake.id), eq(agentWakeupRequests.status, DEFERRED_WAKE_STATUS)));
+      if (!row) return "deliver";
+      const state = await readWorkerTaskStallNoticeState(tx, row, now);
+      if (state.kind === "deliver") return "deliver";
+      if (state.kind === "settling") return "settling";
+      // Either this settles the row or a concurrent writer already moved it.
+      await settleResolvedWorkerStallNotice(tx, row, state.cause, now);
+      return "settled";
     },
 
     async isCompletedOnboardingHandoffWake(input) {

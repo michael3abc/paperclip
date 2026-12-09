@@ -1,5 +1,8 @@
 import { completeIssueExternalWaitSchema, registerIssueExternalWaitSchema } from "@paperclipai/shared";
-import { taskBrowserControlSchema, taskBrowserStatusSchema, taskBrowserViewerTicketSchema } from "@paperclipai/shared";
+import {
+  taskBrowserControlResultSchema, taskBrowserControlSchema, taskBrowserHolderSchema, taskBrowserOpenSchema,
+  taskBrowserStatusSchema, taskBrowserViewerTicketRequestSchema, taskBrowserViewerTicketSchema,
+} from "@paperclipai/shared";
 import { delegateWorkerSecretSchema } from "../services/worker-secret-delegation.js";
 import { managedWorktreeOperationSchema, managedWorktreeRecheckSchema, catalogTeamInstallSchema, catalogTeamPreviewSchema, updateWorkspacePreferenceSchema, issueDocumentBatchQuerySchema } from "@paperclipai/shared";
 import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
@@ -763,6 +766,13 @@ const cliAuthChallengeIdParamSchema = z.string().trim()
   .describe("CLI auth challenge UUID; malformed values return 400");
 
 const ErrorSchema = registry.register("Error", z.object({ error: z.string() }));
+const taskBrowserOpenErrorContent = {
+  "application/json": { schema: z.object({
+    error: z.string(),
+    code: z.string().optional(),
+    details: z.object({ code: z.string(), holder: taskBrowserHolderSchema.nullable().optional() }).optional(),
+  }) },
+};
 
 const responses = {
   ok: (schema: z.ZodTypeAny = z.record(z.string(), z.unknown())) => ({
@@ -6996,26 +7006,40 @@ registry.registerPath({
 registry.registerPath({
   method: "get", path: "/api/issues/{id}/browser-session", tags: ["issues"],
   summary: "Read the task browser session",
-  description: "Human cookie session, instance_admin and active membership in the task company required. Agents always receive 403. No-store; disabled configuration returns configured:false. Mismatched issue/company sessions are absent. No CDP endpoint, user IDs or credentials are exposed.",
+  description: "Human cookie session, instance_admin and active membership in the task company required. Agents always receive 403. No-store; disabled configuration returns configured:false. If configured, personalProfile reports the named consent profile and any other task holding it in this company. No CDP endpoint, user IDs or credentials are exposed.",
   "x-paperclip-transport": "protocol",
   request: { params: z.object({ id: z.string().uuid() }) },
   responses: { 200: r.ok(taskBrowserStatusSchema), 403: r.forbidden, 404: r.notFound },
 });
 registry.registerPath({
+  method: "post", path: "/api/issues/{id}/browser-session", tags: ["issues"],
+  summary: "Open or reuse the configured Linux Chrome profile",
+  description: "Human cookie instance_admin with active company membership only. Opens the configured named profile in consent mode and records task_browser.open without changing control. Conflicts return the companion code. profile_in_use includes details.holder when the holder belongs to this company.",
+  "x-paperclip-transport": "protocol",
+  request: { params: z.object({ id: z.string().uuid() }), body: jsonBody(taskBrowserOpenSchema) },
+  responses: {
+    200: r.ok(taskBrowserStatusSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound,
+    409: { description: "Profile or session conflict", content: taskBrowserOpenErrorContent },
+    429: { description: "Session limit reached", content: taskBrowserOpenErrorContent },
+    502: { description: "Companion unavailable, invalid response, or companion does not support Paperclip opens", content: taskBrowserOpenErrorContent },
+    503: { description: "Companion stopping or its credential file is unavailable", content: taskBrowserOpenErrorContent },
+  },
+});
+registry.registerPath({
   method: "post", path: "/api/issues/{id}/browser-session/viewer-ticket", tags: ["issues"],
   summary: "Mint a task browser viewer ticket",
-  description: "Human instance_admin with active company membership only. Memory-only ticket expires after 60 seconds, is single-use and binds task, current ready session and human user. WS upgrade repeats cookie, Origin, membership and session checks.",
+  description: "Human instance_admin with active company membership only. Memory-only ticket expires after 60 seconds, is single-use and binds task, current ready session and human user. The optional viewerId names the mounted viewer; it stays the same across that viewer's reconnects, so a reconnect within the release grace period keeps its control (HOM-1173). WS upgrade repeats cookie, Origin, membership and session checks.",
   "x-paperclip-transport": "protocol",
-  request: { params: z.object({ id: z.string().uuid() }) },
+  request: { params: z.object({ id: z.string().uuid() }), body: { ...jsonBody(taskBrowserViewerTicketRequestSchema), required: false } },
   responses: { 200: r.ok(taskBrowserViewerTicketSchema), 403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
 registry.registerPath({
   method: "post", path: "/api/issues/{id}/browser-session/control", tags: ["issues"],
   summary: "Take or return task browser control",
-  description: "Human cookie instance_admin with active company membership only. The server supplies the controller user ID. Takeover and release write activity events. The companion enforces RFB input ownership.",
+  description: "Human cookie instance_admin with active company membership only. The server supplies the controller user ID. mode human takes control for a connected viewerId and returns a lease; it is refused with 409 while another person controls the browser or the viewer is not connected. mode agent returns control only for the current lease (a stale lease is a no-op with released:false); without a lease it returns only control that no viewer holds. Control held by a viewer returns automatically after its last connection has been closed for the grace period, with a system activity event. Takeover and release write activity events. The companion enforces RFB input ownership (HOM-1173).",
   "x-paperclip-transport": "protocol",
   request: { params: z.object({ id: z.string().uuid() }), body: { content: { "application/json": { schema: taskBrowserControlSchema } } } },
-  responses: { 200: r.ok(), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
+  responses: { 200: r.ok(taskBrowserControlResultSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
 registry.registerPath({
   method: "delete", path: "/api/issues/{id}/browser-session", tags: ["issues"],

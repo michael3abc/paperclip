@@ -6201,22 +6201,6 @@ html:has(.design-proposal-theme) .agent-markdown-name-field [data-slot="input"],
 .task-browser-viewport[data-click-to-control="true"] canvas {
   cursor: pointer !important;
 }
-.task-browser-controls {
-  min-width: 0;
-  max-width: 100%;
-  flex-shrink: 0;
-}
-.task-browser-controls button {
-  max-width: 100%;
-  min-width: 0;
-  height: auto;
-  min-height: calc(var(--spacing) * 10);
-  flex-shrink: 1;
-  white-space: normal;
-}
-.task-browser-controls button[data-size="sm"] {
-  min-height: calc(var(--spacing) * 9);
-}
 /* Side-panel tab: the viewport takes the remaining height instead of a fixed share. */
 .task-browser-viewport-panel {
   height: auto;

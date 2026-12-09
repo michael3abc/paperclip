@@ -203,6 +203,15 @@ async function runReleaseDrain(
       continue;
     }
 
+    // A worker stall notice reports work nobody continues. Settle it when the
+    // task moved on while the main was busy; keep a fresh one for its sweeper.
+    const stallNotice = await ports.transaction.recheckWorkerStallNotice({ companyId: run.companyId, wake: candidate, now: input.now });
+    if (stallNotice === "settled") continue;
+    if (stallNotice === "settling") {
+      preservedWakeIds.push(candidate.id);
+      continue;
+    }
+
     // A monitor wake is only valid for the schedule it was created for. When
     // the issue's monitor was rescheduled, cleared or already consumed while
     // the wake waited, replaying it would run a check nobody asked for now.

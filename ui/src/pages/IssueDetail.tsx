@@ -261,13 +261,8 @@ import { IssueAttachmentsSection } from "../components/IssueAttachmentsSection";
 import { IssueDocumentsSection } from "../components/IssueDocumentsSection";
 import { IssuePlanDecompositionsSection } from "../components/IssuePlanDecompositionsSection";
 import { IssueOutputSection } from "../components/issue-output/IssueOutputSection";
-import { isImageAttachment, isVideoAttachment } from "../lib/issue-attachments";
-import {
-  getIssueOutputs,
-  getPromotedOutputAttachmentIds,
-  isImageLikeOutput,
-  isVideoLikeOutput,
-} from "../lib/issue-output";
+import { getPromotedOutputAttachmentIds } from "../lib/issue-output";
+import { buildIssueMediaGalleryItems } from "../lib/issue-media-gallery";
 import { IssueSiblingNavigation } from "../components/IssueSiblingNavigation";
 import type { MarkdownExternalReferenceMap } from "../components/MarkdownBody";
 import { StandaloneSchemaBlockList } from "../components/SchemaBlockCard";
@@ -369,7 +364,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { formatIssueActivityAction } from "@/lib/activity-format";
 import { copyTextToClipboard } from "../lib/clipboard";
 import { buildIssuePropertiesPanelKey } from "../lib/issue-properties-panel-key";
-import { openSkillPanelState, shouldSuppressTaskPanelUntilPlan } from "../lib/task-side-panel-state";
+import { openSkillPanelState, shouldSuppressTaskPanelUntilPlan, TASK_BROWSER_TAB_HASH } from "../lib/task-side-panel-state";
 import {
   interactionReadinessRefetchInterval,
   isDeferredConversationInteraction,
@@ -4291,6 +4286,11 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   const taskBrowserStatus = useTaskBrowserStatus(issue?.id ?? "", taskBrowserEnabled && !!issue?.id);
   const taskBrowserSession = taskBrowserStatus.data?.session;
   useEffect(() => {
+    if (!taskBrowserEnabled || !issue?.id || location.hash !== TASK_BROWSER_TAB_HASH) return;
+    openTaskSidePanel();
+    if (isMobile) setMobilePropsOpen(true);
+  }, [taskBrowserEnabled, issue?.id, location.hash, location.key, openTaskSidePanel, isMobile]);
+  useEffect(() => {
     // A takeover request must be findable even when the side panel is closed.
     if (!taskBrowserEnabled || !issue?.id || !isActiveTaskBrowserSession(taskBrowserSession) || !taskBrowserSession.takeoverRequest) return;
     if (!claimTaskBrowserArrival(taskPanelAccountScope, issue.companyId, issue.id, "panel", `${taskBrowserSession.id}:${taskBrowserSession.takeoverRequest.at}`)) return;
@@ -6436,52 +6436,10 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     markIssueRead.mutate(receipt);
   }, [issueId, issue?.id, issue?.conversationAgentId, sessionUpdatedAt, readReceiptRevision]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const mediaGalleryItems = useMemo<GalleryMediaItem[]>(() => {
-    const items: GalleryMediaItem[] = [];
-    const seen = new Set<string>();
-
-    const mark = (
-      attachmentId: string | null | undefined,
-      contentPath: string,
-    ) => {
-      if (attachmentId) seen.add(`attachment:${attachmentId}`);
-      seen.add(`content:${contentPath}`);
-    };
-
-    const hasSeen = (
-      attachmentId: string | null | undefined,
-      contentPath: string,
-    ) =>
-      Boolean(attachmentId && seen.has(`attachment:${attachmentId}`)) ||
-      seen.has(`content:${contentPath}`);
-
-    for (const attachment of attachments ?? []) {
-      if (!isImageAttachment(attachment) && !isVideoAttachment(attachment))
-        continue;
-      items.push(attachment);
-      mark(attachment.id, attachment.contentPath);
-    }
-
-    for (const item of getIssueOutputs(workProducts).items) {
-      const meta = item.metadata;
-      if (!meta) continue;
-      const isMedia =
-        isImageLikeOutput(meta.contentType, meta.originalFilename ?? item.title) ||
-        isVideoLikeOutput(meta.contentType, meta.originalFilename);
-      if (!isMedia || hasSeen(meta.attachmentId, meta.contentPath)) continue;
-      items.push({
-        id: `work-product-${item.id}`,
-        contentPath: meta.contentPath,
-        openPath: meta.openPath,
-        downloadPath: meta.downloadPath,
-        contentType: meta.contentType,
-        originalFilename: meta.originalFilename ?? item.title,
-      });
-      mark(meta.attachmentId, meta.contentPath);
-    }
-
-    return items;
-  }, [attachments, workProducts]);
+  const mediaGalleryItems = useMemo<GalleryMediaItem[]>(
+    () => buildIssueMediaGalleryItems(attachments, workProducts),
+    [attachments, workProducts],
+  );
 
   const openIssueGallery = useCallback(
     (src: string) => {

@@ -31,7 +31,7 @@ export function openSkillPanelState(
 
 export type TaskSidePanelTabPayload =
   | { kind: "browser"; browserId: string }
-  | { kind: "task-browser" }
+  | { kind: "task-browser"; personal?: true }
   | { kind: "plugin-panel"; pluginKey: string; slotId: string; entityId: string }
   | { kind: "properties" }
   | { kind: "subtasks" }
@@ -97,7 +97,7 @@ function parsePayload(value: unknown): TaskSidePanelTabPayload | null {
   if (!input) return null;
   const kind = input.kind;
   if (kind === "browser") return typeof input.browserId === "string" && /^[0-9a-f-]{36}$/i.test(input.browserId) ? { kind, browserId: input.browserId } : null;
-  if (kind === "task-browser") return { kind };
+  if (kind === "task-browser") return input.personal === true ? { kind, personal: true } : { kind };
   if (kind === "plugin-panel") return [input.pluginKey, input.slotId, input.entityId].every(value => typeof value === "string" && value.length > 0)
     ? { kind, pluginKey: input.pluginKey as string, slotId: input.slotId as string, entityId: input.entityId as string } : null;
   if (kind === "properties") return { kind };
@@ -324,8 +324,10 @@ export function taskPanelBrowserTab(browserId: string): SidePanelTabRecord<TaskS
 
 /** The Linux task browser (HOM-1057 viewer, HOM-1101 tab): a singleton that stores no session, URL or ticket. */
 export const TASK_BROWSER_TAB_ID = "task-browser";
-export function taskPanelTaskBrowserTab(): SidePanelTabRecord<TaskSidePanelTabPayload> {
-  return { id: TASK_BROWSER_TAB_ID, type: "task-browser", label: "瀏覽器", closable: true, contentMode: "full-bleed", payload: { kind: "task-browser" } };
+export const TASK_BROWSER_TAB_HASH = "#task-browser";
+export function taskPanelTaskBrowserTab(personal = false): SidePanelTabRecord<TaskSidePanelTabPayload> {
+  return { id: TASK_BROWSER_TAB_ID, type: "task-browser", label: personal ? "Linux Chrome" : "瀏覽器", closable: true,
+    contentMode: "full-bleed", payload: personal ? { kind: "task-browser", personal: true } : { kind: "task-browser" } };
 }
 
 export function taskPanelPluginTab(panel: { entityId: string; slot: { pluginKey: string; id: string; displayName: string } }): SidePanelTabRecord<TaskSidePanelTabPayload> {

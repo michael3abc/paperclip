@@ -347,8 +347,17 @@ selected and visible. No configuration disables the feature. See `docs/agents/ui
 Task-browser canvas presses take control only from the agent while connected,
 ready and idle; replay the first click only after refreshed status confirms this
 user owns input. Never auto-take another human's control or replay into a replaced
-viewer. Keep controls wrapped within narrow panels. See `docs/agents/ui-features.md`
-(HOM-1106).
+viewer. See `docs/agents/ui-features.md` (HOM-1106). HOM-1173 (Owner 2026-12-09):
+no control buttons; a viewer-bound lease returns control on a press outside the
+viewer region, leaving the panel or `pagehide`, and on the server 120 seconds after
+the viewer's last connection closes. Stale leases never release later control.
+
+HOM-1171: the optional named personal consent profile stays in the task and
+Agent Chat resource menu. Only explicit Linux Chrome selection while idle or
+its open button may create a session. Restored tabs and holder links only
+attach through existing per-task viewer authorization. Keep the holder
+projection company-scoped and preserve controller ownership on open and attach.
+See `docs/api/issues.md` and `doc/instance-configuration.md`.
 
 Conversation Tasks includes TODO (HOM-1103 / HOM-411 prototype; Owner 2026-12-09):
 keep PROGRESS, NEEDS YOU, WORKING, TODO and RECENTLY FINISHED in order with one shared
