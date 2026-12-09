@@ -70,7 +70,7 @@ export function ArtifactsToolbar({ query: draftQuery, onQueryChange: setDraftQue
       <div className="design-toolbar-controls flex w-full flex-wrap items-center gap-4">
         <ToolbarSearch query={draftQuery} onQueryChange={setDraftQuery} label="Search artifacts" placeholder="Search artifacts…" clearLabel="Clear artifact search" />
 
-        {viewControls ?? <DropdownMenu>
+        <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
               type="button"
@@ -101,7 +101,8 @@ export function ArtifactsToolbar({ query: draftQuery, onQueryChange: setDraftQue
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
-        </DropdownMenu>}
+        </DropdownMenu>
+        {viewControls}
       </div>
       {filters ?? <ArtifactKindFilters kind={kind} onKindChange={selectKind} size="standard" />}
     </div>

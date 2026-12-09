@@ -363,6 +363,8 @@ same-origin attachment/asset content opens the window before header-only type
 lookup; unsupported types offer Download there, and lookup failures stay visible.
 Preserve modifier clicks and raw/download actions. Open raw serves explicitly listed
 audio MIME types inline; attachment `?download=1` still forces a download. See `docs/agents/ui-features.md`.
+Artifacts layouts preserve project grouping and route file clicks through the
+shared preview. Task identifier quicklook uses a separate control.
 
 Progress documents use the shared JSONL v1 contract and the company/issue-authorized
 `GET /api/issues/:id/progress`; filesystem/SSH parsing stays server-owned. Preserve

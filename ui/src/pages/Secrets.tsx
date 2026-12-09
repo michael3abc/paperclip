@@ -4872,6 +4872,7 @@ function SecretDeleteUsage({ bindings }: { bindings: CompanySecretUsageBinding[]
   const otherBindings = bindings.filter((binding) => !runtimeBindingIds.has(binding.id));
   return (
     <div className="max-h-64 space-y-3 overflow-y-auto" data-testid="secret-delete-usage">
+      <p className="text-sm font-medium">Still used in {bindings.length} place{bindings.length === 1 ? "" : "s"}:</p>
       {runtimeBindings.length > 0 && (
         <section>
           <h3 className="text-sm font-medium">

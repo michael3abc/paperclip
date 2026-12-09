@@ -551,13 +551,13 @@ describe("Artifacts page — Artifacts V1 (Settings > Experimental)", () => {
     await waitForAssertion(() => {
       expect(container.querySelectorAll('[data-testid="artifact-v1-folder-tile"]')).toHaveLength(2);
     });
-    const [projectTile, noProjectTile] = Array.from(container.querySelectorAll<HTMLAnchorElement>('[data-testid="artifact-v1-folder-tile"]'));
-    expect(projectTile?.getAttribute("href")).toBe("/artifacts?groupProjectId=project-1");
+    const [projectTile, noProjectTile] = Array.from(container.querySelectorAll('[data-testid="artifact-v1-folder-tile"]'));
+    expect(projectTile?.querySelector('[data-artifact-tile-control]')?.getAttribute("href")).toBe("/artifacts?groupProjectId=project-1");
     expect(projectTile?.textContent).toContain("Launch site");
     expect(projectTile?.textContent).toContain("5 Artifacts");
     expect(projectTile?.querySelector("[data-artifact-pill]")).toBeNull();
     // A folder with one file is still a folder, not the file itself.
-    expect(noProjectTile?.getAttribute("href")).toBe("/artifacts?groupProjectId=none");
+    expect(noProjectTile?.querySelector('[data-artifact-tile-control]')?.getAttribute("href")).toBe("/artifacts?groupProjectId=none");
     expect(noProjectTile?.textContent).toContain("No project");
     expect(radio("Projects")?.getAttribute("aria-checked")).toBe("true");
     expect(artifactsApiMock.list).toHaveBeenLastCalledWith("company-1", expect.objectContaining({ groupBy: "project", kind: "all", mediaOnly: true }));
@@ -570,8 +570,8 @@ describe("Artifacts page — Artifacts V1 (Settings > Experimental)", () => {
     await waitForAssertion(() => {
       expect(container.querySelector('[data-testid="artifact-v1-stack-tile"]')).not.toBeNull();
     });
-    const tile = container.querySelector<HTMLAnchorElement>('[data-testid="artifact-v1-stack-tile"]');
-    expect(tile?.getAttribute("href")).toBe("/artifacts?groupBy=task&groupIssueId=issue-1");
+    const tile = container.querySelector('[data-testid="artifact-v1-stack-tile"]');
+    expect(tile?.querySelector('[data-artifact-tile-control]')?.getAttribute("href")).toBe("/artifacts?groupBy=task&groupIssueId=issue-1");
     expect(tile?.querySelector("[data-artifact-pill]")?.textContent).toBe("PAP-42");
     expect(tile?.textContent).toContain("3 Artifacts");
     expect(radio("Projects")?.getAttribute("aria-checked")).toBe("false");
@@ -585,7 +585,7 @@ describe("Artifacts page — Artifacts V1 (Settings > Experimental)", () => {
     await waitForAssertion(() => {
       expect(container.querySelector('[data-testid="artifact-v1-single-tile"]')).not.toBeNull();
     });
-    expect(container.querySelector<HTMLAnchorElement>('[data-testid="artifact-v1-single-tile"]')?.getAttribute("href")).toBe("/PAP/issues/PAP-42#document-brief");
+    expect(container.querySelector<HTMLAnchorElement>('[data-testid="artifact-v1-single-tile-open"]')?.getAttribute("href")).toBe("/PAP/issues/PAP-42#document-brief");
     expect(container.querySelector('[data-testid="artifact-v1-stack-tile"]')).toBeNull();
     flushSync(() => root.unmount());
   });
@@ -641,7 +641,7 @@ describe("Artifacts page — Artifacts V1 (Settings > Experimental)", () => {
     await waitForAssertion(() => {
       expect(container.querySelector('[data-testid="artifact-v1-single-tile"]')).not.toBeNull();
     });
-    const tile = container.querySelector<HTMLAnchorElement>('[data-testid="artifact-v1-single-tile"]')!;
+    const tile = container.querySelector<HTMLAnchorElement>('[data-testid="artifact-v1-single-tile-open"]')!;
     expect(tile.getAttribute("href")).toBe("/api/attachments/hero/content");
     expect(tile.getAttribute("target")).toBe("_blank");
     // A plain click shows the file in the page's preview window instead of a new tab.
