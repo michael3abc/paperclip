@@ -240,10 +240,10 @@ type AdapterType = string;
 const ONBOARDING_ADAPTER_TYPES = new Set(["claude_local", "codex_local", "grok_local", "antigravity_runtime"]);
 
 // Adapters offered in the onboarding harness grid. First onboarding leads with
-// ONBOARDING_ADAPTER_TYPES (the recommended pair); the rest appear under "More
+// ONBOARDING_ADAPTER_TYPES; the rest appear under "More
 // harnesses". cursor_cloud is managed-remote-only and is never offered here, so
 // it stays out of this set even though it is a visual choice. This must stay
-// broader than ONBOARDING_ADAPTER_TYPES: gating the grid on that pair leaves
+// broader than ONBOARDING_ADAPTER_TYPES: gating the grid on those types leaves
 // moreAdapters permanently empty and the toggle dead.
 const ONBOARDING_GRID_ADAPTER_TYPES = new Set([
   ...ONBOARDING_ADAPTER_TYPES,
@@ -1554,19 +1554,14 @@ function OnboardingWizardInner({
       )
       .map((a) => ({ ...getAdapterDisplay(a.type), type: a.type }));
 
-    // The recommended row is the first-onboarding pair, full stop — not
-    // whatever the display metadata marks recommended. A deployment can mark
-    // another harness recommended and first onboarding still offers only
-    // Claude and Codex up front; the rest live under "More harnesses" — and a
-    // harness the deployment marks recommended is not offered there either,
-    // so a server-side recommendation cannot widen first onboarding past
-    // the pair.
+    // The first model-source row is controlled by the onboarding flow.
+    // Deployment recommendations alone do not widen the supported flow.
     if (antigravityAvailable) {
       all.push({ ...getAdapterDisplay("antigravity_runtime"), type: "antigravity_runtime" });
     }
     return {
-      recommendedAdapters: all.filter((a) => a.type === "claude_local" || a.type === "codex_local"),
-      moreAdapters: all.filter((a) => a.type !== "claude_local" && a.type !== "codex_local" && (!a.recommended || ONBOARDING_ADAPTER_TYPES.has(a.type))),
+      recommendedAdapters: all.filter((a) => ONBOARDING_ADAPTER_TYPES.has(a.type)),
+      moreAdapters: all.filter((a) => !ONBOARDING_ADAPTER_TYPES.has(a.type) && !a.recommended),
     };
   }, [disabledTypes, antigravityAvailable]);
   const offeredSourceTypes = useMemo(() => new Set([...recommendedAdapters, ...moreAdapters].map((a) => a.type)), [recommendedAdapters, moreAdapters]);
@@ -2167,7 +2162,7 @@ function OnboardingWizardInner({
     // external adapter is indistinguishable from a disabled one - and snapping
     // would replace the customer's choice with a built-in and persist it.
     if (!adapterRegistryLoaded) return;
-    const visible = recommendedAdapters.filter(
+    const visible = [...recommendedAdapters, ...moreAdapters].filter(
       (a) => !a.comingSoon,
     );
     if (visible.length === 0) {
@@ -2177,7 +2172,7 @@ function OnboardingWizardInner({
     if (visible.some((a) => a.type === adapterType)) return;
     // The snap lands on the recommended row — the one on screen. A "More"
     // harness sits behind a collapsed toggle, so snapping to it would hold a
-    // selection the customer cannot see. When the pair itself is unavailable,
+    // selection the customer cannot see. When the model sources are unavailable,
     // fall back to Claude, matching the empty-grid branch above.
     const next = recommendedAdapters[0]?.type ?? "claude_local";
     setAdapterType(next);
@@ -2188,10 +2183,9 @@ function OnboardingWizardInner({
     // preselection this step was changed to stop doing. The saved answer was
     // unofferable, so the question is open again.
     setSourcePicked(false);
-    // The snap only ever lands on the pair now, and neither member carries a
-    // default model — the saved model belonged to the unofferable draft.
+    // The saved model belonged to the unofferable draft.
     setModel("");
-  }, [adapterRegistryLoaded, recommendedAdapters, adapterType]);
+  }, [adapterRegistryLoaded, recommendedAdapters, moreAdapters, adapterType]);
 
   const COMMAND_PLACEHOLDERS: Record<string, string> = {
     claude_local: "claude",

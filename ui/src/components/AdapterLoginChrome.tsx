@@ -802,6 +802,7 @@ export function LocalProviderLoginInstructions({ adapterType, login, hostedRedir
   const provider = adapterType === "antigravity_runtime" ? "Antigravity" : adapterType === "claude_local" ? "Claude Code" : adapterType === "grok_local" ? "Grok CLI" : adapterType === "agy_local" ? "Antigravity (agy)" : "Codex CLI";
   const isolated = login?.isolated ?? (adapterType === "codex_local" || adapterType === "grok_local" || adapterType === "agy_local");
   const command = adapterType === "agy_local" ? login?.command : undefined;
+  const [showCommand, setShowCommand] = useState(false);
   const browserLogin = isBrowserLoginAdapter(adapterType);
   const hostedGoogleRedirect = adapterType === "antigravity_runtime" && Boolean(hostedRedirect);
   const optionalHostedGoogleRedirect = adapterType === "antigravity_runtime" && hostedRedirect === "optional";
@@ -887,6 +888,7 @@ export function LocalProviderLoginInstructions({ adapterType, login, hostedRedir
     {ready ? <>
       <p role="status" className={cn("flex items-center gap-2 text-foreground", ANALYTICS_MASK_CLASS)}><Check className="size-4 shrink-0 text-(--status-task-icon-done)" />{login?.accountLabel ?? provider} is signed in. Click Connect to use this account.</p>
       {browserLogin && <button type="button" className="underline underline-offset-4" onClick={() => login?.retry()}>Use a different account</button>}
+      {command && !showCommand && <button type="button" className="underline underline-offset-4" onClick={() => setShowCommand(true)}>Use a different account</button>}
     </> : !browserLogin && <p>{isolated ? `Sign in to ${provider} for this connection on the machine running Paperclip. Your existing terminal login stays separate.` : `Connect uses your local ${provider} account on the machine running Paperclip.`}</p>}
     {awaitingBrowserSignIn && <p role="status" className={cn("flex items-center gap-2", onboardingSignIn && "justify-center")}>
       <Loader2 aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
@@ -966,10 +968,13 @@ export function LocalProviderLoginInstructions({ adapterType, login, hostedRedir
       </div> : adapterType === "grok_local" && !login?.code ? <p>Finish signing in in the browser window, then return here. Grok signs in through Cursor, so the page may say Cursor.</p>
         : <OnboardingLoginCodeRow code={login?.code ?? ""} />}
     </ProviderSubscriptionCard>}
-    {!ready && command && <div className="flex min-w-0 max-w-full items-start gap-2 rounded-md border bg-muted p-3 text-foreground">
-      <pre className={cn("min-w-0 flex-1 whitespace-pre-wrap break-all font-mono text-xs", ANALYTICS_NO_CAPTURE_CLASS)}><code>{command}</code></pre>
-      <LoginCardCopyButton value={command} label="Copy sign-in command" />
-    </div>}
+    {command && (!ready || showCommand) && !needsRetry && <>
+      <p>Run this in a terminal on that machine and finish signing in in your browser. We’ll check automatically when you return.</p>
+      <div className="flex min-w-0 max-w-full items-start gap-2 rounded-md border bg-muted p-3 text-foreground">
+        <pre className={cn("min-w-0 flex-1 whitespace-pre-wrap break-all font-mono text-xs", ANALYTICS_NO_CAPTURE_CLASS)}><code>{command}</code></pre>
+        <LoginCardCopyButton value={command} label="Copy sign-in command" />
+      </div>
+    </>}
     {login?.error && <p role="alert">{login.error}</p>}
     {showInlineRetry && <button type="button" className="underline underline-offset-4" onClick={login!.retry}>{isolated ? "Restart sign-in" : "Check again"}</button>}
   </div>;

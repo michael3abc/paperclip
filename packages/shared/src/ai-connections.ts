@@ -351,6 +351,8 @@ export interface LocalAiLoginStatus {
 }
 export interface LocalAiLoginAttempt {
   sessionId: string;
+  /** Isolated sign-in command for the fork's Antigravity CLI connection. */
+  command?: string;
   expiresAt: string;
 }
 

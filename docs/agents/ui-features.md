@@ -379,6 +379,9 @@ the shared leading-user-command parser and editor-autolink normalization.
 Onboarding browser-sign-in availability gates adapters that use a managed account
 or expose login capability. Other harnesses, including Cursor, retain their native
 environment-test path; selecting them from More harnesses remains valid.
+Enabled Grok and qualified Antigravity appear on the main model-source row.
+The fork's `agy_local` remains available under More harnesses with its own
+subscription setup.
 
 ## Repository agent rules (HOM-777)
 

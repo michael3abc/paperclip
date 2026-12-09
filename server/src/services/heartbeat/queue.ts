@@ -4145,9 +4145,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           // the same run. A skipped, failed or cancelled wake is no successor.
           const successorRunId = issueStateGuard?.withoutSuccessorOfRunId;
           if (source === "automation" && opts.requestedByActorType === "system" &&
-              enrichedContextSnapshot.source === STRANDED_SUCCEEDED_IN_PROGRESS_SOURCE &&
-              (!successorRunId || !await canRecoverStrandedSucceeded(tx as unknown as Db, issue, successorRunId))) {
-            return { kind: "skipped" as const };
+              enrichedContextSnapshot.source === STRANDED_SUCCEEDED_IN_PROGRESS_SOURCE) {
+            const [disposition] = await tx.select({
+              executionPolicy: issues.executionPolicy,
+              executionState: issues.executionState,
+            }).from(issues).where(and(eq(issues.companyId, issue.companyId), eq(issues.id, issue.id)));
+            if (!successorRunId || !disposition ||
+                !await canRecoverStrandedSucceeded(tx as unknown as Db, { ...issue, ...disposition }, successorRunId)) {
+              return { kind: "skipped" as const };
+            }
           }
           if (successorRunId && (
             await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
