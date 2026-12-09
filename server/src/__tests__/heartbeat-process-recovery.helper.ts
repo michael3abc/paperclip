@@ -6501,18 +6501,29 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
       }
     }, 60_000);
 
-    async function expireProviderWait(agentId: string) {
+    async function ageProviderWait(agentId: string, scheduledRetryAttempt?: number) {
+      const waitingSince = new Date(Date.now() - 31 * 60_000).toISOString();
       const [waiting] = (await runsFor(agentId)).filter(run => run.status === "scheduled_retry");
       expect(waiting).toMatchObject({ scheduledRetryReason: ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON });
       const wait = waiting!.contextSnapshot?.[ENVIRONMENT_PROVIDER_WAIT_KEY] as Record<string, unknown>;
-      await db.update(heartbeatRuns).set({ contextSnapshot: { ...waiting!.contextSnapshot, [ENVIRONMENT_PROVIDER_WAIT_KEY]: { ...wait,
-        waitingSince: new Date(Date.now() - ENVIRONMENT_PROVIDER_WAIT.ceilingMs - 1_000).toISOString() } } })
+      await db.update(heartbeatRuns).set({ scheduledRetryAttempt,
+        contextSnapshot: { ...waiting!.contextSnapshot, [ENVIRONMENT_PROVIDER_WAIT_KEY]: { ...wait, waitingSince } } })
         .where(eq(heartbeatRuns.id, waiting!.id));
+      return waitingSince;
     }
 
-    it("waits for the provider without a Retry, and offers a working Retry only after the 30-minute ceiling", async () => {
+    function completeTaskWhenProviderReturns(issueId: string) {
+      mockAdapterExecute.mockImplementationOnce(async () => {
+        await db.update(issues).set({ status: "done" }).where(eq(issues.id, issueId));
+        return { exitCode: 0, signal: null, timedOut: false, errorMessage: null,
+          summary: "Recovered stranded heartbeat work.", provider: "test", model: "test-model" };
+      });
+    }
+
+    it("keeps retrying a provider refusal after thirty minutes and posts one notice at the fifth failure", async () => {
       const { companyId, agentId, issueId } = await seedQueuedIssueRunFixture();
-      const lease = failLeaseAcquisition(5);
+      const lease = failLeaseAcquisition(6);
+      completeTaskWhenProviderReturns(issueId);
       try {
         const heartbeat = heartbeatService(db);
         await heartbeat.resumeQueuedRuns();
@@ -6546,40 +6557,40 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
         const [stillWorking] = await db.select().from(issues).where(eq(issues.id, issueId));
         expect(await taskInterruptionPresentation(db, stillWorking!)).toMatchObject({ state: "working", canRetry: false });
 
-        await expireProviderWait(agentId);
-        await promoteLatestScheduledRetry(heartbeat, agentId);
-
-        const exhausted = await runsFor(agentId);
-        expect(exhausted.map(run => [run.status, run.errorCode])).toEqual(
+        expect(await selectRecoveryCommentsForIssue(issueId)).toEqual([]);
+        const waitingSince = await ageProviderWait(agentId);
+        const failedProbe = await promoteLatestScheduledRetry(heartbeat, agentId);
+        const afterFiveFailures = await runsFor(agentId);
+        expect(afterFiveFailures.slice(0, -1).map(run => [run.status, run.errorCode])).toEqual(
           Array(5).fill(["failed", "environment_provider_unavailable"]));
-        expect(lease.acquisitions.refused).toBe(5);
+        expect(afterFiveFailures.find(run => run.id === failedProbe.id)?.resultJson).toMatchObject({
+          providerFailure: { httpStatus: 502, phase: "startup", retryability: "transient",
+            message: expect.stringContaining("temporarily unavailable") },
+        });
+        const next = afterFiveFailures.at(-1)!;
+        expect(next).toMatchObject({ status: "scheduled_retry", retryOfRunId: failedProbe.id,
+          scheduledRetryReason: ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON, scheduledRetryAttempt: 3,
+          contextSnapshot: { [ENVIRONMENT_PROVIDER_WAIT_KEY]: { waitingSince } } });
+        const [working] = await db.select().from(issues).where(eq(issues.id, issueId));
+        expect(working).toMatchObject({ status: "in_progress", executionRunId: next.id });
+        expect(await taskInterruptionPresentation(db, working!)).toMatchObject({
+          state: "working", retryWait: { reason: ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON,
+            message: expect.stringContaining("automatically") },
+        });
+        expect(await getExecutionBlocker(db, companyId, issueId)).toBeNull();
+        expect(await selectRecoveryActionsForIssue(issueId)).toEqual([]);
         expect(mockAdapterExecute).not.toHaveBeenCalled();
 
-        const blocked = await waitForValue(async () => {
-          const [row] = await db.select().from(issues).where(eq(issues.id, issueId));
-          return row?.status === "blocked" ? row : null;
-        });
-        expect(blocked).not.toBeNull();
-        // The blocked task names its cause, its next action, and a Retry.
-        const presentation = await taskInterruptionPresentation(db, blocked!);
-        expect(presentation).toMatchObject({ state: "failed", responsibility: "system", canRetry: true,
-          observedRunId: exhausted[4]!.id,
-          providerFailure: { httpStatus: 502, phase: "startup", retryability: "transient" } });
-        expect(presentation?.providerFailure?.message).toContain("temporarily unavailable");
-        const notices = await db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
-        expect(notices.map(comment => (comment.presentation as { title?: string } | null)?.title))
-          .toContain("Environment provider was temporarily unavailable");
-        expect(presentation?.retryWait).toBeUndefined();
-        // No no-replay hold: provider work never started.
-        expect(await getExecutionBlocker(db, companyId, issueId)).toBeNull();
+        const notices = await selectRecoveryCommentsForIssue(issueId);
+        expect(notices).toEqual([expect.objectContaining({ authorType: "system",
+          body: expect.stringContaining("failed 5 times in a row with a transient error (`environment_provider_unavailable`)") })]);
+        expect(notices[0]!.body).toContain(next.scheduledRetryAt!.toISOString());
 
-        const receipt = await requestTaskRetry({ db, companyId, issueId, actorId: "responsible-user",
-          idempotencyKey: randomUUID(), observedRunId: presentation!.observedRunId });
-        expect(receipt.accepted).toBe(true);
-        await heartbeat.resumeTaskRetry(companyId, receipt.requestId!);
-        await heartbeat.drainActiveRunExecutions();
-        const retried = await waitForValue(async () => (await runsFor(agentId)).find(run => run.status === "succeeded") ?? null, 10_000);
-        expect(retried).not.toBeNull();
+        await promoteLatestScheduledRetry(heartbeat, agentId);
+        expect(lease.acquisitions.refused).toBe(6);
+        expect((await selectRecoveryCommentsForIssue(issueId)).map(comment => comment.id)).toEqual([notices[0]!.id]);
+        const recovered = await promoteLatestScheduledRetry(heartbeat, agentId);
+        expect((await runsFor(agentId)).filter(run => run.status === "succeeded").map(run => run.id)).toEqual([recovered.id]);
         expect(mockAdapterExecute).toHaveBeenCalledTimes(1);
         expect(lease.acquisitions.delegated).toBe(1);
       } finally {
@@ -6622,9 +6633,10 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
       }
     }, 60_000);
 
-    it("rests a provider deadline that never clears on a working Retry, never on a board recovery action", async () => {
+    it("retries a provider acquisition deadline after thirty minutes and more than twelve wait attempts", async () => {
       const { companyId, agentId, issueId } = await seedQueuedIssueRunFixture();
       const lease = failLeaseAcquisition(BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS + 2, daytonaAcquisitionDeadline);
+      completeTaskWhenProviderReturns(issueId);
       try {
         const heartbeat = heartbeatService(db);
         await heartbeat.resumeQueuedRuns();
@@ -6632,32 +6644,29 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
         for (let attempt = 0; attempt < BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS; attempt += 1) {
           await promoteLatestScheduledRetry(heartbeat, agentId);
         }
-        await expireProviderWait(agentId);
-        await promoteLatestScheduledRetry(heartbeat, agentId);
-        const exhausted = await runsFor(agentId);
-        expect(exhausted.map(run => run.errorCode)).toEqual(
-          Array(BOUNDED_TRANSIENT_HEARTBEAT_RETRY_MAX_ATTEMPTS + 2).fill("environment_provider_unavailable"));
+        const waitingSince = await ageProviderWait(agentId, 12);
+        const probe = await promoteLatestScheduledRetry(heartbeat, agentId);
+        const [failed] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, probe.id));
+        expect(failed).toMatchObject({ status: "failed", errorCode: "environment_provider_unavailable",
+          resultJson: { providerFailure: { category: "timeout", retryability: "transient" } } });
+        const next = (await runsFor(agentId)).at(-1)!;
+        expect(next).toMatchObject({ status: "scheduled_retry", retryOfRunId: probe.id,
+          scheduledRetryReason: ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON, scheduledRetryAttempt: 13,
+          contextSnapshot: { [ENVIRONMENT_PROVIDER_WAIT_KEY]: { waitingSince } } });
+        expect(Date.parse(String(next.contextSnapshot?.scheduledRetryAt))).toBe(next.scheduledRetryAt!.getTime());
+        expect(next.scheduledRetryAt!.getTime() - next.updatedAt.getTime()).toBe(30 * 60_000);
+        const [task] = await db.select().from(issues).where(eq(issues.id, issueId));
+        expect(task).toMatchObject({ status: "in_progress", executionRunId: next.id });
+        expect(await taskInterruptionPresentation(db, task!)).toMatchObject({ state: "working",
+          retryWait: { reason: ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON } });
+        expect(await getExecutionBlocker(db, companyId, issueId)).toBeNull();
+        expect(await selectRecoveryActionsForIssue(issueId)).toEqual([]);
+        expect(await selectRecoveryCommentsForIssue(issueId)).toEqual([]);
         expect(mockAdapterExecute).not.toHaveBeenCalled();
 
-        const blocked = await waitForValue(async () => {
-          const [row] = await db.select().from(issues).where(eq(issues.id, issueId));
-          return row?.status === "blocked" ? row : null;
-        });
-        const presentation = await taskInterruptionPresentation(db, blocked!);
-        expect(presentation).toMatchObject({ state: "failed", responsibility: "system", canRetry: true,
-          observedRunId: exhausted.at(-1)!.id, providerFailure: { category: "timeout", retryability: "transient" } });
-        expect(await getExecutionBlocker(db, companyId, issueId)).toBeNull();
-        // The task rests on a system-owned action and Retry; nothing waits on the board.
-        expect((await selectRecoveryActionsForIssue(issueId)).map(action => [action.ownerType, action.cause]))
-          .toEqual([["system", "environment_provider_unavailable"]]);
-
-        const receipt = await requestTaskRetry({ db, companyId, issueId, actorId: "responsible-user",
-          idempotencyKey: randomUUID(), observedRunId: presentation!.observedRunId });
-        expect(receipt.accepted).toBe(true);
-        await heartbeat.resumeTaskRetry(companyId, receipt.requestId!);
-        await heartbeat.drainActiveRunExecutions();
-        expect(await waitForValue(async () => (await runsFor(agentId)).find(run => run.status === "succeeded") ?? null, 10_000))
-          .not.toBeNull();
+        const recovered = await promoteLatestScheduledRetry(heartbeat, agentId);
+        expect((await runsFor(agentId)).filter(run => run.status === "succeeded").map(run => run.id)).toEqual([recovered.id]);
+        expect(mockAdapterExecute).toHaveBeenCalledTimes(1);
         expect(lease.acquisitions.delegated).toBe(1);
       } finally {
         lease.restore();
@@ -6689,24 +6698,35 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
       expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, follower.runId)))[0]!.status).toBe("queued");
     }, 60_000);
 
-    it("hands a parked task to a person with a working Retry at the 30-minute ceiling even while the leader stays queued", async () => {
-      const { leader, follower, now } = await seedProviderWaiters(ENVIRONMENT_PROVIDER_WAIT.ceilingMs + 120_000,
-        ENVIRONMENT_PROVIDER_WAIT.ceilingMs + 60_000);
-      await db.update(heartbeatRuns).set({ status: "queued", scheduledRetryAt: null, updatedAt: now }).where(eq(heartbeatRuns.id, leader.runId));
-      const lease = failLeaseAcquisition(2);
+    it("probes with one waiter after thirty minutes and resumes both tasks when a lease is acquired", async () => {
+      const { leader, follower, now } = await seedProviderWaiters(32 * 60_000, 31 * 60_000);
+      const lease = failLeaseAcquisition(1);
+      completeTaskWhenProviderReturns(leader.issueId);
+      completeTaskWhenProviderReturns(follower.issueId);
       try {
         const heartbeat = heartbeatService(db);
         await heartbeat.promoteDueScheduledRetries(now);
-        expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, follower.runId)))[0]!.status).not.toBe("scheduled_retry");
         await heartbeat.resumeQueuedRuns();
         await heartbeat.drainActiveRunExecutions();
-        expect(lease.acquisitions.refused).toBeGreaterThanOrEqual(1);
-        expect((await runsFor(follower.agentId)).filter(run => run.status === "scheduled_retry")).toEqual([]);
-        const blocked = await waitForValue(async () => {
-          const [row] = await db.select().from(issues).where(eq(issues.id, follower.issueId));
-          return row?.status === "blocked" ? row : null;
+        expect(lease.acquisitions).toEqual({ refused: 1, delegated: 0 });
+        expect(mockAdapterExecute).not.toHaveBeenCalled();
+        expect(await runsFor(follower.agentId)).toEqual([expect.objectContaining({
+          id: follower.runId, status: "scheduled_retry",
+          scheduledRetryAt: new Date(now.getTime() + ENVIRONMENT_PROVIDER_WAIT.parkedRecheckMs),
+        })]);
+        expect((await runsFor(leader.agentId)).at(-1)).toMatchObject({
+          status: "scheduled_retry", retryOfRunId: leader.runId, scheduledRetryReason: ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON,
         });
-        expect(await taskInterruptionPresentation(db, blocked!)).toMatchObject({ state: "failed", canRetry: true });
+
+        const recoveredLeader = await promoteLatestScheduledRetry(heartbeat, leader.agentId);
+        const recoveredFollower = await promoteLatestScheduledRetry(heartbeat, follower.agentId);
+        for (const [task, recovered] of [[leader, recoveredLeader], [follower, recoveredFollower]] as const) {
+          expect((await runsFor(task.agentId)).filter(run => run.status === "succeeded").map(run => run.id)).toEqual([recovered.id]);
+          expect(await getExecutionBlocker(db, task.companyId, task.issueId)).toBeNull();
+          expect(await selectRecoveryActionsForIssue(task.issueId)).toEqual([]);
+        }
+        expect(mockAdapterExecute).toHaveBeenCalledTimes(2);
+        expect(lease.acquisitions).toEqual({ refused: 1, delegated: 2 });
       } finally {
         lease.restore();
         mockAdapterExecute.mockClear();
@@ -6809,7 +6829,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
         }
 
         expect(await finished()).toBe(true);
-        expect(simulatedMs).toBeLessThan(ENVIRONMENT_PROVIDER_WAIT.ceilingMs);
+        expect(simulatedMs).toBeLessThan(30 * 60_000);
         const runs = (await Promise.all(tasks.map(task => runsFor(task.agentId)))).flat();
         const waitRunIds = new Set(runs.filter(run => run.scheduledRetryReason === ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON).map(run => run.id));
         const waitRefusalsByTick = new Map<number, number>();

@@ -7,6 +7,7 @@ import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { heartbeatRuns, issueComments, type Db } from "@paperclipai/db";
 import { logger } from "../../middleware/logger.js";
 import { maybePostWorkerTaskStalledNotice } from "./worker-task-stalled-notice.js";
+import { ENVIRONMENT_PROVIDER_UNAVAILABLE_CODE } from "../environment-provider-unavailable-error.js";
 import { issueService } from "../issues.js";
 import { keyValueRow, runLinkRow, systemNoticePresentation } from "./notice-format.js";
 import {
@@ -61,18 +62,25 @@ export async function maybePostTransientFailureStreakNotice(db: Db, input: {
   issueId: string | null | undefined;
   run: { id: string; status: string; agentId: string | null; errorCode: string | null };
   consecutiveFailures: number;
+  nextRetryAt?: Date;
 }): Promise<boolean> {
   if (!input.issueId || input.consecutiveFailures !== TRANSIENT_FAILURE_NOTICE_THRESHOLD) return false;
-  await maybePostWorkerTaskStalledNotice(db, { ...input, errorCode: input.run.errorCode ?? "unknown", transientStreak: true });
+  // An outage already has an automatic follow-up. Do not also ask the main
+  // to take over a task that is still probing its sandbox provider.
+  if (input.run.errorCode !== ENVIRONMENT_PROVIDER_UNAVAILABLE_CODE) {
+    await maybePostWorkerTaskStalledNotice(db, { ...input, errorCode: input.run.errorCode ?? "unknown", transientStreak: true });
+  }
   const key = transientFailureNoticeKey(input.run.errorCode);
   try {
     if (await hasStreakNotice(db, { companyId: input.companyId, issueId: input.issueId, key })) return false;
     const nextDelayMinutes = Math.max(1, Math.round(runFailureBackoffMs(input.consecutiveFailures) / 60_000));
+    const nextRetry = input.nextRetryAt ? `next retry scheduled for ${input.nextRetryAt.toISOString()}`
+      : `next attempt in about ${nextDelayMinutes} min, capped at 30 min`;
     await issueService(db).addComment(
       input.issueId,
       `This issue's run failed ${input.consecutiveFailures} times in a row with a transient error ` +
         `(\`${input.run.errorCode ?? "unknown"}\`). Paperclip keeps retrying automatically with backoff ` +
-        `(next attempt in about ${nextDelayMinutes} min, capped at 30 min). No action is required; ` +
+        `(${nextRetry}). No action is required; ` +
         "this notice is posted once per failure streak.",
       {},
       {

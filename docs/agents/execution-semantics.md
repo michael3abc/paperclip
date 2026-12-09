@@ -190,6 +190,13 @@ same-task and same-agent terminal legacy predecessor's checkout is released in t
 promotion transaction. A different execution or checkout owner still prevents
 promotion, and pause, review and dependency checks still apply.
 
+Sandbox provider lease acquisition failures retry automatically through an
+outage. After the initial retry delays, the wait grows to at most 30 minutes
+between attempts. One eligible waiter probes per environment until a lease is
+acquired. The automatic-run brake can defer starts and schedules another check.
+The fifth consecutive failure posts one notice with the scheduled retry time.
+Owner Stop, cancellation, pause, and budget limits still govern admission.
+
 Immediate release recovery obeys the same backoff. A per-host in-memory circuit
 breaker (`server/src/services/host-circuit-breaker.ts`) defers wakes for an
 unavailable host until its `openUntil` (30s doubling to 30 min); deferrals are not

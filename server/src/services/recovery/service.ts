@@ -506,9 +506,8 @@ function isProviderQuotaRecovery(latestRun: LatestIssueRun) {
 }
 
 /**
- * Lease acquisition failed before any provider work, and its bounded retry
- * budget is spent. Nothing needs inspection or repair by the board: the task
- * rests on a system-owned action and the normal Retry, never on a board one.
+ * Lease acquisition failed before the agent began work. Historical recovery
+ * actions for this failure remain system-owned.
  */
 function isPreDispatchEnvironmentProviderFailure(latestRun: LatestIssueRun) {
   if (latestRun?.errorCode !== ENVIRONMENT_PROVIDER_UNAVAILABLE_CODE) return false;
@@ -6225,7 +6224,7 @@ export function recoveryService(
             continue;
           }
 
-          if (classification.kind === "transient_infra" && latestRun) {
+          if (classification.kind === "transient_infra" && latestRun && latestRun.errorCode !== ENVIRONMENT_PROVIDER_UNAVAILABLE_CODE) {
             await maybePostTransientFailureStreakNotice(db, {
               companyId: issue.companyId,
               issueId: issue.id,
