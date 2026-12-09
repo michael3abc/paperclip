@@ -951,6 +951,39 @@ describePostgres("heartbeat retry module database wiring", () => {
       expect.objectContaining({ issueId: notice.chat.id, status: "queued" })]);
   });
 
+  it("HOM-1170 still notifies once for a real new stall after newer work settled the first notice", async () => {
+    const notice = await stallNotice();
+    await notice.age();
+    // A new provider attempt supersedes the first notice.
+    const [attempt] = await db.insert(heartbeatRuns).values({ companyId: notice.run.companyId, agentId: notice.agent.id,
+      scopeKind: "issue", issueId: notice.run.issueId, status: "running", startedAt: new Date(),
+      contextSnapshot: { issueId: notice.run.issueId } }).returning();
+    await notice.heartbeat.resumeDeferredExecutionReceipts(notice.scope);
+    expect(await notice.mainWakes()).toEqual([expect.objectContaining({ id: notice.wake.id, status: "skipped",
+      payload: expect.objectContaining({ workerStallResolution: expect.objectContaining({ cause: "newer_work" }) }) })]);
+
+    // That attempt also stops with nobody continuing it: a new episode.
+    await db.update(heartbeatRuns).set({ status: "failed", finishedAt: new Date(), errorCode: "adapter_failed" })
+      .where(eq(heartbeatRuns.id, attempt.id));
+    const { maybePostWorkerTaskStalledNotice } = await import("../recovery/worker-task-stalled-notice.js");
+    const input = { companyId: notice.run.companyId, issueId: notice.run.issueId, run: attempt, errorCode: "retry_input_superseded" };
+    await Promise.all([maybePostWorkerTaskStalledNotice(db, input), maybePostWorkerTaskStalledNotice(db, input)]);
+    const fresh = (await notice.mainWakes()).filter(row => row.id !== notice.wake.id);
+    expect(fresh).toEqual([expect.objectContaining({ status: "deferred_issue_execution",
+      payload: expect.objectContaining({ workerStall: expect.objectContaining({ sourceRunId: attempt.id }) }) })]);
+    await db.update(agentWakeupRequests).set({ requestedAt: new Date(Date.now() - 60_000) })
+      .where(eq(agentWakeupRequests.id, fresh[0].id));
+    const rescan = { companyId: notice.run.companyId };
+    await Promise.all([notice.heartbeat.resumeDeferredExecutionReceipts(rescan), notice.heartbeat.resumeDeferredExecutionReceipts(rescan)]);
+    const delivered = await notice.mainRuns();
+    expect(delivered).toEqual([expect.objectContaining({ issueId: notice.chat.id, status: "queued",
+      contextSnapshot: expect.objectContaining({ wakeCommentIds: [fresh[0].payload?.commentId] }) })]);
+    await notice.finish(delivered[0]);
+    await notice.heartbeat.resumeDeferredExecutionReceipts(rescan);
+    expect(await notice.mainRuns()).toHaveLength(1);
+    expect((await notice.mainWakes()).find(row => row.id === notice.wake.id)).toMatchObject({ status: "skipped", runId: null });
+  });
+
   it("does not notify the main Chat for an Owner Stop behind a prior retry denial", async () => {
     const { run, agent } = await fixture();
     const { chat } = await mainChat(run);
