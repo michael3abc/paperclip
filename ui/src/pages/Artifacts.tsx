@@ -20,13 +20,26 @@ import { QueryErrorState, useQueryView } from "../components/QueryView";
 import { ArtifactCard } from "../components/artifacts/ArtifactCard";
 import { ArtifactGroupCard } from "../components/artifacts/ArtifactGroupCard";
 import { useSearchParams, Link } from "@/lib/router";
-import { ArtifactsToolbar, ARTIFACT_KIND_FILTERS } from "@/components/artifacts/ArtifactsToolbar";
+import { ArtifactLayoutToggle, ArtifactsToolbar, ARTIFACT_KIND_FILTERS, type ArtifactsLayout } from "@/components/artifacts/ArtifactsToolbar";
+import { ArtifactsListView } from "@/components/artifacts/ArtifactsListView";
 import { ArtifactSingleTile, ArtifactStackTile, ArtifactTileGrid, ArtifactsV1Filters, artifactsV1View, subjectFromCompanyArtifact, type ArtifactsV1View } from "@/components/artifacts/v1";
 import { useArtifactsV1Enabled } from "@/hooks/useArtifactsV1Enabled";
 export { ARTIFACT_KIND_FILTERS, ARTIFACT_GROUP_OPTIONS, artifactGroupByLabel } from "@/components/artifacts/ArtifactsToolbar";
 
 const ARTIFACTS_PAGE_SIZE = 30;
 const SEARCH_DEBOUNCE_MS = 250;
+
+const LAYOUT_STORAGE_KEY = "paperclip.artifacts.layout";
+const LAYOUTS = new Set<ArtifactsLayout>(["grid", "compact", "list"]);
+
+function readStoredLayout(): ArtifactsLayout {
+  try {
+    const stored = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
+    return stored && LAYOUTS.has(stored as ArtifactsLayout) ? (stored as ArtifactsLayout) : "grid";
+  } catch {
+    return "grid";
+  }
+}
 
 const KIND_VALUES = new Set(ARTIFACT_KIND_FILTERS.map((filter) => filter.value));
 /** The page opens on one folder per project; the URL omits this default. */
@@ -80,6 +93,15 @@ function ArtifactsContent() {
   const groupIssueId = !byProject ? searchParams.get("groupIssueId") ?? undefined : undefined;
   const groupProjectId = byProject ? searchParams.get("groupProjectId") ?? undefined : undefined;
   const selectedGroupKey = byProject ? groupProjectId : groupIssueId;
+  const [layout, setLayout] = useState<ArtifactsLayout>(readStoredLayout);
+  const selectLayout = useCallback((next: ArtifactsLayout) => {
+    setLayout(next);
+    try {
+      window.localStorage.setItem(LAYOUT_STORAGE_KEY, next);
+    } catch {
+      return;
+    }
+  }, []);
 
   const [draftQuery, setDraftQuery] = useState(query);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
@@ -292,6 +314,7 @@ function ArtifactsContent() {
         kind={kind}
         onKindChange={selectKind}
         filters={v1 ? <ArtifactsV1Filters view={artifactsV1View(groupBy, kind)} onViewChange={selectV1View} /> : undefined}
+        viewControls={v1 ? <ArtifactLayoutToggle layout={layout} onLayoutChange={selectLayout} /> : undefined}
       />
 
       {viewingSelectedStack ? (
@@ -339,32 +362,36 @@ function ArtifactsContent() {
           {/* Artifacts V1 (doc/plans/2026-10-22-artifacts-mvp-v1.md): a project folder, or a task with several
               artifacts, is a stack whose newest artifact is the first page; a task with one, and every flat view,
               is a single tile. */}
-          <ArtifactTileGrid>
-            {showGroupCards
-              ? groups.map((group) => {
-                  const preview = group.previewArtifacts[0];
-                  const folder = group.groupBy === "project";
-                  if (folder || group.count > 1 || !preview) {
-                    const identifier = group.issue?.identifier ?? null;
-                    return (
-                      <ArtifactStackTile
-                        key={group.id}
-                        identifier={identifier}
-                        title={group.title}
-                        count={group.count}
-                        updatedAt={group.updatedAt}
-                        front={preview ? subjectFromCompanyArtifact(preview) : { kind: "file", title: group.title, updatedAt: group.updatedAt, taskIdentifier: identifier }}
-                        to={stackTo(group)}
-                        testId={folder ? "artifact-v1-folder-tile" : undefined}
-                      />
-                    );
-                  }
-                  return <ArtifactSingleTile key={group.id} subject={subjectFromCompanyArtifact(preview)} to={preview.href} file={artifactFileLink(preview)} />;
-                })
-              : artifacts.map((artifact) => (
-                  <ArtifactSingleTile key={`${artifact.source}:${artifact.id}`} subject={subjectFromCompanyArtifact(artifact)} to={artifact.href} file={artifactFileLink(artifact)} />
-                ))}
-          </ArtifactTileGrid>
+          {layout === "list" ? (
+            <ArtifactsListView companyId={selectedCompanyId} groups={showGroupCards ? groups : null} artifacts={artifacts} kind={kind} query={query} />
+          ) : (
+            <ArtifactTileGrid layout={layout}>
+              {showGroupCards
+                ? groups.map((group) => {
+                    const preview = group.previewArtifacts[0];
+                    const folder = group.groupBy === "project";
+                    if (folder || group.count > 1 || !preview) {
+                      const identifier = group.issue?.identifier ?? null;
+                      return (
+                        <ArtifactStackTile
+                          key={group.id}
+                          identifier={identifier}
+                          title={group.title}
+                          count={group.count}
+                          updatedAt={group.updatedAt}
+                          front={preview ? subjectFromCompanyArtifact(preview) : { kind: "file", title: group.title, updatedAt: group.updatedAt, taskIdentifier: identifier }}
+                          to={stackTo(group)}
+                          testId={folder ? "artifact-v1-folder-tile" : undefined}
+                        />
+                      );
+                    }
+                    return <ArtifactSingleTile key={group.id} subject={subjectFromCompanyArtifact(preview)} to={preview.href} file={artifactFileLink(preview)} />;
+                  })
+                : artifacts.map((artifact) => (
+                    <ArtifactSingleTile key={`${artifact.source}:${artifact.id}`} subject={subjectFromCompanyArtifact(artifact)} to={artifact.href} file={artifactFileLink(artifact)} />
+                  ))}
+            </ArtifactTileGrid>
+          )}
           <div ref={loadMoreRef} className="flex min-h-10 items-center justify-center pb-2 text-xs text-muted-foreground">
             {isFetchingNextPage ? "Loading more artifacts..." : hasNextPage ? null : isFetching ? "Updating artifacts..." : null}
           </div>

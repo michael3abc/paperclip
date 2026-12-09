@@ -216,6 +216,13 @@ host workers retain their own PATH command and subscription policy. See
 
 ## 6. Database Change Workflow
 
+HOM-1137 adds fixed upstream `e536e82e7b` and main `4afa9e2b92` to HOM-1092.
+Retain upstream 0519–0522 and move fork 0521–0535 to 0523–0537 with SQL bytes
+and journal `when` unchanged. Qualify owned empty and 532→536 databases with
+four upstream additions, zero fork replay, and eighteen valid concurrent
+indexes. The Wednesday sync stays on its branch, off main and undeployed. See
+`doc/DATABASE.md` and HOM-1137 `sync-decisions`.
+
 HOM-1092 accumulates fixed upstream `cd12dda9ba` on HOM-1036 with main
 `37fe4d7f2c`; no DB, migration, package manifest or lockfile inputs change.
 Keep upstream 0519/0520 and fork 0521–0535 unchanged. Tuesday sync stays on its

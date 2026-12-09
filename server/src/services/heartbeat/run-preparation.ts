@@ -2071,7 +2071,7 @@ export async function attestReviewedExternalChatRun(input: {
               eq(issues.companyId, input.companyId),
             ),
           )
-          .for("update", { noWait: true })
+          .for("share", { noWait: true })
           .limit(1);
         const [run] = await tx
           .select()
@@ -2083,7 +2083,7 @@ export async function attestReviewedExternalChatRun(input: {
               eq(heartbeatRuns.agentId, input.agentId),
             ),
           )
-          .for("update", { noWait: true })
+          .for("share", { noWait: true })
           .limit(1);
         const [actor] = await tx
           .select({ status: agents.status })
@@ -2094,7 +2094,7 @@ export async function attestReviewedExternalChatRun(input: {
               eq(agents.companyId, input.companyId),
             ),
           )
-          .for("update", { noWait: true })
+          .for("share", { noWait: true })
           .limit(1);
         if (!issue || !run || !actor) return { denied: "binding_missing" };
         if (

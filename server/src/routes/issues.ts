@@ -33,6 +33,7 @@ import { ISSUE_SUMMARIES_MAX_IDS, issueChatBootstrapQuerySchema, issueSummariesQ
 import { readIssueChatBootstrapItems, mapWithConcurrency, ISSUE_CHAT_BOOTSTRAP_TASK_CONCURRENCY } from "../services/issue-chat-bootstrap.js";
 import { registerIssueDocumentBatchRoute } from "./issue-document-batch.js";
 import { executionProjectionsForRuns, loadExecutionProjectionFactsForRuns } from "../services/execution-projection.js";
+import { pullRequestWorkProductsQueryError, pullRequestWorkProductsQuerySchema } from "./pull-request-work-product-query.js";
 import { issueRunPresenceService } from "../services/issue-run-presence.js";
 import { activityService } from "../services/activity.js";
 import { listIssueNavigationState, listIssueReadAuthzRows, listIssueSummaries } from "../services/issue-summaries.js";
@@ -5979,7 +5980,7 @@ export function issueRoutes(
 
   type IssueEdgeReference = IssueRelationIssueSummary | IssueLockedStub;
 
-  async function readableIssueEdgeIds(req: Request, companyId: string, ids: string[]) {
+  async function readableIssueIds(req: Request, companyId: string, ids: string[]) {
     const uniqueIds = [...new Set(ids)];
     if (uniqueIds.length === 0) return new Set<string>();
     const rows = await db
@@ -6015,7 +6016,7 @@ export function issueRoutes(
       edgeIds.add(issue.id);
       pending.push(...(issue.terminalBlockers ?? []));
     }
-    const readableIds = await readableIssueEdgeIds(req, companyId, [...edgeIds]);
+    const readableIds = await readableIssueIds(req, companyId, [...edgeIds]);
     const redact = (issue: IssueRelationIssueSummary, ancestors = new Set<string>()): IssueEdgeReference => {
       if (!readableIds.has(issue.id)) return lockedIssueStub(issue);
       const { terminalBlockers, ...visibleFields } = issue;
@@ -6039,7 +6040,7 @@ export function issueRoutes(
     inbound: Array<{ issue: IssueRelationIssueSummary }>;
   }>(req: Request, companyId: string, summary: T) {
     const items = [...summary.outbound, ...summary.inbound];
-    const readableIds = await readableIssueEdgeIds(req, companyId, items.map((item) => item.issue.id));
+    const readableIds = await readableIssueIds(req, companyId, items.map((item) => item.issue.id));
     const redactItems = <I extends { issue: IssueRelationIssueSummary }>(rows: I[]) => rows.map((item) => ({
       ...item,
       issue: readableIds.has(item.issue.id) ? item.issue : lockedIssueStub(item.issue),
@@ -6064,7 +6065,7 @@ export function issueRoutes(
       edgeIds.add(issue.id);
       pending.push(...(issue.terminalBlockers ?? []));
     }
-    const readableIds = await readableIssueEdgeIds(req, companyId, [...edgeIds]);
+    const readableIds = await readableIssueIds(req, companyId, [...edgeIds]);
     const redact = (issue: IssueRelationIssueSummary, ancestors = new Set<string>()): IssueEdgeReference => {
       if (!readableIds.has(issue.id)) return lockedIssueStub(issue);
       const { terminalBlockers, ...visibleFields } = issue;
@@ -9325,7 +9326,12 @@ export function issueRoutes(
       req, companyId, requestKey, allowTtlCache: false, retireOnCompanyChange: true, diagnostics: opts.issueListDiagnostics,
       compute: async () => {
         const body = { userId, ...await readInboxMine({
-          loadIssues: () => timing.time("issues", () => readCompact(listFilters, "index", { timePhase: timing.listPhases })),
+          loadIssues: (issueOpts) => timing.time("issues", () => readCompact(listFilters, "index", {
+            timePhase: timing.listPhases,
+            ...(canReadCompanyScope && issueOpts?.onPageRows
+              ? { onPageRows: issueOpts.onPageRows }
+              : {}),
+          })),
           loadFailures: () => timing.time("failures", async () => {
             if (!canReadCompanyScope) throw new HttpError(403, "Run telemetry is outside this actor's authorization boundary");
             const runs = latestFailedRunsByAgent(await heartbeat.list(companyId, undefined, 200, { summary: true, latestFailuresOnly: true }));
@@ -10609,7 +10615,7 @@ export function issueRoutes(
       timing.time("stalled_dependencies", async () => {
         const stalled = await listStalledDependencies(db, { companyId: issue.companyId, issueId: issue.id });
         if (stalled.length === 0) return stalled;
-        const readable = await readableIssueEdgeIds(req, issue.companyId, stalled.map(entry => entry.stalledIssueId));
+        const readable = await readableIssueIds(req, issue.companyId, stalled.map(entry => entry.stalledIssueId));
         return stalled.filter(entry => readable.has(entry.stalledIssueId));
       }),
     ]);
@@ -11878,6 +11884,25 @@ export function issueRoutes(
     res.json(workProducts);
   });
 
+  router.get("/companies/:companyId/issues/pull-request-work-products", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    if (isTaskBridgeKeyActor(req)) {
+      res.status(403).json({ error: "Task bridge keys cannot use company-wide issue list APIs" });
+      return;
+    }
+    const query = pullRequestWorkProductsQuerySchema.safeParse(req.query);
+    if (!query.success) {
+      res.status(400).json({ error: pullRequestWorkProductsQueryError });
+      return;
+    }
+    const issueIds = query.data.issueIds.toLowerCase().split(",");
+    const readableIds = await readableIssueIds(req, companyId, issueIds);
+    const workProducts = await workProductsSvc.listPullRequestsForIssues(companyId, [...readableIds]);
+    res.set("Cache-Control", "private, no-store");
+    res.json({ workProductsByIssueId: Object.fromEntries(workProducts) });
+  });
+
   router.get("/issues/:id/external-objects", async (req, res) => {
     const id = req.params.id as string;
     const issue = await getAccessibleResource(
@@ -11912,33 +11937,10 @@ export function issueRoutes(
     async (req, res) => {
       const companyId = req.params.companyId as string;
       assertCompanyAccess(req, companyId);
-      const requestedIssueIds = [...new Set(req.body.issueIds as string[])];
-      const candidateIssues =
-        requestedIssueIds.length > 0
-          ? await db
-              .select({
-                id: issueRows.id,
-                companyId: issueRows.companyId,
-                projectId: issueRows.projectId,
-                parentId: issueRows.parentId,
-                assigneeAgentId: issueRows.assigneeAgentId,
-                assigneeUserId: issueRows.assigneeUserId,
-                status: issueRows.status,
-              })
-              .from(issueRows)
-              .where(
-                and(
-                  eq(issueRows.companyId, companyId),
-                  inArray(issueRows.id, requestedIssueIds),
-                ),
-              )
-          : [];
-      const readableIssueIds = (
-        await filterIssuesForActor(req, candidateIssues)
-      ).map((issue) => issue.id);
+      const readableIds = await readableIssueIds(req, companyId, req.body.issueIds);
       const summaries = await externalObjectsSvc.getIssueSummaries(
         companyId,
-        readableIssueIds,
+        [...readableIds],
       );
       res.json({ summaries: Object.fromEntries(summaries) });
     },

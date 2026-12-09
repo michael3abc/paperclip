@@ -36,6 +36,10 @@ export function previewKind(input: Pick<ArtifactFileLink, "href" | "filename" | 
 type OpenPreview = (input: ArtifactPreviewInput, sniff?: boolean) => void;
 const ArtifactPreviewContext = createContext<OpenPreview | null>(null);
 
+export function useArtifactPreviewOpen() {
+  return useContext(ArtifactPreviewContext);
+}
+
 /**
  * V1 rows already preserve native modifier clicks. Only supply an override for
  * audio or an untyped same-origin file; the caller keeps its gallery/PDF/text

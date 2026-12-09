@@ -2334,7 +2334,7 @@ export function buildActivityPhases(
   );
 }
 
-function formatDurationLabel(ms: number): string | undefined {
+export function formatDurationLabel(ms: number): string | undefined {
   if (!Number.isFinite(ms) || ms <= 0) return undefined;
   const totalSec = Math.round(ms / 1000);
   if (totalSec < 1) return "1s";

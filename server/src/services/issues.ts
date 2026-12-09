@@ -317,6 +317,7 @@ import {
   type IssueReviewAttentionInput,
   type ListReviewAttentionOptions,
 } from "./issue-review-attention.js";
+import { secretSafeTaskTitle } from "./task-title-secrets.js";
 
 const ALL_ISSUE_STATUSES = [
   "backlog",
@@ -2078,6 +2079,7 @@ type IssueUserCommentStats = {
   issueId: string;
   isUnreadForMe: boolean;
   myLastCommentAt: Date | null;
+  myLastReadAt: Date | null;
   lastExternalCommentAt: Date | null;
 };
 type IssueReadStat = {
@@ -5058,6 +5060,36 @@ function withActiveRuns(
   }));
 }
 
+const nativeSearchTaskSelect = {
+  id: issueListSelect.id,
+  companyId: issueListSelect.companyId,
+  identifier: issueListSelect.identifier,
+  title: issueListSelect.title,
+  titleNeedsGeneration: issueListSelect.titleNeedsGeneration,
+  description: issueListSelect.description,
+  status: issueListSelect.status,
+  statusVersion: issueListSelect.statusVersion,
+  priority: issueListSelect.priority,
+  workMode: issueListSelect.workMode,
+  assigneeAgentId: issueListSelect.assigneeAgentId,
+  assigneeUserId: issueListSelect.assigneeUserId,
+  executionRunId: issueListSelect.executionRunId,
+  monitorNextCheckAt: issueListSelect.monitorNextCheckAt,
+  monitorLastTriggeredAt: issueListSelect.monitorLastTriggeredAt,
+  monitorAttemptCount: issueListSelect.monitorAttemptCount,
+  monitorNotes: issueListSelect.monitorNotes,
+  monitorScheduledBy: issueListSelect.monitorScheduledBy,
+  executionPolicy: issueListSelect.executionPolicy,
+  executionState: issueListSelect.executionState,
+  parentId: issueListSelect.parentId,
+  projectId: issueListSelect.projectId,
+  goalId: issueListSelect.goalId,
+  channelId: issueListSelect.channelId,
+  kvLabels: issueListSelect.kvLabels,
+  resultSchemaRef: issueListSelect.resultSchemaRef,
+  schemaBlocks: issueListSelect.schemaBlocks,
+};
+
 async function userCommentStatsForIssues(
   dbOrTx: any,
   companyId: string,
@@ -6351,6 +6383,28 @@ function creationVisibilityCondition(companyId: string, filters?: IssueFilters) 
   return filters.creationVisibilityUserId
     ? or(boardScopeCondition, touchedByUserCondition(companyId, filters.creationVisibilityUserId))!
     : boardScopeCondition;
+}
+
+function issueListVisibilityConditions(companyId: string, filters?: IssueFilters): SQL[] {
+  const { scopes, condition: scopeCondition } = surfaceScopeCondition({ ...filters, companyId });
+  const conditions = [eq(issues.companyId, companyId), visibleIssueCondition()];
+  if (scopeCondition) conditions.push(scopeCondition);
+  // Explicit child navigation includes waiting chat tasks, just like
+  // readable-child counts. Ambient lists still omit idle conversations.
+  if (!filters?.q?.trim() && !filters?.issueIds && filters?.channelIds === undefined
+    && !scopes.includes("channel") && !scopes.includes("chat") && !filters?.parentId
+    && !filters?.parentIds && !filters?.descendantOf && !filters?.touchedByUserId
+    && !filters?.unreadForUserId && !filters?.inboxArchivedByUserId && filters?.inboxArchive?.mode !== "archived") {
+    conditions.push(nonIdleSlackIssueCondition());
+  }
+  if (filters?.afterId) conditions.push(gt(issues.id, filters.afterId));
+  if (filters?.readCondition) conditions.push(filters.readCondition);
+  const creationCondition = creationVisibilityCondition(companyId, filters);
+  if (creationCondition) conditions.push(creationCondition);
+  const lowTrustCondition = lowTrustBoundaryIssueCondition(companyId, filters?.lowTrustBoundary);
+  if (lowTrustCondition) conditions.push(lowTrustCondition);
+  if (!shouldIncludePluginOperationIssues(filters)) conditions.push(nonPluginOperationIssueCondition());
+  return conditions;
 }
 
 async function blockedInboxIssueConditions(
@@ -8256,6 +8310,38 @@ export function issueService(db: Db) {
     clearCheckoutRunIfTerminal,
     addStopRelayCommentIfNeeded,
 
+    listNativeSearchBatch: async (companyId: string, filters: {
+      readCondition: SQL<boolean>;
+      includeChannelScope: boolean;
+      statuses: string[];
+      afterId: string | null;
+      query: string;
+      limit: number;
+    }) => {
+      const scope = filters.includeChannelScope ? ["board", "agent", "channel"] as const : undefined;
+      const conditions = issueListVisibilityConditions(companyId, {
+        scope,
+        afterId: filters.afterId ?? undefined,
+        readCondition: filters.readCondition,
+      });
+      // PostgreSQL's C collation can fold ASCII. Keep non-ASCII rows as
+      // candidates so the caller can apply the existing JavaScript case fold.
+      const asciiQuery = /^[\x01-\x7f]+$/.test(filters.query);
+      const text = sql`(coalesce(${issues.identifier}, 'null') || ' ' || ${issues.title} || ' ' ||
+        coalesce(left(${issues.description}, ${ISSUE_LIST_DESCRIPTION_MAX_CHARS}), ''))`;
+      const rows = await db.select(nativeSearchTaskSelect).from(issues).where(and(
+        ...conditions,
+        // Native status inputs are exact values. List query strings support commas and trimming.
+        filters.statuses.length ? inArray(issues.status, filters.statuses) : undefined,
+        asciiQuery ? sql`(octet_length(convert_to(${text}, 'UTF8')) <> char_length(${text})
+          OR strpos(lower(${text} COLLATE "C"), ${filters.query}) > 0)` : undefined,
+      )).orderBy(asc(issues.id)).limit(filters.limit);
+      return rows.map(row => ({
+        ...row,
+        description: decodeDatabaseTextPreview(row.description, ISSUE_LIST_DESCRIPTION_MAX_CHARS),
+      }));
+    },
+
     unreadInboxIssueIds: async (companyId: string, userId: string, readCondition: SQL<boolean>) => {
       // Rank the visible Mine set before counting unread, just like the inbox.
       // This projection never reads descriptions, run payloads, or recovery details.
@@ -8305,10 +8391,7 @@ export function issueService(db: Db) {
         });
       }
 
-      const conditions = [
-        eq(issues.companyId, companyId),
-        visibleIssueCondition(),
-      ];
+      const conditions = issueListVisibilityConditions(companyId, filters);
       if (filters?.issueIds) {
         if (filters.issueIds.length === 0) return [];
         conditions.push(inArray(issues.id, filters.issueIds));
@@ -8335,17 +8418,6 @@ export function issueService(db: Db) {
         ? sql<boolean>`NOT (${inboxVisibleForUserCondition(companyId, inboxArchive.userId)})`
         : undefined;
       if (inboxArchive?.mode === "archived" && archivedCondition) conditions.push(archivedCondition);
-      const { scopes, condition: scopeCondition } = surfaceScopeCondition({ ...filters, companyId });
-      if (scopeCondition) conditions.push(scopeCondition);
-      // Explicit child navigation includes waiting chat tasks, just like
-      // readable-child counts. Ambient lists still omit idle conversations.
-      if (!filters?.q?.trim() && !filters?.issueIds && filters?.channelIds === undefined && !scopes.includes("channel") && !scopes.includes("chat") && !filters?.parentId && !filters?.parentIds && !filters?.descendantOf && !filters?.touchedByUserId && !filters?.unreadForUserId && !filters?.inboxArchivedByUserId && inboxArchive?.mode !== "archived") {
-        conditions.push(nonIdleSlackIssueCondition());
-      }
-      if (filters?.afterId) conditions.push(gt(issues.id, filters.afterId));
-      if (filters?.readCondition) conditions.push(filters.readCondition);
-      const creationCondition = creationVisibilityCondition(companyId, filters);
-      if (creationCondition) conditions.push(creationCondition);
       const assigneeAgentFilter = parseIssueAssigneeAgentFilter(
         filters?.assigneeAgentId,
       );
@@ -8398,11 +8470,6 @@ export function issueService(db: Db) {
           )
         `);
       }
-      const lowTrustCondition = lowTrustBoundaryIssueCondition(
-        companyId,
-        filters?.lowTrustBoundary,
-      );
-      if (lowTrustCondition) conditions.push(lowTrustCondition);
       const displayStatuses = parseStatusFilter(filters?.displayStatus);
       if (displayStatuses.length) conditions.push(inArray(issueDisplayStatusSql(), displayStatuses));
       const statuses = parseStatusFilter(filters?.status);
@@ -8462,9 +8529,6 @@ export function issueService(db: Db) {
         conditions.push(
           hasPlanDocumentCondition(companyId, filters.hasPlanDocument),
         );
-      }
-      if (!shouldIncludePluginOperationIssues(filters)) {
-        conditions.push(nonPluginOperationIssueCondition());
       }
       if (filters?.labelId) {
         const labeledIssueIds = await db
@@ -8571,7 +8635,7 @@ export function issueService(db: Db) {
         // the rows are put back into the phase 1 order below.
         ? searchedSource.where(and(
           eq(issues.companyId, companyId),
-          inArray(issues.id, pageIds),
+          sql`${issues.id} = ANY(${sql.param(pageIds)}::uuid[])`,
           visibleIssueCondition(),
           filters?.readCondition,
         ))
@@ -8600,7 +8664,7 @@ export function issueService(db: Db) {
         withLabels,
         runMap,
         statsRows,
-        readRows,
+        _readStatsPlaceholder,
         lastActivityRows,
         archiveRows,
         activeArchiveIds,
@@ -8623,9 +8687,12 @@ export function issueService(db: Db) {
               }),
             )
           : Promise.resolve([]),
+        // `myLastReadAt` is projected directly from `userCommentStatsForIssues`'s
+        // `LEFT JOIN issue_read_states`, eliminating a duplicate round trip while
+        // preserving the `read_stats` timing phase.
         contextUserId
-          ? timePhase("read_stats", () => userReadStatsForIssues(db, companyId, contextUserId, issueIds))
-          : Promise.resolve([]),
+          ? timePhase("read_stats", async () => undefined)
+          : Promise.resolve(undefined),
         timePhase("last_activity", async () =>
           precomputedLastActivity
             ? issueIds.map((issueId) => ({
@@ -8636,7 +8703,15 @@ export function issueService(db: Db) {
             : lastActivityStatsForIssues(db, companyId, issueIds),
         ),
         contextUserId
-          ? timePhase("archives", () => inboxArchiveRowsForIssues(db, companyId, contextUserId, issueIds))
+          ? timePhase("archives", () => {
+              const archiveTargetIds =
+                candidateSelection?.archivedIssueIds != null &&
+                contextUserId === inboxArchivedByUserId
+                  ? candidateSelection.archivedIssueIds
+                  : issueIds;
+              if (archiveTargetIds.length === 0) return Promise.resolve([]);
+              return inboxArchiveRowsForIssues(db, companyId, contextUserId, archiveTargetIds);
+            })
           : Promise.resolve([]),
         inboxArchive?.mode === "include" && archivedCondition
           ? timePhase("active_archives", async () => {
@@ -8723,10 +8798,6 @@ export function issueService(db: Db) {
         });
       }
 
-      const readByIssueId = new Map(
-        readRows.map((row) => [row.issueId, row.myLastReadAt]),
-      );
-
       return withRuns.map((row) => {
         const activity = lastActivityByIssueId.get(row.id);
         const lastActivityAt =
@@ -8735,6 +8806,7 @@ export function issueService(db: Db) {
             activity?.latestCommentAt ?? null,
             activity?.latestLogAt ?? null,
           ) ?? row.updatedAt;
+        const userStats = statsByIssueId.get(row.id);
         return {
           ...row,
           ...archiveFields(row.id),
@@ -8766,12 +8838,10 @@ export function issueService(db: Db) {
               }
             : {}),
           ...deriveIssueUserContext(row, contextUserId, {
-            isUnreadForMe: statsByIssueId.get(row.id)?.isUnreadForMe ?? false,
-            myLastCommentAt:
-              statsByIssueId.get(row.id)?.myLastCommentAt ?? null,
-            myLastReadAt: readByIssueId.get(row.id) ?? null,
-            lastExternalCommentAt:
-              statsByIssueId.get(row.id)?.lastExternalCommentAt ?? null,
+            isUnreadForMe: userStats?.isUnreadForMe ?? false,
+            myLastCommentAt: userStats?.myLastCommentAt ?? null,
+            myLastReadAt: userStats?.myLastReadAt ?? null,
+            lastExternalCommentAt: userStats?.lastExternalCommentAt ?? null,
           }),
         };
       });
@@ -10462,6 +10532,10 @@ export function issueService(db: Db) {
       const titleNeedsGeneration = !explicitTitle;
       // A prompt prefix is not a task identity: distinct requests can share it.
       const deduplicateByTitle = allowDuplicate === false && !titleNeedsGeneration;
+      resolvedTitle = await secretSafeTaskTitle(dbOrTx as Db, {
+        companyId, title: resolvedTitle, issueId: requestedParentId,
+        runIds: [actorRunId, issueData.originRunId],
+      });
       issueData.title = resolvedTitle;
       const isolatedWorkspacesEnabled = (
         await instanceSettings.getExperimental()
@@ -11679,6 +11753,12 @@ export function issueService(db: Db) {
       }
       // An explicit edit claims the title, even if it keeps the same text.
       if (issueData.title !== undefined) issueData.titleNeedsGeneration = false;
+      if (typeof issueData.title === "string" && issueData.title !== existing.title) {
+        issueData.title = await secretSafeTaskTitle(dbOrTx as Db, {
+          companyId: existing.companyId, title: issueData.title, issueId: existing.id,
+          runIds: [actorRunId],
+        });
+      }
       if (
         issueData.assigneeAgentId !== undefined &&
         issueData.assigneeAgentId !== existing.assigneeAgentId
