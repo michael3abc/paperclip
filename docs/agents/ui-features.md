@@ -82,6 +82,21 @@ see it. The dialog and the tab share `TaskBrowserViewer` and one status query
   `KEYBOARD_SHORTCUT_TEXT_INPUT_SELECTOR`; keystrokes there never trigger task or
   inbox shortcuts, including while view-only.
 
+### Linux Chrome (HOM-1171)
+
+With the instance personal profile configured, **Linux Chrome** stays in the
+task and Agent Chat resource menu for eligible signed-in admins. It opens the
+named consent profile only on explicit selection while idle or on **開啟 Linux
+Chrome** in the restored tab. An existing session attaches without an open
+request. The singleton tab uses the **Linux Chrome** label for that profile.
+An automation session keeps the existing **瀏覽器** entry.
+
+If a different task in this company holds the profile, the same tab attaches to
+that task through its current viewer authorization and links to its
+`#task-browser` tab. The companion retains the current controller. Closing a
+tab disconnects the viewer. Closing the browser releases the session but keeps
+the named profile and its consent marker for the next open.
+
 ### Keypad and paste (HOM-411, Owner 2026-12-09)
 
 The companion's x11vnc resolves keysyms against the remote X keymap, where

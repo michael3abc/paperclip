@@ -14,18 +14,24 @@ are `Cache-Control: no-store`; session company/task mismatches appear absent.
 
 | Method/path | Contract |
 | --- | --- |
-| `GET /api/issues/:id/browser-session` | `{configured, session}`; absent configuration returns `{configured:false,session:null}`. Session exposes `id`, `state`, `control:{mode,isMe,since}`, `takeoverRequest:{reason,at}\|null`, `createdAt`, `pageTitle`. No controller user ID, profile, CDP endpoint or credential. |
+| `GET /api/issues/:id/browser-session` | `{configured, session, personalProfile}`. The session also exposes `profile` (nullable) and `consent` (boolean). `personalProfile` is null when disabled, otherwise `{name, holder}`. The nullable holder is another task with that profile in this company, projected as `{issueId, identifier, title, state}`. The current task's own session never becomes its holder. |
+| `POST /api/issues/:id/browser-session` | Strict `{}`. Opens or reuses the configured named profile in consent mode, returns the status above, and audits `task_browser.open`. Returns 404 without the personal profile setting. A successful open leaves controller ownership as observed in the companion. |
 | `POST /api/issues/:id/browser-session/viewer-ticket` | `{ticket,wsPath,expiresAt}` for the current ready session; memory-only ticket binds task/session/user, expires in 60 seconds and is consumed once. |
 | `POST /api/issues/:id/browser-session/control` | Strict `{mode:"human"\|"agent"}`. Server supplies user identity; returns `{ok:true}` and audits takeover/release. |
 | `DELETE /api/issues/:id/browser-session` | Closes the session, invalidates pending tickets, audits close; returns `{ok:true}`. |
 | `WS /api/issues/:id/browser-session/vnc?ticket=…` | Same-origin cookie-authenticated binary RFB proxy. Rechecks admin, membership and the same ready session before upgrade. Expired/reused/cross-task/wrong-user tickets and replaced/closed sessions are refused. Plain HTTP returns 426. |
 | `GET /api/task-browser/novnc/*path` | Human cookie instance-admin only; proxies allowlisted `core/` and `vendor/` JavaScript/CSS modules without domain data. |
 
-Other endpoints return 404 when the feature is disabled; a session that is not
+Controller user IDs, CDP endpoints and credentials stay private. Open errors
+include `code`: 409 for `profile_in_use`, `session_mode_conflict`,
+`automation_profile`, `consent_profile` or `session_closing`, 429 for
+`session_limit`, 503 for `service_stopping`, and 502 with an explicit unsupported
+service message for `forbidden_role`. `profile_in_use` includes `details.holder`
+when resolved in the current company. Other endpoints return 404 when the feature is disabled. A session that is not
 ready returns 409 when viewing or changing control. The companion enforces input
 ownership independently of noVNC `viewOnly`. Both WS peers close on disconnect;
 30-second ping/pong keeps idle connections alive. HTTP calls have a ten-second
-deadline, no redirect and no automatic retry. Configuration is documented in
+deadline, except the 45-second open. Requests allow no redirects or automatic retries. Configuration is documented in
 `doc/instance-configuration.md`; UI behavior in `docs/agents/ui-features.md`.
 
 ## Onboarding chat

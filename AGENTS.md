@@ -328,6 +328,13 @@ user owns input. Never auto-take another human's control or replay into a replac
 viewer. Keep controls wrapped within narrow panels. See `docs/agents/ui-features.md`
 (HOM-1106).
 
+HOM-1171: the optional named personal consent profile stays in the task and
+Agent Chat resource menu. Only explicit Linux Chrome selection while idle or
+its open button may create a session. Restored tabs and holder links only
+attach through existing per-task viewer authorization. Keep the holder
+projection company-scoped and preserve controller ownership on open and attach.
+See `docs/api/issues.md` and `doc/instance-configuration.md`.
+
 Conversation Tasks includes TODO (HOM-1103 / HOM-411 prototype; Owner 2026-12-09):
 keep PROGRESS, NEEDS YOU, WORKING, TODO and RECENTLY FINISHED in order with one shared
 uppercase heading style, no GOAL card, reuse TODO mutations and one live-work query
