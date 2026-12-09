@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
-import { TaskTodoPanel } from "./TaskTodoPanel";
+import { TaskTodoPanel, type TodoPanelSections } from "./TaskTodoPanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mocks = vi.hoisted(() => ({ getDocument: vi.fn(), get: vi.fn(), addComment: vi.fn() }));
@@ -44,37 +44,48 @@ afterEach(async () => {
   if (root) await act(async () => root!.unmount());
   container?.remove(); root = undefined; vi.clearAllMocks(); vi.useRealTimers();
 });
+// The conversation Tasks tab lays the sections out; here each waiting item keeps the task it waits on.
+const renderAll = (sections: TodoPanelSections) => <>
+  {sections.notice}{sections.needsYou}
+  {sections.workingItems.map(({ item, task, details }) => (
+    <div key={item.id} data-testid={`working-item-${item.id}`} data-task={task.identifier} data-status={task.status}>{details}</div>
+  ))}
+  {sections.todo}{sections.finished}
+</>;
 // The document loads first, then the linked tasks: let a few macrotasks pass.
 const settle = () => act(async () => { for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); });
 async function render() {
   container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  await act(async () => { root!.render(<QueryClientProvider client={client}><TaskTodoPanel issue={{ id: "chat-1" }} /></QueryClientProvider>); });
+  await act(async () => { root!.render(<QueryClientProvider client={client}><TaskTodoPanel issue={{ id: "chat-1" }} renderSections={renderAll} /></QueryClientProvider>); });
   await settle();
 }
 const text = (selector: string) => container.querySelector(selector)?.textContent ?? "";
 const button = (label: string, within: ParentNode = container) => Array.from(within.querySelectorAll("button")).find((node) => node.textContent?.trim() === label);
 
 describe("TaskTodoPanel", () => {
-  it("shows the goal, progress, what needs the Owner, the open items with live task status, and recent results", async () => {
+  it("shows what needs the Owner, the open items with live task status and recent results, but not the goal", async () => {
     mocks.getDocument.mockResolvedValue({ id: "doc", key: "todo", body: todoBody(ITEMS), updatedAt: ago(5) });
     await render();
     expect(mocks.getDocument).toHaveBeenCalledWith("chat-1", "todo");
-    expect(text('[aria-label="Goal"]')).toContain("回答論文兩個主問題");
-    expect(text('[aria-label="Goal"]')).toContain("Stop when 配方定案");
-    // 11 items were ever created; 4 are still open (3 to do, 1 for the Owner).
-    expect(text('[data-testid="todo-progress"]')).toContain("7/11");
+    // The goal stays in the document for the agent; the Tasks tab does not show it (Owner 2026-12-09).
+    expect(container.querySelector('[aria-label="Goal"]')).toBeNull();
+    expect(container.querySelector('[data-testid="todo-progress"]')).toBeNull();
+    expect(container.textContent).not.toContain("回答論文兩個主問題");
     expect(text('[data-testid="todo-owner"]')).toContain("確認是否對外投稿");
-    // The item whose task is still running waits; the first one without a running task is next.
-    expect(container.querySelector('[data-testid="todo-open-3"]')?.getAttribute("data-state")).toBe("waiting");
+    // The item whose task is still running moves to WORKING with that task; the first one without a running task is next.
+    expect(container.querySelector('[data-testid="todo-open-3"]')).toBeNull();
+    expect(container.querySelector('[data-testid="working-item-3"]')?.getAttribute("data-task")).toBe("HOM-389");
+    expect(container.querySelector('[data-testid="working-item-3"]')?.getAttribute("data-status")).toBe("in_progress");
     expect(container.querySelector('[data-testid="todo-open-4"]')?.getAttribute("data-state")).toBe("next");
     expect(container.querySelector('[data-testid="todo-open-6"]')?.getAttribute("data-state")).toBe("queued");
+    expect(text('[aria-label="To do"] h3')).toBe("TODO2");
     // Item text goes to the app's markdown renderer unchanged, so links and task identifiers in it are clickable.
-    expect(text('[data-testid="todo-open-3"] [data-testid="markdown"]')).toBe("[HOM-389](/HOM/issues/HOM-389) aux 出來後照分岔表執行");
+    expect(text('[data-testid="todo-working-3"] [data-testid="markdown"]')).toBe("[HOM-389](/HOM/issues/HOM-389) aux 出來後照分岔表執行");
     expect(text('[data-testid="todo-finished-2"]')).toContain("釋放 746 GiB");
     // The text of item 3 already names HOM-389 (that mention is the link), so there is no extra chip. Item 6 does not
     // name its task: it gets a chip that opens like a row of the Tasks list, in a new tab without a hover preview.
-    expect(container.querySelector('[data-testid="todo-open-3"] a')).toBeNull();
+    expect(container.querySelector('[data-testid="todo-working-3"] a')).toBeNull();
     const chip = container.querySelector('[data-testid="todo-open-6"] a');
     expect(chip?.getAttribute("href")).toBe("/issues/HOM-390");
     expect(chip?.getAttribute("target")).toBe("_blank");
@@ -82,7 +93,6 @@ describe("TaskTodoPanel", () => {
     expect(text('[data-testid="todo-open-4"]')).toContain("Next");
     // Markers are the task-list status glyphs: the linked task's own status, a plain to-do without one.
     const glyph = (testId: string) => container.querySelector(`[data-testid="${testId}"] svg[role="img"]`)?.getAttribute("aria-label");
-    expect(glyph("todo-open-3")).toBe("In Progress");
     expect(glyph("todo-open-4")).toBe("Todo");
     // Its task is done, but the item itself is still open: a plain to-do, with the task's status on the chip.
     expect(glyph("todo-open-6")).toBe("Todo");
@@ -101,7 +111,7 @@ describe("TaskTodoPanel", () => {
     mocks.getDocument.mockResolvedValue({ id: "doc", key: "todo", body: todoBody(ITEMS), updatedAt: ago(5) });
     mocks.addComment.mockResolvedValue({ id: "comment-1" });
     await render();
-    const row = container.querySelector('[data-testid="todo-open-3"]')!;
+    const row = container.querySelector('[data-testid="todo-working-3"]')!;
     await act(async () => button("Cancel", row)!.click());
     expect(mocks.addComment).not.toHaveBeenCalled();
     expect(text('[aria-label="Cancel item 3"]')).toContain("It stops HOM-389 behind it");
@@ -223,7 +233,7 @@ describe("TaskTodoPanel", () => {
     await act(async () => { root?.unmount(); });
     container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
     client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    await act(async () => { root!.render(<QueryClientProvider client={client}><TaskTodoPanel issue={{ id: "chat-1", identifier: "HOM-265" }} /></QueryClientProvider>); });
+    await act(async () => { root!.render(<QueryClientProvider client={client}><TaskTodoPanel issue={{ id: "chat-1", identifier: "HOM-265" }} renderSections={renderAll} /></QueryClientProvider>); });
     await settle();
     expect(mocks.get).not.toHaveBeenCalled();
     expect(container.querySelector('[data-testid="todo-open-14"]')?.getAttribute("data-state")).toBe("next");
@@ -239,13 +249,14 @@ describe("TaskTodoPanel", () => {
     expect(container.querySelector('[data-testid="todo-open-8"] svg[role="img"]')?.getAttribute("aria-label")).toBe("Todo");
   });
 
-  it("shows a task in progress with the in-progress ring, also while its worker waits for a re-check", async () => {
+  it("moves an item to WORKING while its task is in progress, also while its worker waits for a re-check", async () => {
     mocks.get.mockResolvedValue({ id: "task-389", identifier: "HOM-389", title: "RL and aux", status: "in_progress", displayStatus: "monitoring" });
     mocks.getDocument.mockResolvedValue({ id: "doc", key: "todo", updatedAt: ago(1),
       body: todoBody([{ id: 7, text: "HOM-389：DPO 結果出來後判定", status: "open", task: "HOM-389" }]) });
     await render();
-    expect(container.querySelector('[data-testid="todo-open-7"]')?.getAttribute("data-state")).toBe("waiting");
-    expect(container.querySelector('[data-testid="todo-open-7"] svg[role="img"]')?.getAttribute("aria-label")).toBe("In Progress");
+    expect(container.querySelector('[data-testid="todo-open-7"]')).toBeNull();
+    expect(container.querySelector('[data-testid="working-item-7"]')?.getAttribute("data-status")).toBe("in_progress");
+    expect(text('[aria-label="To do"]')).toContain("Nothing open");
   });
 
   it("folds a long list and has plain empty states", async () => {
@@ -259,10 +270,11 @@ describe("TaskTodoPanel", () => {
     expect(container.querySelector('[data-testid="todo-owner"]')).toBeNull();
   });
 
-  it("says so when there is no TODO, and shows an earlier text TODO as text", async () => {
+  it("renders nothing when there is no TODO, and shows an earlier text TODO as text", async () => {
     mocks.getDocument.mockRejectedValue(new ApiError("Not found", 404, null));
     await render();
-    expect(text('[data-testid="todo-empty"]')).toContain("No TODO yet");
+    expect(container.querySelector('[data-testid="todo-empty"]')).toBeNull();
+    expect(container.textContent).toBe("");
     await act(async () => root!.unmount()); container.remove(); root = undefined;
     mocks.getDocument.mockResolvedValue({ id: "doc", key: "todo", body: "# 目標\n- [ ] 舊格式", updatedAt: ago(1) });
     await render();

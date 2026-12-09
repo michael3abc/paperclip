@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ThemeProvider } from "@/context/ThemeContext";
 import { queryKeys } from "@/lib/queryKeys";
-import { TaskTodoPanel } from "./TaskTodoPanel";
+import { TaskTodoPanel, type TodoPanelSections } from "./TaskTodoPanel";
 
 // The real markdown renderer, to pin what an item's text turns into: links and task identifiers must be clickable.
 vi.mock("@/lib/router", () => ({
@@ -18,6 +18,9 @@ vi.mock("@/api/issues", () => ({ issuesApi: { get: vi.fn(), getDocument: vi.fn()
 vi.mock("@/context/CompanyContext", () => ({ useOptionalCompany: () => null }));
 
 const line = (value: unknown) => JSON.stringify(value);
+const renderAll = (sections: TodoPanelSections) => <>
+  {sections.notice}{sections.needsYou}{sections.workingItems.map(({ details }) => details)}{sections.todo}{sections.finished}
+</>;
 
 describe("TaskTodoPanel item text", () => {
   it("renders links and task identifiers in item text as links", () => {
@@ -31,13 +34,14 @@ describe("TaskTodoPanel item text", () => {
     client.setQueryData([...queryKeys.issues.documents("chat-1"), "todo"], { id: "doc", key: "todo", body, updatedAt: new Date() });
     client.setQueryData(queryKeys.issues.detail("SHO-93"), { id: "t93", identifier: "SHO-93", title: "Rule 2", status: "in_progress" });
     const html = renderToStaticMarkup(
-      <QueryClientProvider client={client}><ThemeProvider><TaskTodoPanel issue={{ id: "chat-1", identifier: "SHO-12" }} /></ThemeProvider></QueryClientProvider>,
+      <QueryClientProvider client={client}><ThemeProvider><TaskTodoPanel issue={{ id: "chat-1", identifier: "SHO-12" }} renderSections={renderAll} /></ThemeProvider></QueryClientProvider>,
     );
     const hrefs = [...html.matchAll(/<a [^>]*href="([^"]+)"/g)].map((match) => match[1]);
     // The GUI address is a real link, and it does not swallow the full-width bracket that follows it.
     expect(hrefs).toContain("http://127.0.0.1:8931/");
     // Bare identifiers in text and notes link to their task; an explicit markdown link keeps its target. Both items
-    // name SHO-93 themselves, so that mention is the only link to it (no separate chip).
+    // name SHO-93 themselves, so that mention is the only link to it (no separate chip). Item 6 waits on its running
+    // task, so its text is rendered with the WORKING card.
     expect(hrefs.filter((href) => href === "/issues/SHO-93")).toHaveLength(2);
     expect(html).not.toContain('target="_blank" rel="noreferrer"');
     expect(hrefs).toContain("/SHO/issues/SHO-91");

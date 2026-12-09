@@ -23,7 +23,10 @@ vi.mock("@/components/chat/MainAgentLiveWorkPanel", () => ({ MainAgentLiveWorkPa
   working: fixture.active ? <div>Now main agent<ul aria-label="Subagents"><li>Subagent audit</li></ul></div> : null,
   finished: fixture.active ? null : <div>Last run</div>,
 }) }));
-vi.mock("@/components/task-progress/TaskProgressPanel", () => ({ TaskProgressPanel: ({ emptyContent }: { emptyContent: ReactNode }) => fixture.progress ? <div>Live progress</div> : emptyContent }));
+vi.mock("@/components/task-progress/TaskProgressPanel", () => ({
+  TaskProgressPanel: () => fixture.progress ? <div data-testid="progress-panel">Live progress</div> : null,
+  useActiveIssueProgress: () => ({ pending: false, active: fixture.progress }),
+}));
 
 const now = new Date("2026-12-08T00:00:00Z");
 const items = [
@@ -65,18 +68,27 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); client.clear(); vi.clearAllMocks(); vi.useRealTimers(); });
 
 describe("ConversationTasksTodoPanel", () => {
-  it("orders the five blocks, deduplicates both working sources and preserves each TODO cancel control", async () => {
+  it("puts Progress first, omits the goal, deduplicates both working sources and preserves each TODO cancel control", async () => {
     fixture.active = true; fixture.progress = true;
     await render();
-    expect([...host.querySelector('[data-testid="conversation-tasks-todo"]')!.children].filter(node => node.tagName === "SECTION").map(node => node.getAttribute("aria-label")))
-      .toEqual(["Goal", "Needs you", "Working", "To do", "Finished earlier"]);
+    const panel = host.querySelector('[data-testid="conversation-tasks-todo"]')!;
+    expect(panel.firstElementChild?.getAttribute("data-testid")).toBe("progress-panel");
+    expect([...panel.children].filter(node => node.tagName === "SECTION").map(node => node.getAttribute("aria-label")))
+      .toEqual(["Needs you", "Working", "To do", "Finished earlier"]);
+    expect(host.querySelector('[aria-label="Goal"]')).toBeNull();
+    expect(host.textContent).not.toContain("Deliver the prototype");
     const cards = [...working().querySelectorAll('[data-testid="conversation-working-task"]')];
     expect(cards.map(card => card.querySelector("a")?.getAttribute("href"))).toEqual(["/issues/HOM-2", "/issues/HOM-1"]);
     expect(cards[1].textContent).toContain("Review the blocked task");
     expect(cards[1].textContent).toContain("Second reference to blocked work");
     expect(cards[1].querySelectorAll("button")).toHaveLength(2);
     expect(working().textContent?.indexOf("Now main agent")).toBeLessThan(working().textContent!.indexOf("Task 2"));
-    expect(working().textContent?.indexOf("Live progress")).toBeGreaterThan(working().textContent!.indexOf("Task 1"));
+    expect(working().textContent).not.toContain("Live progress");
+    expect(working().textContent).not.toContain("Nothing running right now.");
+    expect(cards[0].querySelector('svg[role="img"]')?.getAttribute("aria-label")).toBe("In Progress");
+    expect(cards[0].querySelector('svg[role="img"]')?.getAttribute("class")).toContain("animate-spin");
+    expect(cards[1].querySelector('svg[role="img"]')?.getAttribute("aria-label")).toBe("Blocked");
+    expect(cards[1].querySelector('svg[role="img"]')?.getAttribute("class")).not.toContain("animate-spin");
     expect(host.querySelector('[data-testid="todo-open-1"]')).toBeNull();
     expect(host.querySelector('[data-testid="todo-open-2"]')?.textContent).toContain("Next");
     expect(host.querySelector('[data-testid="todo-open-7"]')).not.toBeNull();
@@ -84,6 +96,31 @@ describe("ConversationTasksTodoPanel", () => {
     expect(finished().querySelector('[data-testid="todo-earlier"]')?.hasAttribute("open")).toBe(false);
     expect(finished().querySelector('[data-testid="agent-task-list"]')?.hasAttribute("open")).toBe(false);
     expect(finished().textContent).toContain("Searchable conversation tasks");
+  });
+
+  it.each([
+    ["todo", "Working (Todo)", true, {}],
+    ["in_progress", "Working (Monitoring)", true, { displayStatus: "monitoring" }],
+    ["in_review", "In Review", false, {}],
+    ["in_review", "Idle", false, { externalConversationState: "waiting" }],
+    ["blocked", "Blocked", false, {}],
+  ])("shows a %s task in WORKING as %s (spinner=%s)", async (status, label, spins, extra) => {
+    fixture.handoffs = [];
+    fixture.get.mockImplementation(async (ref: string) => ref === "HOM-3" ? { ...handoff(3, "done"), id: "task-3" } : { ...handoff(1, status), ...extra, id: "task-1" });
+    await render();
+    const cards = [...working().querySelectorAll('[data-testid="conversation-working-task"]')];
+    expect(cards).toHaveLength(1);
+    const icon = cards[0].querySelector('svg[role="img"]')!;
+    expect(icon.getAttribute("aria-label")).toBe(label);
+    expect(icon.getAttribute("class")?.includes("animate-spin")).toBe(spins);
+  });
+
+  it("does not claim an empty WORKING while a progress track is live", async () => {
+    fixture.getDocument.mockRejectedValue(new ApiError("Not found", 404, null));
+    fixture.handoffs = []; fixture.progress = true;
+    await render();
+    expect(host.querySelector('[data-testid="conversation-tasks-todo"]')!.firstElementChild?.textContent).toBe("Live progress");
+    expect(working().textContent).not.toContain("Nothing running right now.");
   });
 
   it.each([true, false])("places idle Last run first in history without requiring a TODO document (coordinator=%s)", async coordinator => {

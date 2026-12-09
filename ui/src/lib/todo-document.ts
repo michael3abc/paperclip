@@ -237,7 +237,7 @@ export function storedTodoDocument(key: string | null | undefined, body: string 
  * Read-only markdown for the generic Documents list. Issue documents only have the `markdown` format, so the adapter
  * stores the JSONL under it; showing that body as markdown would run the records together, and editing it there could
  * break the helper's store. This renders the same records as a checklist instead (ids kept, so "#3" matches
- * `todo check 3`), in the order of the TODO tab.
+ * `todo check 3`), in the order of the conversation Tasks tab.
  */
 export function todoDocumentMarkdown(document: TodoDocument): string {
   const view = todoView(document, Number.POSITIVE_INFINITY);

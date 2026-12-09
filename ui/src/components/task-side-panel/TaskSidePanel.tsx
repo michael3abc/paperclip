@@ -106,7 +106,6 @@ import {
   taskPanelSkillTab,
   taskPanelSubtasksTab,
   taskPanelTerminalTab,
-  taskPanelTodoTab,
   taskPanelProgressTab,
   taskPanelWorkspaceFileTab,
   writeTaskSidePanelState,
@@ -119,7 +118,6 @@ import { TaskWorkspaceFilePanel } from "./TaskWorkspaceFilePanel";
 import { TaskSkillPanel } from "./TaskSkillPanel";
 import { TaskTerminalPanel } from "./TaskTerminalPanel";
 import { TaskProgressPanel } from "../task-progress/TaskProgressPanel";
-import { TaskTodoPanel } from "./TaskTodoPanel";
 
 export interface TaskSidePanelProps {
   issue: Issue;
@@ -369,10 +367,12 @@ function TaskSidePanelForScope({
       : restored?.tabs ?? (conversationAgentId
       ? [taskPanelAgentTasksTab()]
       : issue.conversationAgentId ? [taskPanelArtifactsTab()] : [taskPanelPropertiesTab()]);
-    // Retire saved TODO tabs in conversations, keeping one Tasks tab and its selection.
-    if (conversationAgentId) {
+    // The TODO tab is retired (Owner 2026-12-09): a saved one becomes the Tasks tab in a conversation and the
+    // read-only TODO document elsewhere, keeping one tab and its selection.
+    const retiredTodoTab = () => conversationAgentId ? taskPanelAgentTasksTab() : taskPanelDocumentTab(TODO_DOCUMENT_KEY, "TODO");
+    if (tabs.some(tab => tab.payload.kind === "todo")) {
       const seen = new Set<string>();
-      tabs = tabs.map(tab => tab.payload.kind === "todo" ? taskPanelAgentTasksTab() : tab)
+      tabs = tabs.map(tab => tab.payload.kind === "todo" ? retiredTodoTab() : tab)
         .filter(tab => {
           if (seen.has(tab.id)) return false;
           seen.add(tab.id);
@@ -397,7 +397,7 @@ function TaskSidePanelForScope({
     } else if (!coordinatorWorkspaceEnabled && !subtasksDismissedRef.current) {
       tabs = insertSubtasksAfterProperties(tabs);
     }
-    const requestedActive = conversationAgentId && restored?.activeTabId === "todo" ? "agent-tasks" : restored?.activeTabId ?? "properties";
+    const requestedActive = restored?.activeTabId === "todo" ? retiredTodoTab().id : restored?.activeTabId ?? "properties";
     return {
       tabs,
       activeTabId: tabs.some((tab) => tab.id === requestedActive)
@@ -734,15 +734,12 @@ function TaskSidePanelForScope({
   }), [controller.tabs, documentByKey, taskCount, taskLabel, tasksTab, browsersQuery.data, issue.id, taskBrowserTakeover]);
 
   const launcherSections = useMemo<SidePanelLauncherSection[]>(() => {
-    const todoLauncherItem: SidePanelLauncherItem = { id: "todo", label: "TODO", description: "This agent's goal and checklist", icon: <ListTodo />, alreadyOpen: controller.tabs.some((tab) => tab.id === "todo") };
     const primary: SidePanelLauncherItem[] = conversationAgentId ? [
-      { id: "agent-tasks", label: "Tasks", description: "Goal, needs you, working, to do and finished", icon: <ListChecks />, alreadyOpen: controller.tabs.some((tab) => tab.id === "agent-tasks") },
+      { id: "agent-tasks", label: "Tasks", description: "Progress, needs you, working, TODO and finished", icon: <ListChecks />, alreadyOpen: controller.tabs.some((tab) => tab.id === "agent-tasks") },
       { id: "artifacts", label: "Artifacts", description: "Files this agent produced", icon: <Box />, alreadyOpen: controller.tabs.some((tab) => tab.id === "artifacts") },
       { id: "properties", label: "Properties", icon: <SlidersHorizontal />, alreadyOpen: controller.tabs.some((tab) => tab.id === "properties") },
     ] : [
       { id: "properties", label: "Properties", icon: <SlidersHorizontal />, alreadyOpen: controller.tabs.some((tab) => tab.id === "properties") },
-      // A standalone task offers TODO once its agent has written one.
-      ...(documents.some((document) => document.key === TODO_DOCUMENT_KEY) ? [todoLauncherItem] : []),
       ...(subtasksAvailable ? [{ id: "subtasks", label: taskLabel, description: tasksTab?.hasError ? "Could not load all tasks" : `${taskCount} total`, icon: <ListTree />, alreadyOpen: controller.tabs.some((tab) => tab.id === "subtasks") }] : []),
       { id: "artifacts", label: "Artifacts", icon: <Box />, alreadyOpen: controller.tabs.some((tab) => tab.id === "artifacts") },
     ];
@@ -778,7 +775,8 @@ function TaskSidePanelForScope({
         alreadyOpen: controller.tabs.some((tab) => tab.id === "document:plan"),
       }] : []),
       ...documents
-        .filter((document) => document.key !== "plan" && document.key !== TODO_DOCUMENT_KEY && document.key !== PROGRESS_DOCUMENT_KEY && !isArtifactReviewDocumentKey(document.key))
+        // A conversation shows its TODO inside Tasks; a standalone task lists it as a read-only document.
+        .filter((document) => document.key !== "plan" && !(conversationAgentId && document.key === TODO_DOCUMENT_KEY) && document.key !== PROGRESS_DOCUMENT_KEY && !isArtifactReviewDocumentKey(document.key))
         .sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime())
         .map((document) => ({
           id: `document:${document.key}`,
@@ -849,7 +847,6 @@ function TaskSidePanelForScope({
     else if (item.id === "artifacts") controller.openTab(taskPanelArtifactsTab());
     else if (item.id === "agent-tasks") controller.openTab(taskPanelAgentTasksTab());
     else if (item.id === "progress") controller.openTab(taskPanelProgressTab());
-    else if (item.id === "todo") controller.openTab(conversationAgentId ? taskPanelAgentTasksTab() : taskPanelTodoTab());
     else if (item.id === "files") {
       controller.openTab(taskPanelFilesTab());
       viewer.openBrowse();
@@ -975,10 +972,13 @@ function TaskSidePanelForScope({
     );
   } else if (activeTab.payload.kind === "progress") {
     content = <TaskProgressPanel issueRef={issue.id} />;
-  } else if (activeTab.payload.kind === "todo" || activeTab.payload.kind === "agent-tasks") {
+  } else if (activeTab.payload.kind === "agent-tasks") {
     content = conversationAgentId
       ? <ConversationTasksTodoPanel issue={issue} agentId={conversationAgentId} coordinatorWorkspaceEnabled={coordinatorWorkspaceEnabled} />
-      : activeTab.payload.kind === "todo" ? <TaskTodoPanel issue={issue} /> : null;
+      : null;
+  } else if (activeTab.payload.kind === "todo") {
+    // Retired tab kind (Owner 2026-12-09): restored state replaces it before render, so nothing opens it.
+    content = null;
   } else if (activeTab.payload.kind === "artifacts" && conversationAgentId) {
     content = (
       <div className="space-y-4">

@@ -6,11 +6,12 @@ import type { SuggestTasksInteraction } from "@/lib/issue-thread-interactions";
 import { issuesApi } from "@/api/issues";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link } from "@/lib/router";
+import { StatusGlyph } from "@/components/StatusGlyph";
 import { StatusIcon } from "@/components/StatusIcon";
 import { CoordinatorRelativeTime } from "./CoordinatorRelativeTime";
 import { useCoordinatorWorkspaceEnabled } from "@/hooks/useCoordinatorWorkspaceEnabled";
 import { runtimeIdentityLabel } from "@/lib/main-agent-work";
-import { taskStatusIconProps } from "@/lib/task-status-presentation";
+import { resolveTaskStatusPresentation, taskStatusIconProps } from "@/lib/task-status-presentation";
 
 // Presentation-only memory. It contains no task text or authority, and prevents
 // revisiting a conversation from replaying its task-creation celebration.
@@ -120,15 +121,29 @@ export function CoordinatorTaskMotion({
 }
 
 
+// Statuses that still need their own glyph inside WORKING: they wait on someone, so a spinner would misstate them.
+const WORKING_KEEPS_GLYPH = new Set(["blocked", "in_queue", "in_review", "idle"]);
+
+function WorkingTaskIcon({ task }: { task: Parameters<typeof taskStatusIconProps>[0] }) {
+  const presentation = resolveTaskStatusPresentation(taskStatusIconProps(task));
+  if (WORKING_KEEPS_GLYPH.has(presentation.glyphStatus)) return <StatusIcon {...taskStatusIconProps(task)} size="lg" />;
+  const title = presentation.glyphStatus === "in_progress" ? presentation.ariaLabel : `Working (${presentation.ariaLabel})`;
+  return <StatusGlyph status="in_progress" size="lg" title={title} />;
+}
+
 /** A server-confirmed task identity. This is also shared by native create_task
- * handoffs, so both creation paths settle into the same card. */
-export function CoordinatorCreatedTaskLink({ task, createdAt }: {
+ * handoffs, so both creation paths settle into the same card. In the conversation
+ * WORKING section (`working`) the card shows the blue working spinner unless the
+ * task is waiting on someone. */
+export function CoordinatorCreatedTaskLink({ task, createdAt, working = false }: {
   createdAt?: Date | string | null;
+  working?: boolean;
   task: Pick<ConversationTaskHandoff, "issueId" | "identifier" | "title" | "runtimeIdentity"> & { status?: ConversationTaskHandoff["status"] }
     & Partial<Pick<IssueSummary, "displayStatus" | "externalConversationState" | "blockerAttention">>;
 }) {
   return <Link to={`/issues/${task.identifier ?? task.issueId}`} className="coordinator-created-task">
-    {task.status ? <StatusIcon {...taskStatusIconProps({ ...task, status: task.status })} size="lg" /> : <FileCheck2 className="size-5 shrink-0 text-muted-foreground" aria-label="Task created" />}
+    {task.status && working ? <WorkingTaskIcon task={{ ...task, status: task.status }} />
+      : task.status ? <StatusIcon {...taskStatusIconProps({ ...task, status: task.status })} size="lg" /> : <FileCheck2 className="size-5 shrink-0 text-muted-foreground" aria-label="Task created" />}
     <span className="min-w-0 flex-1">
       <span className="block truncate text-sm font-medium">{task.title}</span>
       <span className="block truncate text-xs text-muted-foreground"><span className="font-mono">{task.identifier ?? task.issueId}</span> · Created</span>

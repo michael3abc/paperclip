@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
-import { Hand, Target } from "lucide-react";
+import { Hand } from "lucide-react";
 import type { Issue } from "@paperclipai/shared";
 import { issuesApi } from "@/api/issues";
 import { MarkdownBody } from "@/components/MarkdownBody";
@@ -9,6 +9,7 @@ import { StatusIcon } from "@/components/StatusIcon";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useIssueTodoDocument } from "@/hooks/useIssueTodoDocument";
+import { SectionTitle } from "./SectionTitle";
 import { queryKeys } from "@/lib/queryKeys";
 import { Link } from "@/lib/router";
 import { createUuid } from "@/lib/uuid";
@@ -29,8 +30,9 @@ import {
 import { cn, relativeTime } from "@/lib/utils";
 
 /**
- * The conversation's TODO as the Owner reads it: the goal, what needs the Owner, the open items in order with the
- * live status of their tasks, and what finished recently. The agent owns the list; the actions here only post a
+ * The conversation's TODO as the Owner reads it inside the Tasks tab: what needs the Owner, the open items in order
+ * with the live status of their tasks, and what finished recently. The goal stays in the document for the agent and
+ * is not shown (Owner 2026-12-09); the standalone TODO tab is retired. The agent owns the list; the actions here only post a
  * comment in the conversation: asking the agent to cancel an item, or answering "Needs you" items. Answers are staged
  * on each item (approve / decline, or a picked option, plus an optional note) and sent together with one Submit.
  */
@@ -39,15 +41,6 @@ const LINKED_TASK_LIMIT = 12;
 const SETTLED_TASK_STATUSES = new Set(["done", "cancelled"]);
 type LinkedTask = Pick<Issue, "id" | "identifier" | "title" | "status"> & Partial<Pick<Issue, "blockerAttention">>;
 type OpenState = "next" | "waiting" | "queued";
-
-export function SectionTitle({ children, count, className }: { children: ReactNode; count?: number; className?: string }) {
-  return (
-    <h3 className={cn("flex items-center gap-1.5 text-xs font-medium uppercase tracking-(--tracking-caps) text-muted-foreground", className)}>
-      {children}
-      {count !== undefined && <span className="rounded-full bg-muted px-1.5 font-mono text-xs normal-case tracking-normal">{count}</span>}
-    </h3>
-  );
-}
 
 // Inside a row, a task link in the text keeps its link but not its own status glyph: the row's marker already
 // shows the status, the way a row of the Tasks list does.
@@ -122,7 +115,6 @@ function FinishedRow({ item }: { item: TodoItem }) {
 }
 
 export interface TodoPanelSections {
-  goal: ReactNode;
   needsYou: ReactNode;
   todo: ReactNode;
   finished: ReactNode;
@@ -132,8 +124,8 @@ export interface TodoPanelSections {
 
 export function TaskTodoPanel({ issue, renderSections }: {
   issue: Pick<Issue, "id"> & Partial<Pick<Issue, "identifier">>;
-  /** Conversation Tasks reuses the same document, linked reads and mutation state. */
-  renderSections?: (sections: TodoPanelSections) => ReactNode;
+  /** Conversation Tasks lays out these sections; this component owns the document, linked reads and mutations. */
+  renderSections: (sections: TodoPanelSections) => ReactNode;
 }) {
   const queryClient = useQueryClient();
   const todoQuery = useIssueTodoDocument(issue.id);
@@ -232,20 +224,10 @@ export function TaskTodoPanel({ issue, renderSections }: {
     return next;
   });
 
-  const renderNotice = (notice: ReactNode) => renderSections
-    ? renderSections({ goal: null, needsYou: null, todo: null, finished: null, notice, workingItems: [] })
-    : notice;
+  const renderNotice = (notice: ReactNode) => renderSections({ needsYou: null, todo: null, finished: null, notice, workingItems: [] });
   if (todoQuery.isPending) return renderNotice(<p role="status" className="text-sm text-muted-foreground">Loading TODO…</p>);
   if (todoQuery.isError) return renderNotice(<p role="alert" className="text-sm text-destructive">Could not load the TODO.</p>);
-  if (!document) {
-    if (renderSections) return renderNotice(null);
-    return renderNotice(
-      <div className="rounded-xl border border-dashed p-4 text-sm text-muted-foreground" data-testid="todo-empty">
-        <p className="font-medium text-foreground">No TODO yet</p>
-        <p className="mt-1">The agent writes its goal and checklist here when it takes on work.</p>
-      </div>
-    );
-  }
+  if (!document) return renderNotice(null);
   if (!parsed || !view) {
     return renderNotice(
       <div className="space-y-3" data-testid="todo-legacy">
@@ -296,35 +278,9 @@ export function TaskTodoPanel({ issue, renderSections }: {
       </div>
     </div>
   );
-  const waitingRows = renderSections ? openRows.filter(({ state }) => state === "waiting") : [];
-  const pendingRows = renderSections ? openRows.filter(({ state }) => state !== "waiting") : openRows;
+  const waitingRows = openRows.filter(({ state }) => state === "waiting");
+  const pendingRows = openRows.filter(({ state }) => state !== "waiting");
   const visibleOpen = showAllOpen ? pendingRows : pendingRows.slice(0, TODO_OPEN_VISIBLE);
-  const percent = view.created > 0 ? Math.round((view.closed / view.created) * 100) : 0;
-
-  const goal = (
-    <section aria-label="Goal" className="rounded-xl border bg-card p-3">
-      <div className="flex items-center justify-between gap-3">
-        <SectionTitle><Target className="h-3.5 w-3.5" />Goal</SectionTitle>
-        {view.created > 0 && (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground" data-testid="todo-progress">
-            <span className="font-mono">{view.closed}/{view.created}</span>
-            <span className="h-1.5 w-16 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin={0} aria-valuemax={view.created} aria-valuenow={view.closed}>
-              <span className="block h-full rounded-full bg-emerald-500" style={{ width: `${percent}%` }} />
-            </span>
-          </div>
-        )}
-      </div>
-      {parsed.goal
-        ? <ItemText value={parsed.goal} className="mt-2 font-medium" />
-        : <p className="mt-2 text-sm text-muted-foreground">The agent has not written a goal yet.</p>}
-      {parsed.stop && (
-        <p className="mt-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">
-          <span className="font-medium text-foreground/80">Stop when</span> {todoDisplayText(parsed.stop)}
-        </p>
-      )}
-      <p className="mt-2 text-xs text-muted-foreground">Updated {relativeTime(document.updatedAt)}</p>
-    </section>
-  );
   const needsYou = view.owner.length > 0 && (() => {
     const staged = view.owner
       .filter((item) => !ownerSent.has(item.id) && drafts.has(item.id))
@@ -424,7 +380,7 @@ export function TaskTodoPanel({ issue, renderSections }: {
 
   const todo = (
     <section aria-label="To do" className="space-y-2">
-      <SectionTitle count={pendingRows.length}>{renderSections ? "TODO" : "To do"}</SectionTitle>
+      <SectionTitle count={pendingRows.length}>TODO</SectionTitle>
       {pendingRows.length === 0 ? (
         <p className="rounded-xl border border-dashed px-3 py-3 text-sm text-muted-foreground">Nothing open. The agent picks the next direction from here.</p>
       ) : (
@@ -466,7 +422,7 @@ export function TaskTodoPanel({ issue, renderSections }: {
 
       {view.earlier.length > 0 && (
         <details className="group" data-testid="todo-earlier">
-          <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground hover:text-foreground">
+          <summary className="cursor-pointer select-none text-xs font-medium uppercase tracking-(--tracking-caps) text-muted-foreground hover:text-foreground">
             {view.earlier.length} finished earlier
           </summary>
           <ul className="mt-2 divide-y rounded-xl border bg-card">{view.earlier.map((item) => <FinishedRow key={item.id} item={item} />)}</ul>
@@ -474,8 +430,8 @@ export function TaskTodoPanel({ issue, renderSections }: {
       )}
     </>
   );
-  if (renderSections) return renderSections({
-    goal, needsYou, todo, finished, notice: null,
+  return renderSections({
+    needsYou, todo, finished, notice: null,
     workingItems: waitingRows.map(({ item }) => {
       const task = tasks.get(linkedTask(item)!)!;
       return { item, task, details: <div key={item.id} className="px-3 pb-2.5" data-testid={`todo-working-${item.id}`}>
@@ -489,5 +445,4 @@ export function TaskTodoPanel({ issue, renderSections }: {
       </div> };
     }),
   });
-  return <div className="space-y-4" data-testid="todo-panel">{goal}{needsYou}{todo}{finished}</div>;
 }
