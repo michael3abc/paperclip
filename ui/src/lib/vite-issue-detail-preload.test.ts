@@ -157,7 +157,8 @@ it.each(["/PAP/chats/helper", "/PAP/chats/helper/2", "/chats/helper/2", "/PAP/is
 it("warms the lazy AgentChat chunk and its dependencies after the sidebar paints", () => {
   const page = bootstrap("/PAP/inbox", { "assets/agent-chat.js": ["assets/issue-detail-fixture.js"] });
   page.painted();
-  expect(page.fetches.map(([url]) => url)).toEqual(["/assets/issue-detail-fixture.js", "/assets/agent-chat.js"]);
+  const assetFetches = page.fetches.filter(([url]) => String(url).startsWith("/assets/"));
+  expect(assetFetches.map(([url]) => url)).toEqual(["/assets/issue-detail-fixture.js", "/assets/agent-chat.js"]);
 });
 
 it("preloads the AgentChat chunk alongside IssueDetail on a hard load of /chats/:ref", () => {

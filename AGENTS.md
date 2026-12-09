@@ -71,8 +71,10 @@ See `docs/agents/execution-semantics.md` for retry and input rules.
 HOM-1177 gives a stranded native success on an in-progress worker task two
 automatic continuations after idle backoff. Candidate and locked checks keep
 external waits, disposition repair ownership/exhaustion, main Chats and Owner
-controls authoritative. Exhaustion uses the existing deduplicated worker stall
-notice and leaves task and agent status unchanged.
+controls authoritative. Exhaustion sends one existing worker stall notice when a
+readable main Chat is available. Only a verified absence of a recipient uses the
+existing stranded-assignment escalation under the issue lock. A prior receipt,
+suppressed notice or write failure never authorizes the fallback.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.
 Scheduled disposition-repair supersession proofs cover slots 2 through the saved

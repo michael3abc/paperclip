@@ -4469,14 +4469,16 @@ export function recoveryService(
       if (input.strandedSucceeded) {
         const transactionDb = tx as unknown as Db;
         if (!input.latestRun || !await canRecoverStrandedSucceeded(transactionDb, current, input.latestRun.id)) return null;
-        const posted = await maybePostWorkerTaskStalledNotice(transactionDb, {
+        const notice = await maybePostWorkerTaskStalledNotice(transactionDb, {
           companyId: current.companyId,
           issueId: current.id,
           run: input.latestRun,
           sourceRunId: input.strandedSucceeded.episodeSourceRunId,
           errorCode: "stranded_succeeded_attempts_exhausted",
         });
-        return posted ? current : null;
+        if (notice === "posted") return current;
+        if (notice !== "no_recipient" ||
+            !await canRecoverStrandedSucceeded(transactionDb, current, input.latestRun.id)) return null;
       }
 
       return applyStrandedAssignedIssueEscalation(input, tx, publications, postCommitActions);

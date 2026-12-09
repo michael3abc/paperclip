@@ -135,18 +135,27 @@ suite("LRH external waits", () => {
     expect(enqueueWakeup).not.toHaveBeenCalled();
   });
 
-  it("HOM-1177 does not continue a successful run after a recorded Owner Stop", async () => {
+  it.each(["Owner Stop", "agent pause"] as const)("HOM-1177 keeps an exhausted stranded success in progress after %s", async control => {
     const f = await fixture();
     const run = await seedStrandedSuccess(f);
-    await db.update(heartbeatRuns).set({ resultJson: { cancellation: {
-      source: "operator", expected: true, initiator: { type: "user" }, reason: "Stopped by board",
-      recordedAt: new Date().toISOString(),
-    } } }).where(eq(heartbeatRuns.id, run.id));
+    await db.update(heartbeatRuns).set({
+      contextSnapshot: { ...run.contextSnapshot, strandedSucceededAttempt: 2, strandedSucceededMaxAttempts: 2 },
+      ...(control === "Owner Stop" ? { resultJson: { cancellation: {
+        source: "operator", expected: true, initiator: { type: "user" }, reason: "Stopped by board",
+        recordedAt: new Date().toISOString(),
+      } } } : {}),
+    }).where(eq(heartbeatRuns.id, run.id));
+    if (control === "agent pause") {
+      await db.update(agents).set({ status: "paused" }).where(eq(agents.id, f.agent.id));
+    }
     const enqueueWakeup = vi.fn(noWake);
     expect(await recoveryService(db, { enqueueWakeup }).reconcileStrandedAssignedIssues({
-      companyId: f.issue.companyId, issueId: f.issue.id, skipRelatedRecovery: true,
+      companyId: f.issue.companyId, issueId: f.issue.id, skipRelatedRecovery: true, succeededInProgressIdleMs: 0,
     })).toMatchObject({ continuationRequeued: 0, escalated: 0 });
     expect(enqueueWakeup).not.toHaveBeenCalled();
+    const [task] = await db.select().from(issues).where(eq(issues.id, f.issue.id));
+    expect(task).toMatchObject({ status: "in_progress", assigneeAgentId: f.agent.id });
+    expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, f.issue.id))).toEqual([]);
   });
   it("completes once, including jobs armed before registration, and retains comment provenance", async () => {
     const f = await queueFixture();

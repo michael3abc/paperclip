@@ -775,7 +775,19 @@ describePostgres("heartbeat retry module database wiring", () => {
 
     expect(await sweep()).toMatchObject({ continuationRequeued: 1, escalated: 0 });
     expect(await sweep()).toMatchObject({ continuationRequeued: 1, escalated: 0 });
+    await db.execute(sql`alter table agent_wakeup_requests add constraint test_reject_stall_notice
+      check (reason <> 'worker_task_stalled') not valid`);
+    try {
+      expect(await sweep()).toMatchObject({ continuationRequeued: 0, escalated: 0 });
+      expect(await db.select().from(issueComments).where(eq(issueComments.issueId, chat.id))).toEqual([]);
+      const [taskAfterWriteFailure] = await db.select().from(issues).where(eq(issues.id, issue.id));
+      expect(taskAfterWriteFailure?.status).toBe("in_progress");
+    } finally {
+      await db.execute(sql`alter table agent_wakeup_requests drop constraint test_reject_stall_notice`);
+    }
     expect(await sweep()).toMatchObject({ continuationRequeued: 0, escalated: 1 });
+    expect(await sweep()).toMatchObject({ continuationRequeued: 0, escalated: 0 });
+    await db.update(issues).set({ hiddenAt: new Date() }).where(eq(issues.id, chat.id));
     expect(await sweep()).toMatchObject({ continuationRequeued: 0, escalated: 0 });
     expect(enqueueWakeup).toHaveBeenCalledTimes(2);
     expect(enqueueWakeup.mock.calls.map(([, options]) => options?.contextSnapshot?.strandedSucceededAttempt))

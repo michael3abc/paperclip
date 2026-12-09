@@ -208,8 +208,14 @@ episode uses exponential idle backoff and the shared automatic-run allowance.
 Durable waits, such as an LRH wait or a pending interaction, are checked in the
 candidate read and again under the issue lock. Disposition repair owns its saved
 2/5-attempt episode, including exhaustion. Main Chat, Owner Stop, cancel and
-pause remain authoritative. Exhaustion uses the existing worker stall notice
-with its one-notice receipt and delivery recheck. The task remains in progress.
+pause remain authoritative. At exhaustion, recovery revalidates the source under
+the issue lock. If a main has a readable Chat route, the existing worker stall
+notice saves one comment and wake for the episode and leaves the task in progress.
+That receipt still suppresses escalation if the Chat later becomes unavailable.
+If there is definitively no eligible main Chat route, the same transaction uses the
+existing stranded-assignment recovery action and marks the task blocked. An active
+run, Owner Stop, cancel, pause, a pause hold, or a notice write failure suppresses
+this fallback. Neither path changes agent status.
 
 30 minutes without any new run event: the adapter interrupts and fails the run with
 `inactivity_timeout` (transient). As a fallback the server cancels any run silent for
