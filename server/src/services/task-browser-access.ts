@@ -11,6 +11,11 @@ export async function taskBrowserIssue(db: Db, issueId: string) {
   const [issue] = await db.select({ id: issues.id, companyId: issues.companyId }).from(issues).where(eq(issues.id, issueId));
   return issue ?? null;
 }
+export async function taskBrowserHolderIssue(db: Db, issueId: string, companyId: string) {
+  const [issue] = await db.select({ issueId: issues.id, identifier: issues.identifier, title: issues.title })
+    .from(issues).where(and(eq(issues.id, issueId), eq(issues.companyId, companyId)));
+  return issue ?? null;
+}
 export async function taskBrowserAdmin(db: Db, userId: string) {
   const [admin] = await db.select({ id: instanceUserRoles.id }).from(instanceUserRoles)
     .where(and(eq(instanceUserRoles.userId, userId), eq(instanceUserRoles.role, "instance_admin")));

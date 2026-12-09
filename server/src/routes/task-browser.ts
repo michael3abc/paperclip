@@ -1,15 +1,21 @@
 import { Router } from "express";
 import type { Db } from "@paperclipai/db";
-import { taskBrowserControlSchema, taskBrowserViewerTicketRequestSchema } from "@paperclipai/shared";
+import { taskBrowserControlSchema, taskBrowserOpenSchema, taskBrowserViewerTicketRequestSchema } from "@paperclipai/shared";
 import { z } from "zod";
-import { badRequest, forbidden, notFound } from "../errors.js";
+import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
 import { assertCompanyAccess, assertInstanceAdmin } from "./authz.js";
-import { taskBrowserIssue, taskBrowserMember } from "../services/task-browser-access.js";
-import type { TaskBrowser } from "../services/task-browser.js";
+import { taskBrowserHolderIssue, taskBrowserIssue, taskBrowserMember } from "../services/task-browser-access.js";
+import type { BrowserScope, TaskBrowser } from "../services/task-browser.js";
 import { logActivity } from "../services/activity-log.js";
 
 export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
   const router = Router();
+  async function getHolder(scope: BrowserScope, profile: string) {
+    const session = await browser.personalProfileHolder(scope, profile);
+    if (!session || !z.string().uuid().safeParse(session.issueId).success) return null;
+    const issue = await taskBrowserHolderIssue(db, session.issueId, scope.companyId);
+    return issue ? { ...issue, state: session.state } : null;
+  }
   router.use(["/issues/:id/browser-session", "/task-browser/novnc"], async (req, res, next) => {
     res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
     if (req.actor.type !== "board" || req.actor.source !== "session" || !req.actor.userId) throw forbidden("A signed-in human administrator is required");
@@ -25,10 +31,32 @@ export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
     next();
   });
   router.get("/issues/:id/browser-session", async (req, res) => {
-    if (!browser.configured) { res.json({ configured: false, session: null }); return; }
-    const session = await browser.session(res.locals.browserScope);
+    if (!browser.configured) { res.json({ configured: false, session: null, personalProfile: null }); return; }
+    const scope = res.locals.browserScope;
+    const session = await browser.session(scope);
     if (session) browser.observe(session);
-    res.json({ configured: true, session: session ? browser.publicSession(session, req.actor.userId!) : null });
+    const name = browser.personalProfile;
+    res.json({
+      configured: true,
+      session: session ? browser.publicSession(session, req.actor.userId!) : null,
+      personalProfile: name ? { name, holder: session?.profile === name ? null : await getHolder(scope, name) } : null,
+    });
+  });
+  router.post("/issues/:id/browser-session", async (req, res) => {
+    const name = browser.personalProfile;
+    if (!name) throw notFound("Linux Chrome is not configured");
+    if (!taskBrowserOpenSchema.safeParse(req.body).success) throw badRequest("Expected an empty JSON object");
+    const scope = res.locals.browserScope;
+    const session = await browser.openPersonalProfile(scope).catch(async (error: unknown) => {
+      if (error instanceof HttpError && (error.details as { code?: string } | undefined)?.code === "profile_in_use") {
+        throw new HttpError(error.status, error.message, { code: "profile_in_use", holder: await getHolder(scope, name) });
+      }
+      throw error;
+    });
+    browser.observe(session);
+    await logActivity(db, { companyId: scope.companyId, actorType: "user", actorId: req.actor.userId!,
+      action: "task_browser.open", entityType: "issue", entityId: scope.issueId, details: { sessionId: session.id } });
+    res.json({ configured: true, session: browser.publicSession(session, req.actor.userId!), personalProfile: { name, holder: null } });
   });
   router.post("/issues/:id/browser-session/viewer-ticket", async (req, res) => {
     const parsed = taskBrowserViewerTicketRequestSchema.safeParse(req.body ?? {});

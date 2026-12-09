@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { open } from "node:fs/promises";
 import { z } from "zod";
-import type { TaskBrowserSession } from "@paperclipai/shared";
+import { taskBrowserProfileNameSchema, type TaskBrowserSession } from "@paperclipai/shared";
 import { conflict, HttpError, notFound, tooManyRequests } from "../errors.js";
 
 const upstreamSession = z.object({
@@ -10,13 +10,26 @@ const upstreamSession = z.object({
   control: z.object({ mode: z.enum(["agent", "human"]), userId: z.string().optional(), since: z.string() }),
   takeoverRequest: z.object({ reason: z.string(), at: z.string() }).nullable(),
   createdAt: z.string(), pageTitle: z.string().nullable(),
+  profile: taskBrowserProfileNameSchema.nullable().default(null),
+  consent: z.boolean().default(false),
 });
+const upstreamError = z.object({ error: z.string() });
+const openErrors = {
+  profile_in_use: [409, "Linux Chrome 正在其他任務使用中。"],
+  session_mode_conflict: [409, "此任務已有其他瀏覽器工作階段。請關閉該瀏覽器後再開啟 Linux Chrome。"],
+  automation_profile: [409, "這個設定檔已有自動化瀏覽器資料，無法以同意模式開啟。"],
+  consent_profile: [409, "這個設定檔只能以同意模式開啟。"],
+  session_closing: [409, "瀏覽器正在關閉，請稍後再開啟。"],
+  session_limit: [429, "Linux Chrome 工作階段已達上限。請關閉一個瀏覽器後再試。"],
+  service_stopping: [503, "瀏覽器服務正在停止，請稍後再試。"],
+  forbidden_role: [403, "瀏覽器服務尚未支援從 Paperclip 開啟。"],
+} as const;
 type UpstreamSession = z.infer<typeof upstreamSession>;
 export type BrowserScope = { issueId: string; companyId: string };
 type Ticket = BrowserScope & { sessionId: string; userId: string; viewerId: string; expiresAt: number };
 /** HOM-1173: the human control episode Paperclip granted to one mounted viewer. */
 type Binding = BrowserScope & { sessionId: string; userId: string; viewerId: string; lease: string };
-export type TaskBrowserConfig = { url?: string; tokenFile?: string };
+export type TaskBrowserConfig = { url?: string; tokenFile?: string; personalProfile?: string };
 export type TaskBrowserAutoRelease = {
   scope: BrowserScope; sessionId: string; reason: "viewer_disconnected" | "unbound_control";
 };
@@ -32,6 +45,7 @@ const newSecret = (bytes: number) => randomBytes(bytes).toString("base64url");
 /** Owns the private companion protocol. Never returns its credentials or CDP endpoint. */
 export class TaskBrowser {
   readonly configured: boolean;
+  readonly personalProfile: string | null;
   private readonly base?: URL;
   private token?: Promise<string>;
   private readonly tickets = new Map<string, Ticket>();
@@ -46,6 +60,10 @@ export class TaskBrowser {
     private readonly options: TaskBrowserOptions = {}) {
     if (Boolean(config.url) !== Boolean(config.tokenFile)) throw new Error("Both task-browser settings are required");
     this.configured = Boolean(config.url && config.tokenFile);
+    if (config.personalProfile !== undefined && !taskBrowserProfileNameSchema.safeParse(config.personalProfile).success) {
+      throw new Error("PAPERCLIP_TASK_BROWSER_PERSONAL_PROFILE must match ^[a-z0-9-]{1,40}$");
+    }
+    this.personalProfile = this.configured ? config.personalProfile ?? null : null;
     if (config.url) {
       const url = new URL(config.url);
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== "/") {
@@ -72,12 +90,24 @@ export class TaskBrowser {
   }
   async request(path: string, init: RequestInit = {}) {
     const token = await this.credentials();
+    const opening = path === "/v1/sessions" && init.method === "POST";
     try {
       const response = await fetch(new URL(path, this.base), { ...init, redirect: "error",
         headers: { Authorization: `Bearer ${token}`, ...(init.body ? { "Content-Type": "application/json" } : {}) },
-        signal: AbortSignal.timeout(10_000) });
+        signal: AbortSignal.timeout(opening ? 45_000 : 10_000) });
       if (!response.ok) {
-        await response.body?.cancel();
+        if (opening) {
+          const parsed = upstreamError.safeParse(await response.json().catch(() => null));
+          if (parsed.success && Object.hasOwn(openErrors, parsed.data.error)) {
+            const code = parsed.data.error as keyof typeof openErrors;
+            const [expectedStatus, message] = openErrors[code];
+            if (response.status === expectedStatus) {
+              throw new HttpError(code === "forbidden_role" ? 502 : expectedStatus, message, { code });
+            }
+          }
+        } else {
+          await response.body?.cancel();
+        }
         if (response.status === 404) throw notFound("Browser session not found");
         if (response.status === 409) throw conflict("Browser session changed; refresh its status");
         throw new HttpError(502, "Task browser service rejected the request");
@@ -88,15 +118,34 @@ export class TaskBrowser {
       throw new HttpError(502, "Task browser service is unavailable");
     }
   }
-  private async sessions(issueId?: string) {
-    const response = await this.request(issueId ? `/v1/sessions?issueId=${encodeURIComponent(issueId)}` : "/v1/sessions");
+  private async sessions(filters: Record<string, string> = {}) {
+    const query = new URLSearchParams(filters).toString();
+    const response = await this.request(query ? `/v1/sessions?${query}` : "/v1/sessions");
     try { return z.array(upstreamSession).parse(await response.json()); }
     catch { throw new HttpError(502, "Task browser returned an invalid session list"); }
   }
   async session(scope: BrowserScope) {
-    const sessions = await this.sessions(scope.issueId);
+    const sessions = await this.sessions({ issueId: scope.issueId, companyId: scope.companyId });
     return sessions.find(session => session.issueId === scope.issueId && session.companyId === scope.companyId
       && session.state !== "closed") ?? null;
+  }
+  async personalProfileHolder(scope: BrowserScope, profile: string) {
+    const sessions = await this.sessions({ companyId: scope.companyId, profile });
+    return sessions.find(session => session.companyId === scope.companyId && session.profile === profile
+      && session.state !== "closed" && session.issueId !== scope.issueId) ?? null;
+  }
+  async openPersonalProfile(scope: BrowserScope) {
+    const profile = this.personalProfile;
+    if (!profile) throw notFound("Linux Chrome is not configured");
+    const response = await this.request("/v1/sessions", {
+      method: "POST", body: JSON.stringify({ ...scope, profile, consent: true }),
+    });
+    const parsed = upstreamSession.safeParse(await response.json().catch(() => null));
+    if (!parsed.success || parsed.data.issueId !== scope.issueId || parsed.data.companyId !== scope.companyId
+      || parsed.data.profile !== profile || !parsed.data.consent || parsed.data.state !== "ready") {
+      throw new HttpError(502, "Task browser returned an invalid Linux Chrome session");
+    }
+    return parsed.data;
   }
   publicSession(session: UpstreamSession, userId: string): TaskBrowserSession {
     const isMe = session.control.mode === "human" && session.control.userId === userId;
@@ -104,7 +153,8 @@ export class TaskBrowser {
     return { id: session.id, state: session.state,
       control: { mode: session.control.mode, isMe, since: session.control.since,
         ...(isMe && binding?.userId === userId ? { lease: binding.lease } : {}) },
-      takeoverRequest: session.takeoverRequest, createdAt: session.createdAt, pageTitle: session.pageTitle };
+      takeoverRequest: session.takeoverRequest, createdAt: session.createdAt, pageTitle: session.pageTitle,
+      profile: session.profile, consent: session.consent };
   }
   async readySession(scope: BrowserScope) {
     const session = await this.session(scope);

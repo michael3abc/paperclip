@@ -1,10 +1,12 @@
-import type { TaskBrowserControlResult, TaskBrowserStatus, TaskBrowserViewerTicket } from "@paperclipai/shared";
+import { taskBrowserStatusSchema, type TaskBrowserControlResult, type TaskBrowserViewerTicket } from "@paperclipai/shared";
 import { api, requestResponse } from "./client";
 
 const base = (issueId: string) => `/issues/${encodeURIComponent(issueId)}/browser-session`;
 export const taskBrowserApi = {
   // `fresh`: a read after a take must not join an older in-flight poll that predates it.
-  status: (issueId: string) => api.get<TaskBrowserStatus>(base(issueId), { cache: "no-store", fresh: true }),
+  status: (issueId: string) => api.get<unknown>(base(issueId), { cache: "no-store", fresh: true })
+    .then(data => taskBrowserStatusSchema.parse(data)),
+  open: (issueId: string) => api.post<unknown>(base(issueId), {}).then(data => taskBrowserStatusSchema.parse(data)),
   /** One single-use VNC ticket for one mounted viewer; `viewerId` stays the same across its reconnects (HOM-1173). */
   ticket: (issueId: string, viewerId: string) =>
     api.post<TaskBrowserViewerTicket>(`${base(issueId)}/viewer-ticket`, { viewerId }),

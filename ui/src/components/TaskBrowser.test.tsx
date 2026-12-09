@@ -9,7 +9,7 @@ import { loadBrowserRfb } from "@/lib/task-browser-rfb";
 import { isKeyboardShortcutTextInputTarget } from "@/lib/keyboardShortcuts";
 import { TaskBrowser, TaskBrowserTabContent } from "./TaskBrowser";
 
-vi.mock("@/api/task-browser", () => ({ taskBrowserApi: { status: vi.fn(), ticket: vi.fn(), take: vi.fn(), release: vi.fn() } }));
+vi.mock("@/api/task-browser", () => ({ taskBrowserApi: { status: vi.fn(), open: vi.fn(), ticket: vi.fn(), take: vi.fn(), release: vi.fn() } }));
 vi.mock("@/lib/task-browser-rfb", () => ({ loadBrowserRfb: vi.fn() }));
 const pageVisibility = vi.hoisted(() => ({ visible: true }));
 vi.mock("@/lib/page-visibility", () => ({ usePageVisibility: () => ({ visible: pageVisibility.visible, focused: pageVisibility.visible }) }));
@@ -44,8 +44,8 @@ beforeEach(() => {
   vi.clearAllMocks(); sockets = []; pageVisibility.visible = true; leases = 0;
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
-  value = { configured: true, session: { id: "session-1", state: "ready", control: { mode: "agent", isMe: false, since: "now" },
-    takeoverRequest: { reason: "請登入", at: "now" }, createdAt: "now", pageTitle: "測試頁面" } };
+  value = { configured: true, personalProfile: null, session: { id: "session-1", state: "ready", control: { mode: "agent", isMe: false, since: "now" },
+    takeoverRequest: { reason: "請登入", at: "now" }, createdAt: "now", pageTitle: "測試頁面", profile: null, consent: false } };
   vi.mocked(taskBrowserApi.status).mockImplementation(async () => structuredClone(value));
   vi.mocked(taskBrowserApi.ticket).mockResolvedValue({ ticket: "one-use", wsPath: "/api/issues/task/browser-session/vnc?ticket=one-use", expiresAt: "later" });
   vi.mocked(loadBrowserRfb).mockResolvedValue(Rfb);
@@ -197,7 +197,7 @@ it("reconnects automatically with the same viewer after the connection drops, ke
 it("does no work without human admin eligibility", async () => {
   await mount(false); expect(taskBrowserApi.status).not.toHaveBeenCalled(); expect(container.textContent).toBe("");
 });
-it.each([{ configured: false, session: null }, { configured: true, session: null }])("hides absent or disabled browser: %j", async status => {
+it.each([{ configured: false, session: null, personalProfile: null }, { configured: true, session: null, personalProfile: null }])("hides absent or disabled browser: %j", async status => {
   value = status; await mount(); expect(container.textContent).toBe(""); expect(loadBrowserRfb).not.toHaveBeenCalled();
 });
 it("highlights the agent's request and starts view-only and fitted to the viewport", async () => {
@@ -347,8 +347,8 @@ describe("keypad and paste input (HOM-411)", () => {
 });
 
 describe("side-panel tab content (HOM-1101)", () => {
-  async function renderPanel(enabled = true, extra: React.ReactNode = null) {
-    await act(async () => root.render(<QueryClientProvider client={client}>{extra}<TaskBrowserTabContent issueId="task" enabled={enabled} /></QueryClientProvider>));
+  async function renderPanel(enabled = true, extra: React.ReactNode = null, props: Partial<React.ComponentProps<typeof TaskBrowserTabContent>> = {}) {
+    await act(async () => root.render(<QueryClientProvider client={client}>{extra}<TaskBrowserTabContent issueId="task" enabled={enabled} {...props} /></QueryClientProvider>));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
   }
   it("does no work and explains itself without human admin eligibility", async () => {
@@ -430,8 +430,25 @@ describe("side-panel tab content (HOM-1101)", () => {
   });
   it("shows the closed state after the agent closes the browser", async () => {
     await renderPanel();
-    value = { configured: true, session: null }; await refetchStatus();
+    value = { configured: true, session: null, personalProfile: null }; await refetchStatus();
     expect(sockets[0].disconnect).toHaveBeenCalled(); expect(container.textContent).toContain("瀏覽器已關閉");
+  });
+  it("shows the personal-profile error and opens only when the button is pressed", async () => {
+    value = { configured: true, personalProfile: { name: "owner-fixture", holder: null }, session: null };
+    const onOpen = vi.fn();
+    const openError = new Error("瀏覽器服務尚未支援從 Paperclip 開啟。");
+    await renderPanel(true, null, { onOpen, openError });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(openError.message);
+    expect(onOpen).not.toHaveBeenCalled();
+    await click("開啟 Linux Chrome");
+    expect(onOpen).toHaveBeenCalledOnce();
+    await renderPanel(true, null, { onOpen, opening: true });
+    expect(container.textContent).toContain("Linux Chrome 啟動中");
+  });
+  it("does not attach to a replacement browser with the wrong profile", async () => {
+    await renderPanel(true, null, { expectedProfile: "owner-fixture" });
+    expect(container.textContent).toContain("此設定檔的瀏覽器工作階段已關閉");
+    expect(taskBrowserApi.ticket).not.toHaveBeenCalled();
   });
   it("surfaces a status failure with a manual refresh and no polling", async () => {
     vi.mocked(taskBrowserApi.status).mockRejectedValueOnce(new Error("offline"));

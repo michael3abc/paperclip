@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { Monitor } from "lucide-react";
 import type { TaskBrowserSession, TaskBrowserStatus } from "@paperclipai/shared";
 import { taskBrowserApi } from "@/api/task-browser";
@@ -16,6 +16,29 @@ export type TaskBrowserStatusQuery = UseQueryResult<TaskBrowserStatus, Error>;
 
 export function isActiveTaskBrowserSession(session: TaskBrowserSession | null | undefined): session is TaskBrowserSession {
   return !!session && (session.state === "starting" || session.state === "ready");
+}
+
+export function useOpenTaskBrowser(issueId: string, status: TaskBrowserStatusQuery) {
+  const queryClient = useQueryClient();
+  const queryKey = ["task-browser", issueId];
+  const pending = useRef(false);
+  const mutation = useMutation({
+    mutationFn: () => taskBrowserApi.open(issueId),
+    retry: false,
+    onSuccess: async data => {
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      queryClient.setQueryData(queryKey, data);
+    },
+    onError: () => { void queryClient.invalidateQueries({ queryKey, exact: true }); },
+    onSettled: () => { pending.current = false; },
+  });
+  function open() {
+    const data = status.data;
+    if (pending.current || status.error || !data?.configured || !data.personalProfile || data.session || data.personalProfile.holder) return;
+    pending.current = true;
+    mutation.mutate();
+  }
+  return { open, isPending: mutation.isPending, error: mutation.error };
 }
 
 // Several surfaces (header button, dialog, side-panel tab and its auto-open
@@ -341,10 +364,10 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
       leaseAt.current = Date.now();
       setLease(granted);
       // Replay the first press only when fresh status confirms this lease and the same connection.
-      const data = (await status.refetch()).data;
-      const control = data?.session?.control;
-      if (episode.current === started && rfb.current === click.socket && data?.session?.id === sessionId
-        && data.session.state === "ready" && control?.mode === "human" && control.isMe && control.lease === granted) {
+      const fresh = (await status.refetch()).data?.session;
+      const control = fresh?.control;
+      if (episode.current === started && rfb.current === click.socket && fresh && fresh.id === sessionId
+        && fresh.state === "ready" && control?.mode === "human" && control.isMe && control.lease === granted) {
         setFirstClick(click);
       }
     } finally { operationPending.current = false; setBusy(false); }
@@ -400,20 +423,39 @@ export function TaskBrowser({ issueId, enabled }: { issueId: string; enabled: bo
  * away unmounts and disconnects the viewer; a hidden page also disconnects.
  * HOM-1173: a press anywhere outside this tab body returns control to the agent.
  */
-export function TaskBrowserTabContent({ issueId, enabled }: { issueId: string; enabled: boolean }) {
+export function TaskBrowserTabContent({ issueId, enabled, expectedProfile, onOpen, opening = false, openError }: {
+  issueId: string;
+  enabled: boolean;
+  expectedProfile?: string;
+  onOpen?: () => void;
+  opening?: boolean;
+  openError?: Error | null;
+}) {
   const status = useTaskBrowserStatus(issueId, enabled);
   const visibility = usePageVisibility();
   const session = status.data?.session;
   const notice = (text: string) => <p role="status" className="p-4 text-sm text-muted-foreground">{text}</p>;
   if (!enabled) return notice("此帳號無法使用任務瀏覽器。");
-  if (!status.data) {
+  if (!status.data || (onOpen && status.error && !isActiveTaskBrowserSession(session))) {
     return status.error
       ? <div className="flex items-center gap-2 p-4 text-sm text-destructive" role="alert">
-        無法取得瀏覽器狀態。<Button variant="ghost" size="sm" onClick={() => void status.refetch()}>重新整理</Button>
+        {openError?.message ?? "無法取得瀏覽器狀態。"}<Button variant="ghost" size="sm" onClick={() => void status.refetch()}>重新整理</Button>
       </div>
       : notice("正在載入瀏覽器狀態…");
   }
   if (status.data.configured === false) return notice("任務瀏覽器未啟用。");
+  if (opening) return notice("Linux Chrome 啟動中…");
+  if (expectedProfile && session?.profile !== expectedProfile) return notice("此設定檔的瀏覽器工作階段已關閉。");
+  if (onOpen && status.data.personalProfile) {
+    if (session && session.state === "closing") return notice("瀏覽器正在關閉。");
+    if (session && (!session.consent || session.profile !== status.data.personalProfile.name)) {
+      return notice("此任務已有其他瀏覽器工作階段。請關閉該瀏覽器後再開啟 Linux Chrome。");
+    }
+    if (!session) return <div className="flex flex-col items-start gap-2 p-4">
+      {openError && <p role="alert" className="text-sm text-destructive">{openError.message}</p>}
+      <Button onClick={onOpen}>開啟 Linux Chrome</Button>
+    </div>;
+  }
   if (!isActiveTaskBrowserSession(session)) return notice("瀏覽器已關閉。");
   return <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-y-auto p-2" data-task-browser-region="">
     {session.pageTitle && <p className="truncate text-sm font-medium" title={session.pageTitle}>{session.pageTitle}</p>}

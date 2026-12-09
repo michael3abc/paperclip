@@ -1,7 +1,7 @@
 import { completeIssueExternalWaitSchema, registerIssueExternalWaitSchema } from "@paperclipai/shared";
 import {
-  taskBrowserControlResultSchema, taskBrowserControlSchema, taskBrowserStatusSchema, taskBrowserViewerTicketRequestSchema,
-  taskBrowserViewerTicketSchema,
+  taskBrowserControlResultSchema, taskBrowserControlSchema, taskBrowserHolderSchema, taskBrowserOpenSchema,
+  taskBrowserStatusSchema, taskBrowserViewerTicketRequestSchema, taskBrowserViewerTicketSchema,
 } from "@paperclipai/shared";
 import { delegateWorkerSecretSchema } from "../services/worker-secret-delegation.js";
 import { managedWorktreeOperationSchema, managedWorktreeRecheckSchema, catalogTeamInstallSchema, catalogTeamPreviewSchema, updateWorkspacePreferenceSchema, issueDocumentBatchQuerySchema } from "@paperclipai/shared";
@@ -765,6 +765,13 @@ const cliAuthChallengeIdParamSchema = z.string().trim()
   .describe("CLI auth challenge UUID; malformed values return 400");
 
 const ErrorSchema = registry.register("Error", z.object({ error: z.string() }));
+const taskBrowserOpenErrorContent = {
+  "application/json": { schema: z.object({
+    error: z.string(),
+    code: z.string().optional(),
+    details: z.object({ code: z.string(), holder: taskBrowserHolderSchema.nullable().optional() }).optional(),
+  }) },
+};
 
 const responses = {
   ok: (schema: z.ZodTypeAny = z.record(z.string(), z.unknown())) => ({
@@ -6980,10 +6987,24 @@ registry.registerPath({
 registry.registerPath({
   method: "get", path: "/api/issues/{id}/browser-session", tags: ["issues"],
   summary: "Read the task browser session",
-  description: "Human cookie session, instance_admin and active membership in the task company required. Agents always receive 403. No-store; disabled configuration returns configured:false. Mismatched issue/company sessions are absent. No CDP endpoint, user IDs or credentials are exposed.",
+  description: "Human cookie session, instance_admin and active membership in the task company required. Agents always receive 403. No-store; disabled configuration returns configured:false. If configured, personalProfile reports the named consent profile and any other task holding it in this company. No CDP endpoint, user IDs or credentials are exposed.",
   "x-paperclip-transport": "protocol",
   request: { params: z.object({ id: z.string().uuid() }) },
   responses: { 200: r.ok(taskBrowserStatusSchema), 403: r.forbidden, 404: r.notFound },
+});
+registry.registerPath({
+  method: "post", path: "/api/issues/{id}/browser-session", tags: ["issues"],
+  summary: "Open or reuse the configured Linux Chrome profile",
+  description: "Human cookie instance_admin with active company membership only. Opens the configured named profile in consent mode and records task_browser.open without changing control. Conflicts return the companion code. profile_in_use includes details.holder when the holder belongs to this company.",
+  "x-paperclip-transport": "protocol",
+  request: { params: z.object({ id: z.string().uuid() }), body: jsonBody(taskBrowserOpenSchema) },
+  responses: {
+    200: r.ok(taskBrowserStatusSchema), 400: r.badRequest, 403: r.forbidden, 404: r.notFound,
+    409: { description: "Profile or session conflict", content: taskBrowserOpenErrorContent },
+    429: { description: "Session limit reached", content: taskBrowserOpenErrorContent },
+    502: { description: "Companion unavailable, invalid response, or companion does not support Paperclip opens", content: taskBrowserOpenErrorContent },
+    503: { description: "Companion stopping or its credential file is unavailable", content: taskBrowserOpenErrorContent },
+  },
 });
 registry.registerPath({
   method: "post", path: "/api/issues/{id}/browser-session/viewer-ticket", tags: ["issues"],

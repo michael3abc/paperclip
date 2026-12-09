@@ -555,9 +555,11 @@ export async function createApp(
   app.locals.hostTerminals = hostTerminals;
   const taskBrowser = new TaskBrowser(opts.taskBrowser ?? {}, Date.now, {
     // HOM-1173: control that returns to the agent without a human request.
-    audit: ({ scope, sessionId, reason }) => logActivity(db, { companyId: scope.companyId, actorType: "system",
-      actorId: "task-browser", action: "task_browser.release", entityType: "issue", entityId: scope.issueId,
-      details: { sessionId, reason } }),
+    audit: async ({ scope, sessionId, reason }) => {
+      await logActivity(db, { companyId: scope.companyId, actorType: "system",
+        actorId: "task-browser", action: "task_browser.release", entityType: "issue", entityId: scope.issueId,
+        details: { sessionId, reason } });
+    },
     onError: err => logger.warn({ err }, "Task browser automatic release failed"),
   });
   app.locals.taskBrowser = taskBrowser;
