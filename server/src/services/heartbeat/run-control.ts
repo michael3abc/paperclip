@@ -1885,6 +1885,9 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
             "failed to append run event for cancellation",
           );
         });
+        await releaseIssueExecutionAndPromote(cancelled, {
+          suppressImmediateRecovery: options.suppressImmediateRecovery,
+        });
         const hasLiveLocalExecution = Boolean(
           control
           || running
@@ -1909,11 +1912,10 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
             agentId: cancelled.agentId,
             status: cancelled.status,
             failureReason: cancelled.error ?? reason,
+          }).catch((err) => {
+            logger.warn({ err, runId: cancelled.id }, "failed to settle a cancelled run's startup lease");
           });
         }
-        await releaseIssueExecutionAndPromote(cancelled, {
-          suppressImmediateRecovery: options.suppressImmediateRecovery,
-        });
         await finalizeAgentStatus(run.agentId, "cancelled", undefined, {
           wasFirstHeartbeat: timerClaimWasFirstHeartbeat(run),
         });
