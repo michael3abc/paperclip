@@ -82,6 +82,29 @@ see it. The dialog and the tab share `TaskBrowserViewer` and one status query
   `KEYBOARD_SHORTCUT_TEXT_INPUT_SELECTOR`; keystrokes there never trigger task or
   inbox shortcuts, including while view-only.
 
+### Keypad and paste (HOM-411, Owner 2026-12-09)
+
+The companion's x11vnc resolves keysyms against the remote X keymap, where
+NumLock is off. While this user owns input, `TaskBrowserViewer` captures key
+events on the viewer before noVNC (`ui/src/lib/task-browser-keys.ts`):
+
+- NumLock-on keypad digits without Ctrl/Alt/Meta go out as main-row digits.
+  Without this, noVNC's `KP_n` reaches the remote page as End/ArrowDown/PageUp/Insert.
+  The NumLock key is not forwarded, because each `event.key` already reflects
+  the local NumLock state. NumLock-off navigation and keypad operators remain
+  with noVNC.
+- Ctrl/Cmd+V and Shift+Insert are hidden from noVNC but not prevented, so the
+  browser fires a native `paste` event with the local clipboard. The viewer then
+  types that text: first held remote modifiers are released, then each character
+  is sent as a keysym. Trailing line breaks are dropped so a copied line cannot
+  submit a form. Pastes over 10,000 characters are refused with a notice.
+  x11vnc maps only a few characters outside the US keymap per session (CJK,
+  accents, symbols), so pastes containing them show a warning to check the
+  result. A ClientCutText followed by remote Ctrl+V did not paste with this x11vnc
+  build and cannot carry non-Latin-1 text, so it is not used.
+- View-only viewers intercept nothing. The companion's per-controller input
+  filter still applies to every typed key.
+
 Moved verbatim from `AGENTS.md` on 2026-11-13. These rules and records stay binding; read this file before acting on the topic. Sidebar status, coordinator sidebar, PDF preview, live work cards, worker-card collapse UI
 
 Worker-card collapse is presentation only. The session-bridge proof endpoint

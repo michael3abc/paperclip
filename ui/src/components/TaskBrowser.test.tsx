@@ -20,8 +20,15 @@ class Rfb extends EventTarget {
   disconnect = vi.fn();
   readonly canvas = document.createElement("canvas");
   inputs: Array<{ type: string; x: number; y: number }> = [];
+  keys: Array<[number, string | null, boolean]> = [];
+  /** Key events that reached noVNC's own canvas listener, which swallows them (preventDefault + stopPropagation). */
+  nativeKeys: string[] = [];
+  sendKey = vi.fn((keysym: number, code: string | null, down: boolean) => { if (!this.viewOnly) this.keys.push([keysym, code, down]); });
   constructor(readonly target: HTMLElement, readonly url: string) {
     super(); sockets.push(this); this.canvas.tabIndex = 0; target.append(this.canvas);
+    for (const type of ["keydown", "keyup"] as const) this.canvas.addEventListener(type, event => {
+      this.nativeKeys.push(`${type}:${event.key}`); event.preventDefault(); event.stopPropagation();
+    });
     this.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100, right: 200, bottom: 100 } as DOMRect);
     this.canvas.addEventListener("mousedown", event => {
       if (!this.viewOnly) this.inputs.push({ type: event.type, x: event.clientX, y: event.clientY });
@@ -213,6 +220,73 @@ it("keeps task shortcuts blocked while the browser dialog owns the keyboard", as
   await open();
   const { hasBlockingShortcutDialog } = await import("@/lib/keyboardShortcuts");
   expect(hasBlockingShortcutDialog()).toBe(true);
+});
+
+describe("keypad and paste input (HOM-411)", () => {
+  function key(type: "keydown" | "keyup", init: KeyboardEventInit) {
+    const event = new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init });
+    act(() => { sockets[0].canvas.dispatchEvent(event); });
+    return event;
+  }
+  function paste(text: string) {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? text : "") } });
+    act(() => { sockets[0].canvas.dispatchEvent(event); });
+    return event;
+  }
+  const releases = [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec, 0xfe03]
+    .map(keysym => [keysym, null, false]);
+  async function openWithInput() {
+    value.session!.control = { mode: "human", isMe: true, since: "now" };
+    await open(); expect(sockets[0].viewOnly).toBe(false);
+  }
+
+  it("sends NumLock-on keypad digits as main-row digits and keeps NumLock local", async () => {
+    await openWithInput();
+    const down = key("keydown", { key: "7", code: "Numpad7", location: 3 });
+    const up = key("keyup", { key: "7", code: "Numpad7", location: 3 });
+    expect(down.defaultPrevented && up.defaultPrevented).toBe(true);
+    expect(sockets[0].keys).toEqual([[0x37, "Digit7", true], [0x37, "Digit7", false]]);
+    key("keydown", { key: "NumLock", code: "NumLock", location: 0 }); key("keyup", { key: "NumLock", code: "NumLock", location: 0 });
+    // NumLock-off navigation, keypad operators and modified digits stay with noVNC unchanged.
+    key("keydown", { key: "End", code: "Numpad1", location: 3 });
+    key("keydown", { key: "+", code: "NumpadAdd", location: 3 });
+    key("keydown", { key: "1", code: "Numpad1", location: 3, ctrlKey: true });
+    key("keydown", { key: "1", code: "Digit1", location: 0 });
+    expect(sockets[0].nativeKeys).toEqual(["keydown:End", "keydown:+", "keydown:1", "keydown:1"]);
+    expect(sockets[0].keys).toHaveLength(2);
+  });
+
+  it("lets the browser paste, then types the local clipboard into the remote page", async () => {
+    await openWithInput();
+    const shortcut = key("keydown", { key: "v", code: "KeyV", ctrlKey: true });
+    expect(shortcut.defaultPrevented).toBe(false); expect(sockets[0].nativeKeys).toEqual([]);
+    const event = paste("aB1 #\r\nx\n");
+    expect(event.defaultPrevented).toBe(true);
+    const typed = [0x61, 0x42, 0x31, 0x20, 0x23, 0xff0d, 0x78].flatMap(keysym => [[keysym, null, true], [keysym, null, false]]);
+    expect(sockets[0].keys).toEqual([...releases, ...typed]);
+    expect(document.body.textContent).not.toContain("可能無法完整輸入");
+    key("keydown", { key: "Insert", code: "Insert", shiftKey: true });
+    expect(sockets[0].nativeKeys).toEqual([]);
+  });
+
+  it("warns that non-ASCII text may not fully arrive and refuses oversized pastes", async () => {
+    await openWithInput();
+    paste("é中");
+    expect(sockets[0].keys.slice(releases.length)).toEqual([[0xe9, null, true], [0xe9, null, false], [0x01004e2d, null, true], [0x01004e2d, null, false]]);
+    expect(document.body.textContent).toContain("可能無法完整輸入");
+    sockets[0].keys = [];
+    paste("x".repeat(10_001));
+    expect(sockets[0].keys).toEqual([]); expect(document.body.textContent).toContain("超過 10000 字元，未送出");
+  });
+
+  it("leaves keys and paste alone while view-only", async () => {
+    await open(); expect(sockets[0].viewOnly).toBe(true);
+    key("keydown", { key: "7", code: "Numpad7", location: 3 });
+    key("keydown", { key: "v", code: "KeyV", ctrlKey: true });
+    expect(paste("secret").defaultPrevented).toBe(false);
+    expect(sockets[0].nativeKeys).toEqual(["keydown:7", "keydown:v"]); expect(sockets[0].sendKey).not.toHaveBeenCalled();
+  });
 });
 
 describe("side-panel tab content (HOM-1101)", () => {
