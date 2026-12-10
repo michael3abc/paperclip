@@ -1323,10 +1323,15 @@ describe("durable Dot Runner integration", () => {
         const work = await f.broker.read(f.principal, assignment!.id) as Awaited<ReturnType<typeof f.broker.read>> & { tools: unknown };
         expect(work.accounting).toEqual({ usage: null, cost: null });
         if (provider === "openai_dot") {
+          // The fork preserves external-provider assignments as authoritative PRP data.
+          const { instructions } = work as typeof work & { instructions: string };
+          expect(instructions.split(agentInstructions)).toHaveLength(131);
+          expect(instructions.length).toBeGreaterThan(4096);
+          expect(instructions).not.toContain("…[truncated]");
           expect(work).toMatchObject({
-            instructions: expect.stringContaining("…[truncated]"),
             completionInstructions: expect.stringMatching(/paperclip_dot_tool.*paperclip_finish.*paperclip_block.*paperclip_dot_finish/),
           });
+          expect(work.completionInstructions).not.toContain("…[truncated]");
         }
         expect(work.status).toBe("offered");
         expect(observed.filter(event => event.eventType === "turn.started")).toHaveLength(0);
