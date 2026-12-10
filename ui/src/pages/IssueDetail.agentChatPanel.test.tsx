@@ -398,8 +398,9 @@ describe("AgentChat desktop side panel toggle", () => {
     expect(container.querySelector("aside")?.getAttribute("aria-hidden")).toBe("true");
     await clickToggle();
     expect(container.querySelector("aside")?.getAttribute("aria-hidden")).not.toBe("true");
-    expect(container.querySelector('section[aria-label="Tasks from this conversation"]')).not.toBeNull();
-    expect(panelText()).toContain("Tasks created from this conversation will appear here.");
+    const tasks = container.querySelector('[data-testid="conversation-tasks-todo"]');
+    expect(tasks?.querySelector('section[aria-label="Working"]')).toBeTruthy();
+    expect(tasks?.querySelector('section[aria-label="Recently finished"]')).toBeTruthy();
   });
 
   it("opens an unsaved coordinator chat's drawer on its empty task list", async () => {

@@ -82,7 +82,7 @@ it.each([
   'const daytona_api_key="syntheticCredentialValue123456789";',
   '// daytona_api_key: syntheticCredentialValue123456789',
   declaration.slice(0, -2),
-])("keeps unknown/literal/initializer/comment/shadow/parse evidence strict", async text => {
+])("keeps unknown/literal/initializer/comment/shadow/parse evidence strict (case %#)", async text => {
   const scanner = createSdkArtifactScanner(root, [], await fixture()); expect(await scanner.scan(file, Buffer.from(text))).toBe(false);
 });
 it("does not classify unproven files or a forged proof object", async () => {
