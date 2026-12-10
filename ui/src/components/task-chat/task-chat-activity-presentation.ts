@@ -188,7 +188,7 @@ export function providerActivityPresentation(item: TaskChatProviderActivityItem)
     case "model_identity":
       return item.eventType === "model.route.changed"
         ? { icon: Bot, runningLabel: "Switching models", completedLabel: "Switched models", failedLabel: "Model switch failed", interruptedLabel: "Model switch stopped", detail: modelRouteDetail(item) ?? detail }
-        : { icon: Bot, runningLabel: "Verifying the model", completedLabel: "Verified the model", failedLabel: "Model verification failed", interruptedLabel: "Model verification stopped", detail };
+        : { icon: Bot, runningLabel: "Checking model settings", completedLabel: "Checked model settings", failedLabel: "Model settings check failed", interruptedLabel: "Model settings check stopped", detail };
     case "context":
       return { icon: Database, runningLabel: "Compacting context", completedLabel: "Compacted context", failedLabel: "Context compaction failed", interruptedLabel: "Context compaction stopped", detail };
     case "artifact": {
