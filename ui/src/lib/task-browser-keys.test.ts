@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  TASK_BROWSER_PASTE_LIMIT, isTaskBrowserNumLock, isTaskBrowserPasteShortcut, taskBrowserKeypadDigit, taskBrowserPasteKeysyms,
+  TASK_BROWSER_PASTE_LIMIT, isTaskBrowserNumLock, isTaskBrowserPasteShortcut,
+  taskBrowserKeypadDigit, taskBrowserPasteKeysyms, taskBrowserTextKeysyms,
 } from "./task-browser-keys";
 
 const key = (init: Partial<KeyboardEvent>) =>
@@ -37,5 +38,9 @@ describe("task-browser keys (HOM-411)", () => {
   it("counts code points against the paste limit", () => {
     expect(taskBrowserPasteKeysyms("中".repeat(TASK_BROWSER_PASTE_LIMIT)).tooLong).toBe(false);
     expect(taskBrowserPasteKeysyms("😀".repeat(TASK_BROWSER_PASTE_LIMIT + 1))).toEqual({ keysyms: [], tooLong: true, beyondAscii: false });
+  });
+
+  it("maps committed keyboard text to the same keysyms and preserves a final Return", () => {
+    expect(taskBrowserTextKeysyms("aé中😀\r\n")).toEqual([0x61, 0xe9, 0x01004e2d, 0x0101f600, 0xff0d]);
   });
 });
