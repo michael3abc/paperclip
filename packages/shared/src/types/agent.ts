@@ -69,6 +69,7 @@ export interface IssueContinueResult {
 }
 
 export type AgentRuntimeConfig = Record<string, unknown> & {
+  taskBrowserProfiles?: import("../task-browser.js").TaskBrowserAgentProfile[];
   aiConnection?: import("../ai-connection-router.js").AiRuntimeConnectionBinding;
   workspaceBinding?: AgentWorkspaceBinding;
 };

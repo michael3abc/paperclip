@@ -1,5 +1,17 @@
 import { expect, it } from "vitest";
 import { taskBrowserControlSchema, taskBrowserOpenSchema, taskBrowserStatusSchema } from "./task-browser.js";
+import { agentRuntimeConfigSchema } from "./validators/agent.js";
+
+it("preserves the three per-agent browser policies and rejects unsafe or repeated choices", () => {
+  const configured = [{ profile: "owner-chrome", chromeProfile: "Profile 2" }, { profile: "owner-chrome", chromeProfile: "Default" }, { profile: "inanalysis" }];
+  for (const value of [undefined, [], configured]) {
+    expect(agentRuntimeConfigSchema.parse({ taskBrowserProfiles: value }).taskBrowserProfiles).toEqual(value);
+  }
+  for (const value of [null, [{ profile: "../outside" }], [{ profile: "owner", chromeProfile: "Profile 01" }],
+    [{ profile: "owner", chromeProfile: "../Default" }], [{ profile: "owner", label: "suo" }], [configured[0], configured[0]]]) {
+    expect(agentRuntimeConfigSchema.safeParse({ taskBrowserProfiles: value }).success).toBe(false);
+  }
+});
 
 it("defaults legacy status fields without treating an unmarked browser as consent", () => {
   const status = taskBrowserStatusSchema.parse({

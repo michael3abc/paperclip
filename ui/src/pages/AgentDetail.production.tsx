@@ -1724,6 +1724,7 @@ export function ConfigurationTab({
     <div className="space-y-6">
       <AgentConfigForm
         mode="edit"
+        showTaskBrowserProfiles
         agent={agent}
         onSave={(patch) => updateAgent.mutateAsync(patch)}
         isSaving={isConfigSaving}

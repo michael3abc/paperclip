@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { open } from "node:fs/promises";
 import { z } from "zod";
-import { taskBrowserProfileNameSchema, type TaskBrowserSession } from "@paperclipai/shared";
+import { taskBrowserProfileChoiceSchema, taskBrowserProfileNameSchema, type TaskBrowserSession } from "@paperclipai/shared";
 import { conflict, HttpError, notFound, tooManyRequests } from "../errors.js";
 
 const upstreamSession = z.object({
@@ -13,7 +13,7 @@ const upstreamSession = z.object({
   profile: taskBrowserProfileNameSchema.nullable().default(null),
   consent: z.boolean().default(false),
 });
-const upstreamError = z.object({ error: z.string() });
+const upstreamError = z.object({ error: z.string(), profile: taskBrowserProfileNameSchema.optional() });
 const openErrors = {
   profile_in_use: [409, "Linux Chrome 正在其他任務使用中。"],
   session_mode_conflict: [409, "此任務已有其他瀏覽器工作階段。請關閉該瀏覽器後再開啟 Linux Chrome。"],
@@ -23,13 +23,19 @@ const openErrors = {
   session_limit: [429, "Linux Chrome 工作階段已達上限。請關閉一個瀏覽器後再試。"],
   service_stopping: [503, "瀏覽器服務正在停止，請稍後再試。"],
   forbidden_role: [403, "瀏覽器服務尚未支援從 Paperclip 開啟。"],
+  profile_not_configured: [404, "此任務的 agent 沒有可用的 Linux Chrome 設定檔。"],
+  profile_not_found: [404, "Linux Chrome 資料目錄已不存在。"],
+  chrome_profile_not_found: [404, "Chrome 使用者目錄已不存在。"],
+  session_chrome_profile_conflict: [409, "此任務已開啟另一個 Chrome 使用者。請先關閉瀏覽器。"],
+  agent_profile_not_configured: [503, "瀏覽器主機設定檔無法使用。"],
+  profile_policy_unavailable: [503, "無法向 Paperclip 查詢此任務的瀏覽器設定檔。"],
 } as const;
 type UpstreamSession = z.infer<typeof upstreamSession>;
 export type BrowserScope = { issueId: string; companyId: string };
 type Ticket = BrowserScope & { sessionId: string; userId: string; viewerId: string; expiresAt: number };
 /** HOM-1173: the human control episode Paperclip granted to one mounted viewer. */
 type Binding = BrowserScope & { sessionId: string; userId: string; viewerId: string; lease: string };
-export type TaskBrowserConfig = { url?: string; tokenFile?: string; personalProfile?: string };
+export type TaskBrowserConfig = { url?: string; tokenFile?: string; personalProfile?: string; policyTokenFile?: string };
 export type TaskBrowserAutoRelease = {
   scope: BrowserScope; sessionId: string; reason: "viewer_disconnected" | "unbound_control";
 };
@@ -46,6 +52,7 @@ const newSecret = (bytes: number) => randomBytes(bytes).toString("base64url");
 export class TaskBrowser {
   readonly configured: boolean;
   readonly personalProfile: string | null;
+  readonly scopedProfiles: boolean;
   private readonly base?: URL;
   private token?: Promise<string>;
   private readonly tickets = new Map<string, Ticket>();
@@ -60,6 +67,7 @@ export class TaskBrowser {
     private readonly options: TaskBrowserOptions = {}) {
     if (Boolean(config.url) !== Boolean(config.tokenFile)) throw new Error("Both task-browser settings are required");
     this.configured = Boolean(config.url && config.tokenFile);
+    this.scopedProfiles = this.configured && Boolean(config.policyTokenFile);
     if (config.personalProfile !== undefined && !taskBrowserProfileNameSchema.safeParse(config.personalProfile).success) {
       throw new Error("PAPERCLIP_TASK_BROWSER_PERSONAL_PROFILE must match ^[a-z0-9-]{1,40}$");
     }
@@ -91,18 +99,24 @@ export class TaskBrowser {
   async request(path: string, init: RequestInit = {}) {
     const token = await this.credentials();
     const opening = path === "/v1/sessions" && init.method === "POST";
+    const profileLookup = path.startsWith("/v1/profiles/personal?");
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", `Bearer ${token}`);
+    if (init.body) headers.set("Content-Type", "application/json");
     try {
       const response = await fetch(new URL(path, this.base), { ...init, redirect: "error",
-        headers: { Authorization: `Bearer ${token}`, ...(init.body ? { "Content-Type": "application/json" } : {}) },
+        headers,
         signal: AbortSignal.timeout(opening ? 45_000 : 10_000) });
       if (!response.ok) {
-        if (opening) {
+        if (opening || profileLookup) {
           const parsed = upstreamError.safeParse(await response.json().catch(() => null));
           if (parsed.success && Object.hasOwn(openErrors, parsed.data.error)) {
             const code = parsed.data.error as keyof typeof openErrors;
             const [expectedStatus, message] = openErrors[code];
             if (response.status === expectedStatus) {
-              throw new HttpError(code === "forbidden_role" ? 502 : expectedStatus, message, { code });
+              throw new HttpError(code === "forbidden_role" ? 502 : expectedStatus, message, { code, ...(
+                parsed.data.profile ? { profile: parsed.data.profile } : {}
+              ) });
             }
           }
         } else {
@@ -134,18 +148,39 @@ export class TaskBrowser {
     return sessions.find(session => session.companyId === scope.companyId && session.profile === profile
       && session.state !== "closed" && session.issueId !== scope.issueId) ?? null;
   }
+  async profileChoices(companyId: string) {
+    const response = await this.request(`/v1/profiles?${new URLSearchParams({ companyId })}`);
+    const choices = z.array(taskBrowserProfileChoiceSchema).safeParse(await response.json().catch(() => null));
+    if (!choices.success) throw new HttpError(502, "Task browser returned invalid profile choices");
+    return choices.data;
+  }
+  async authorizeProfileClient(scope: BrowserScope, challenge: string, runToken: string) {
+    const response = await this.request("/v1/profiles/authorize", {
+      method: "POST", headers: { "X-Paperclip-Source-Run-Token": runToken },
+      body: JSON.stringify({ ...scope, challenge }),
+    });
+    await response.body?.cancel();
+  }
+  async resolvePersonalProfile(scope: BrowserScope) {
+    if (!this.scopedProfiles) return this.personalProfile;
+    const response = await this.request(`/v1/profiles/personal?${new URLSearchParams(scope)}`);
+    const parsed = z.object({ profile: taskBrowserProfileNameSchema.nullable() }).safeParse(await response.json().catch(() => null));
+    if (!parsed.success) throw new HttpError(502, "Task browser returned an invalid Linux Chrome profile");
+    return parsed.data.profile;
+  }
   async openPersonalProfile(scope: BrowserScope) {
     const profile = this.personalProfile;
-    if (!profile) throw notFound("Linux Chrome is not configured");
+    if (!this.scopedProfiles && !profile) throw notFound("Linux Chrome is not configured");
     const response = await this.request("/v1/sessions", {
-      method: "POST", body: JSON.stringify({ ...scope, profile, consent: true }),
+      method: "POST", body: JSON.stringify({ ...scope, ...(this.scopedProfiles ? { policySelect: true } : { profile }), consent: true }),
     });
     const parsed = upstreamSession.safeParse(await response.json().catch(() => null));
     if (!parsed.success || parsed.data.issueId !== scope.issueId || parsed.data.companyId !== scope.companyId
-      || parsed.data.profile !== profile || !parsed.data.consent || parsed.data.state !== "ready") {
+      || !parsed.data.profile || (!this.scopedProfiles && parsed.data.profile !== profile)
+      || !parsed.data.consent || parsed.data.state !== "ready") {
       throw new HttpError(502, "Task browser returned an invalid Linux Chrome session");
     }
-    return parsed.data;
+    return { ...parsed.data, profile: parsed.data.profile };
   }
   publicSession(session: UpstreamSession, userId: string): TaskBrowserSession {
     const isMe = session.control.mode === "human" && session.control.userId === userId;

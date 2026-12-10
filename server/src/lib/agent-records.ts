@@ -78,6 +78,8 @@ export interface ClaudeLoginContext {
 export interface UpdateAgentOptions {
   /** Only the worker-policy save service may mutate this coupled policy/document. */
   allowPmWorkerPolicyUpdate?: boolean;
+  /** Board-authorized setting or revision rollback for this agent. */
+  allowTaskBrowserProfileUpdate?: boolean;
   responsibleUserId?: string | null;
   expectedConfigurationRevision?: string;
   expectedConfiguration?: Pick<AgentConfigurationRecord, "adapterType" | "adapterConfig" | "runtimeConfig" | "defaultEnvironmentId">;
