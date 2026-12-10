@@ -21,7 +21,8 @@ describe("progress log parsers", () => {
     const json = { ...watch, parser: "json" as const };
     expect(parseProgressSource('{"current":12,"total":40,"etaSeconds":60,"state":"done","next":"x","note":"ok","secret":"never"}', json, at))
       .toEqual({ current: 12, total: 40, state: "done", next: "x", note: "ok", etaAt: new Date(at + 60000).toISOString() });
-    for (const text of ["no", "[]", '{"current":-1}', '{"state":"bad"}', JSON.stringify({ note: "x".repeat(301) })]) {
+    expect(parseProgressSource('{"current":8,"total":20,"next":9,"note":1.5}', json, at)).toEqual({ current: 8, total: 20, next: "9", note: "1.5" });
+    for (const text of ["no", "[]", '{"current":-1}', '{"state":"bad"}', '{"next":true}', '{"next":{}}', JSON.stringify({ note: "x".repeat(301) })]) {
       expect(parseProgressSource(text, json, at)).toEqual({ error: { code: "invalid_json" } });
     }
     expect(parseProgressSource("{}", json, at, 65537)).toEqual({ error: { code: "too_large" } });

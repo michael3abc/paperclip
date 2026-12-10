@@ -1,3 +1,4 @@
+import { hostname } from "node:os";
 import { parseProgressDocument, type IssueProgressResponse, type ProgressTrack, type ProgressLive, type ProgressErrorCode } from "@paperclipai/shared";
 import { listCompanyHosts, type RegistryHost } from "./host-registry.js";
 import { hostCircuitBreaker, type HostCircuitBreaker } from "./host-circuit-breaker.js";
@@ -17,10 +18,28 @@ interface Dependencies {
   breaker?: HostCircuitBreaker;
   draining?: () => boolean;
   trackWork?: <T>(work: Promise<T>) => Promise<T>;
+  localHostname?: () => string;
 }
 function boundedSet<K, V>(map: Map<K, V>, key: K, value: V, limit = 1024) {
   map.delete(key); map.set(key, value);
   while (map.size > limit) map.delete(map.keys().next().value!);
+}
+
+const LOOPBACK_NAMES = new Set(["localhost", "127.0.0.1"]);
+/**
+ * Resolve a watch host among the company's registry hosts only. Exact ids win; otherwise a
+ * unique case-insensitive id or SSH alias. Agents also name the Paperclip host as localhost
+ * or its hostname: those mean the company's single local host (no SSH alias).
+ */
+export function resolveProgressHost(available: RegistryHost[], name: string, localHostname: string): RegistryHost | undefined {
+  const exact = available.find(host => host.id === name);
+  if (exact) return exact;
+  const lower = name.toLowerCase();
+  const named = available.filter(host => host.id.toLowerCase() === lower || host.sshAlias?.toLowerCase() === lower);
+  if (named.length) return named.length === 1 ? named[0] : undefined;
+  if (!LOOPBACK_NAMES.has(lower) && lower !== localHostname.toLowerCase()) return undefined;
+  const local = available.filter(host => !host.sshAlias);
+  return local.length === 1 ? local[0] : undefined;
 }
 
 /** Process-owned caches and admission; no background jobs or agent wakes. */
@@ -30,6 +49,7 @@ export function createIssueProgressService(deps: Dependencies = {}) {
   const breaker = deps.breaker ?? hostCircuitBreaker;
   const draining = deps.draining ?? isIdleTaskDrainActive;
   const trackWork = deps.trackWork ?? trackIdleWork;
+  const localHostname = deps.localHostname ?? hostname;
   const cache = new Map<string, { expires: number; value: SourceObservation }>();
   const pending = new Map<string, Promise<SourceObservation>>();
   const rates = new Map<string, Rate>();
@@ -118,7 +138,7 @@ export function createIssueProgressService(deps: Dependencies = {}) {
     response.tracks = await Promise.all(parsed.tracks.map(async track => {
       const value = live(track, now());
       if (track.watch) {
-        const host = available.find(host => host.id === track.watch!.host);
+        const host = resolveProgressHost(available, track.watch.host, localHostname());
         try {
           if (!host) throw new ProgressReadError("host_not_available");
           const observation = await read(issue.companyId, host, track.watch.path);
