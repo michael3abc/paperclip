@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
 import request from "supertest";
-import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { ServerAdapterModule } from "../adapters/index.js";
 
 const mockAgentService = vi.hoisted(() => ({
@@ -178,6 +178,15 @@ import {
 } from "./helpers/agent-adapter-validation-harness.js";
 
 describe("agent routes adapter validation: runner rollout and upgrades", () => {
+  // Warm the route transforms before the first request test starts its timeout.
+  beforeAll(async () => {
+    registerModuleMocks();
+    await Promise.all([
+      vi.importActual<typeof import("../routes/agents.js")>("../routes/agents.js"),
+      vi.importActual<typeof import("../middleware/index.js")>("../middleware/index.js"),
+    ]);
+  }, 120_000);
+
   beforeEach(async () => {
     vi.stubEnv("PAPERCLIP_ACPX_CANDIDATE_ADMISSION", undefined);
     vi.resetModules();
