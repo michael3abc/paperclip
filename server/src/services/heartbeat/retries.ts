@@ -46,7 +46,7 @@ import { RUNNER_REVISION_MISMATCH_CODE, RUNNER_REVISION_MISMATCH_RETRY, RUNNER_R
 import { STORAGE_UNAVAILABLE_CODE, STORAGE_UNAVAILABLE_RETRY, STORAGE_UNAVAILABLE_WAIT_RETRY_REASON } from "../../storage/storage-unavailable.js";
 import { WORKSPACE_RUNTIME_UPDATING_CODE, WORKSPACE_RUNTIME_UPDATING_RETRY } from "../workspace-provider-failure.js";
 import { CONTROLLER_LEASE_LOST_FAILURE_CODE } from "../legacy-controller-lease.js";
-import { UNKNOWN_FAILURE_TRANSIENT_ATTEMPTS, classifyRunFailure, runFailureBackoffMs, shouldAutoRetryRunFailure } from "../recovery/failure-classification.js";
+import { TRANSIENT_FAILURE_NOTICE_THRESHOLD, UNKNOWN_FAILURE_TRANSIENT_ATTEMPTS, classifyRunFailure, runFailureBackoffMs, shouldAutoRetryRunFailure } from "../recovery/failure-classification.js";
 import { maybePostWorkerTaskStalledNotice } from "../recovery/worker-task-stalled-notice.js";
 import { maybePostTransientFailureStreakNotice } from "../recovery/transient-failure-notice.js";
 import { hostCircuitBreaker, hostCircuitKeyForAgent } from "../host-circuit-breaker.js";
@@ -1293,7 +1293,8 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
               reason: "The previous workspace verification lease still requires cleanup.", details: {} };
           }
           const continuation = issueId && (retryReason === "transient_failure" || retryReason === SERVER_RESTART_RETRY_REASON
-            || retryReason === INTERRUPTED_PREPARATION_RETRY_REASON || isPreparationWaitRetryReason(retryReason)
+            || retryReason === INTERRUPTED_PREPARATION_RETRY_REASON || retryReason === ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON
+            || isPreparationWaitRetryReason(retryReason)
             || retryReason === AGENT_DIRECTORY_BUSY_RETRY_REASON)
             ? await admitExplicitContinuationRetry({
             db: tx as unknown as Db, companyId: run.companyId, issueId, agentId: run.agentId,
@@ -1629,13 +1630,22 @@ export function createHeartbeatRetries(db: Db, dependencies: HeartbeatRetryDepen
       });
     }
 
-    if (failureClassBudget) {
-      // One informational notice per streak; it never blocks the retry.
-      await maybePostTransientFailureStreakNotice(db, {
+    const providerOutage = run.errorCode === ENVIRONMENT_PROVIDER_UNAVAILABLE_CODE;
+    if (failureClassBudget || providerOutage) {
+      // The provider wait has its own counter. Count the preceding fast
+      // retries in the same streak and report the deadline that was saved.
+      const consecutiveFailures = providerOutage
+        ? await countConsecutiveSameCodeFailures(run, TRANSIENT_FAILURE_NOTICE_THRESHOLD + 1).catch(error => {
+          logger.warn({ err: error, runId: run.id }, "could not count failures for the sandbox provider outage notice");
+          return null;
+        })
+        : schedule.attempt;
+      if (consecutiveFailures !== null) await maybePostTransientFailureStreakNotice(db, {
         companyId: run.companyId,
         issueId: issueId ?? readNonEmptyString(contextSnapshot.issueId),
         run,
-        consecutiveFailures: schedule.attempt,
+        consecutiveFailures,
+        ...(providerOutage ? { nextRetryAt: dueAt } : {}),
       });
     }
 

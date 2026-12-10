@@ -467,6 +467,7 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
   it.each([
     ["executionRunId", "native_safe_replacement"], ["checkoutRunId", "native_safe_replacement"],
     ["executionRunId", "native_provider_overloaded"], ["checkoutRunId", "native_provider_overloaded"],
+    ["executionRunId", "interrupted_preparation"], ["checkoutRunId", "interrupted_preparation"],
   ] as const)("suppresses delayed retry after another run acquires %s (%s)", async (lock, retryReason) => {
     const { companyId, agentId } = await seedCompanyAndAgent();
     const issueId = randomUUID();

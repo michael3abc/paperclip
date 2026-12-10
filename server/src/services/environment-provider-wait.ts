@@ -1,9 +1,9 @@
+import { RUN_FAILURE_BACKOFF_CAP_MS } from "./recovery/failure-classification.js";
+
 export const ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON = "environment_provider_wait";
 
 export const ENVIRONMENT_PROVIDER_WAIT = {
   delaysMs: [60_000, 2 * 60_000, 5 * 60_000],
-  ceilingMs: 30 * 60_000,
-  maxAttempts: 12,
   parkedRecheckMs: 30_000,
   probeStartGraceMs: 60_000,
   probeRunningBoundMs: 10 * 60_000,
@@ -56,13 +56,13 @@ export function environmentProviderWaitRetry(run: WaitRun, now: Date) {
   const wait = environmentProviderWaitFor(run, now);
   if (!wait) return null;
   const consumed = run.scheduledRetryReason === ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON ? run.scheduledRetryAttempt ?? 0 : 0;
-  const remainingMs = Date.parse(wait.waitingSince) + ENVIRONMENT_PROVIDER_WAIT.ceilingMs - now.getTime();
   const delays = ENVIRONMENT_PROVIDER_WAIT.delaysMs;
-  const delayMs = Math.min(delays[Math.min(consumed, delays.length - 1)]!, Math.max(0, remainingMs));
+  const delayMs = delays[consumed] ?? Math.min(
+    RUN_FAILURE_BACKOFF_CAP_MS, delays[2] * 2 ** (consumed - 2),
+  );
   return {
     retryReason: ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON,
     wakeReason: ENVIRONMENT_PROVIDER_WAIT.wakeReason,
-    maxAttempts: remainingMs > 0 ? ENVIRONMENT_PROVIDER_WAIT.maxAttempts : consumed,
     delayMs,
   };
 }

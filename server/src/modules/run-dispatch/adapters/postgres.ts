@@ -60,7 +60,7 @@ import { collectDispositionRepairSourceState } from "../../../services/recovery/
 import { legacyDispositionEpisode, legacyDispositionFingerprint } from "../../../services/recovery/legacy-continuation.js";
 import { appendHeartbeatRunEvent } from "../../../services/heartbeat-run-events.js";
 import { emitAgentTaskRun } from "../../../services/agent-task-run-telemetry.js";
-import { issueService } from "../../../services/issues.js";
+import { issueService, TERMINAL_HEARTBEAT_RUN_STATUSES } from "../../../services/issues.js";
 import { verifyBlockerStallWake } from "../../../services/recovery/blocker-stall-wakeups.js";
 import { verifyIssueMonitorWake } from "../../../services/issue-monitors.js";
 import { readPredecessorRetirementFallback } from "../../../services/native-runtime/predecessor-retirement.js";
@@ -125,7 +125,7 @@ function isAbandonablePriorExecution(blocker: ExecutionBlockerView) {
 }
 type LoadGateFactsInput = {
   retryOfRunId?: string | null;
-  retrySource?: Pick<HeartbeatRun, "status" | "errorCode" | "resultJson">;
+  retrySource?: Pick<HeartbeatRun, "id" | "issueId" | "runtimeMode" | "status" | "errorCode" | "resultJson">;
   conversationContinuation: boolean;
   responsibleUserId: string | null;
   runId: string;
@@ -137,7 +137,7 @@ type LoadGateFactsInput = {
   wakeupRequestId: string | null;
 };
 type LoadGateFactsResult =
-  | { agentFound: true; facts: ScheduledRetryFacts }
+  | { agentFound: true; facts: ScheduledRetryFacts; terminalPredecessorCheckoutId?: string }
   | { agentFound: false; issueId: string | null };
 type LoadStalenessFactsInput = {
   responsibleUserId: string | null;
@@ -423,6 +423,8 @@ export function createPostgresRunDispatchAdapter(
       ?? input.retryOfRunId ?? readNonEmptyString(input.contextSnapshot.retryOfRunId);
     const source = retryAuthoritySourceId ? await dbOrTx.select({
       id: heartbeatRuns.id, status: heartbeatRuns.status, errorCode: heartbeatRuns.errorCode, resultJson: heartbeatRuns.resultJson,
+      issueId: sql<string | null>`coalesce(${heartbeatRuns.issueId}::text, ${heartbeatRuns.contextSnapshot}->>'issueId')`,
+      runtimeMode: heartbeatRuns.runtimeMode,
     }).from(heartbeatRuns).where(and(
       eq(heartbeatRuns.companyId, input.companyId), eq(heartbeatRuns.agentId, input.agentId),
       eq(heartbeatRuns.id, retryAuthoritySourceId),
@@ -498,7 +500,14 @@ export function createPostgresRunDispatchAdapter(
       && await continuesNoWorkRunOnBlockedTask(dbOrTx as unknown as Db, { companyId: input.companyId, runId: input.runId });
     facts.issueAssigneeAgentId = issue.assigneeAgentId;
     facts.issueExecutionRunId = issue.executionRunId;
-    facts.issueCheckoutRunId = issue.checkoutRunId;
+    // Stranded recovery can schedule from a terminal preparation that still
+    // has a historical checkout but no execution claim. Retire only the exact
+    // scoped legacy predecessor's checkout at promotion.
+    const terminalPredecessorCheckoutId = retryReason === "interrupted_preparation" &&
+      source && source.id === input.retryOfRunId && source.issueId === issue.id &&
+      source.runtimeMode === "legacy" && TERMINAL_HEARTBEAT_RUN_STATUSES.has(source.status) &&
+      issue.checkoutRunId === source.id ? source.id : undefined;
+    facts.issueCheckoutRunId = terminalPredecessorCheckoutId ? null : issue.checkoutRunId;
     if (input.conversationContinuation || retryReason === "interrupted_preparation") {
       facts.pendingResponse = await connectionContinuationPendingResponse(dbOrTx as unknown as Db,
         issue, input.responsibleUserId, input.runId);
@@ -595,7 +604,7 @@ export function createPostgresRunDispatchAdapter(
           }
         : null;
 
-    return { agentFound: true, facts };
+    return { agentFound: true, facts, terminalPredecessorCheckoutId };
   }
 
   async function evaluateScheduledRetryGate(input: EvaluateScheduledRetryGateInput) {
@@ -1079,6 +1088,12 @@ export function createPostgresRunDispatchAdapter(
         companyId: input.companyId,
         now,
       }, issueId);
+      if (promoted.applied && issueId && factsResult.terminalPredecessorCheckoutId) {
+        await tx.update(issues).set({ checkoutRunId: null, updatedAt: now }).where(and(
+          eq(issues.companyId, run.companyId), eq(issues.id, issueId),
+          eq(issues.checkoutRunId, factsResult.terminalPredecessorCheckoutId),
+        ));
+      }
       return promoted.applied
         ? {
             outcome: {
