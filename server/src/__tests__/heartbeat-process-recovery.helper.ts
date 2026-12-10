@@ -1897,21 +1897,23 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     "preserves AI configuration recovery and reports only unexpected causes: %s", async (cause) => {
       const { companyId, agentId, issueId, runId, wakeupRequestId } = await seedQueuedIssueRunFixture();
       await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: "responsible-user", status: "active", membershipRole: "member" }).onConflictDoNothing();
-      await db.update(agents).set({ runtimeConfig: {
-        heartbeat: { wakeOnDemand: true, maxConcurrentRuns: 1 },
-        aiConnection: { provider: "openai", method: "api_key", mode: "responsible_user" },
-      } }).where(eq(agents.id, agentId));
+      // Managed auth scans cwd ancestors before selecting the personal default.
+      const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-ai-recovery-"));
       const prepare = vi.spyOn(aiConnectionRuntime, "prepareManagedAiRuntime");
-      if (cause !== "missing_default") prepare.mockRejectedValueOnce(
-        cause === "credential_not_shared"
-          ? aiConnectionCredentialNotSharedFailure()
-          : cause === "unmarked_forbidden"
-            ? forbidden("This credential is not shared with the responsible user", { code: "ai_connection_credential_not_shared" })
-          : cause === "unmarked_http_error"
-          ? unprocessable("Connect an account and choose your personal default", { code: "ai_connection_default_missing" })
-          : new Error(cause),
-      );
       try {
+        await db.update(agents).set({ adapterConfig: { cwd }, runtimeConfig: {
+          heartbeat: { wakeOnDemand: true, maxConcurrentRuns: 1 },
+          aiConnection: { provider: "openai", method: "api_key", mode: "responsible_user" },
+        } }).where(eq(agents.id, agentId));
+        if (cause !== "missing_default") prepare.mockRejectedValueOnce(
+          cause === "credential_not_shared"
+            ? aiConnectionCredentialNotSharedFailure()
+            : cause === "unmarked_forbidden"
+              ? forbidden("This credential is not shared with the responsible user", { code: "ai_connection_credential_not_shared" })
+            : cause === "unmarked_http_error"
+            ? unprocessable("Connect an account and choose your personal default", { code: "ai_connection_default_missing" })
+            : new Error(cause),
+        );
         const heartbeat = heartbeatService(db);
         await heartbeat.resumeQueuedRuns();
         await waitForRunToSettle(heartbeat, runId, 5_000);
@@ -1942,6 +1944,7 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
         expect(wakeup.status).toBe("failed");
       } finally {
         prepare.mockRestore();
+        await fs.rm(cwd, { recursive: true, force: true });
         await db.delete(companyMemberships).where(eq(companyMemberships.companyId, companyId));
       }
     },
