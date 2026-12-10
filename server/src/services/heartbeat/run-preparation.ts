@@ -2989,16 +2989,16 @@ export async function buildPaperclipWakePayload(input: {
     annotationDeltas,
     planReviewContext,
     documentReviewContext,
+    wakeCommentCutRevisions: Object.fromEntries(cutExistingIds.flatMap((id) => {
+      const row = commentsById.get(id);
+      return row && !row.deletedAt ? [[id, row.updatedAt.toISOString()]] : [];
+    })),
     commentWindow: {
       requestedCount: commentIds.length,
       includedCount: comments.length,
       missingCount: missingCommentCount,
       cutCount,
       cutCommentIds,
-      cutCommentRevisions: Object.fromEntries(cutExistingIds.flatMap((id) => {
-        const row = commentsById.get(id);
-        return row && !row.deletedAt ? [[id, row.updatedAt.toISOString()]] : [];
-      })),
       cutAttachmentCount,
     },
     truncated: payloadTruncated,

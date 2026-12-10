@@ -155,6 +155,11 @@ describe("wake comment window", () => {
       cutCommentIds: [],
       cutAttachmentCount: 0,
     });
+    expect(payload?.wakeCommentCutRevisions).toEqual({
+      c1: "2026-11-01T00:00:00.000Z",
+      c2: "2026-11-01T00:01:00.000Z",
+      c3: "2026-11-01T00:02:00.000Z",
+    });
     expect(payload?.truncated).toBe(false);
     const prompt = renderPaperclipWakePrompt(payload);
     expect(prompt).toContain("- pending comments: 3/3");

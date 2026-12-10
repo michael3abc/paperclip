@@ -21,9 +21,10 @@ it("records clipped and omitted queued revisions while crediting the complete wa
     wakePayload: { issue: { id: issueId }, reason: "issue_commented", commentIds: ["clipped", "omitted", "whole"],
       comments: [{ id: "clipped", body: "Partial", updatedAt: revision, bodyTruncated: true },
         { id: "whole", body: "Whole", updatedAt: revision }],
-      commentWindow: { cutCommentRevisions: { omitted: revision } } },
+      wakeCommentCutRevisions: { omitted: revision } },
     completionContract: { id: "70000000-0000-4000-8000-000000000007", sha256: `sha256:${"a".repeat(64)}`,
-      schemaVersion: "paperclip.run-result.v1", contract: { revision: "1", objective: "Check queued input", criteria: [] } },
+      schemaVersion: "paperclip.run-result.v1", contract: { revision: "1", objective: "Check queued input",
+        criteria: [{ id: "receipt", requirement: "Check the queued input receipt" }] } },
     runtimeContext: nativeRuntimeContextFixture(), onDeliveredContinuationMessages: (delivery) => receipts.push(delivery),
   });
   expect(receipts).toEqual([{ delivered: { whole: revision }, bootstrap: { whole: revision },

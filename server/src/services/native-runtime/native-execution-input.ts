@@ -443,7 +443,7 @@ export function buildNativeExecutionInput(input: BuildNativeExecutionInput): Nat
       ? continuationMessageRevisions((renderedContinuation as ExecutionContinuationEnvelope).messages ?? []) : {};
     const rawWake = input.wakePayload as {
       comments?: Array<Record<string, unknown>>;
-      commentWindow?: { cutCommentRevisions?: Record<string, string> };
+      wakeCommentCutRevisions?: Record<string, string>;
     } | null | undefined;
     const wakeComments = Array.isArray(rawWake?.comments) ? rawWake.comments.filter((comment) =>
       comment && !comment.deletedAt && typeof comment.body === "string" && comment.body.trim()) : [];
@@ -466,7 +466,7 @@ export function buildNativeExecutionInput(input: BuildNativeExecutionInput): Nat
     ]);
     const revisions = {
       ...continuationMessageRevisions(wake?.executionContinuation?.messages ?? []),
-      ...rawWake?.commentWindow?.cutCommentRevisions,
+      ...rawWake?.wakeCommentCutRevisions,
       ...continuationMessageRevisions(wakeComments.map((comment) => ({ ...comment, bodyTruncated: false }))),
     };
     const omitted = (sent: Record<string, string>) => Object.fromEntries(Object.entries(revisions)
