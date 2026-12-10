@@ -143,6 +143,21 @@ events on the viewer before noVNC (`ui/src/lib/task-browser-keys.ts`):
 - View-only viewers intercept nothing. The companion's per-controller input
   filter still applies to every typed key.
 
+### Touch keyboard (HOM-1195)
+
+On a device with a coarse pointer, the connected viewer shows **鍵盤** inside
+the viewer region while this viewer owns input. Tap the remote field, then tap
+**鍵盤** to open the system keyboard without returning control. Long-press the
+focused keyboard area to open the system paste menu.
+
+The local field uses the base text size to avoid iOS focus zoom and disables
+autocapitalization, autocorrection, autocomplete and spellcheck. The viewer
+releases remote modifiers before forwarding committed text, Backspace, Return
+or paste. IME text goes out once at commit. System paste follows the same limit,
+trailing newline handling and non-ASCII warning as desktop paste. The field
+blurs and disappears when control is lost, the viewer disconnects or the user
+leaves. The companion's x11vnc keymap applies to all forwarded text.
+
 Moved verbatim from `AGENTS.md` on 2026-11-13. These rules and records stay binding; read this file before acting on the topic. Sidebar status, coordinator sidebar, PDF preview, live work cards, worker-card collapse UI
 
 Worker-card collapse is presentation only. The session-bridge proof endpoint

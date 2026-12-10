@@ -6,8 +6,8 @@ import { taskBrowserApi } from "@/api/task-browser";
 import { usePageVisibility } from "@/lib/page-visibility";
 import { loadBrowserRfb, type BrowserRfb } from "@/lib/task-browser-rfb";
 import {
-  TASK_BROWSER_MODIFIER_KEYSYMS, TASK_BROWSER_PASTE_LIMIT, isTaskBrowserNumLock, isTaskBrowserPasteShortcut,
-  taskBrowserKeypadDigit, taskBrowserPasteKeysyms,
+  TASK_BROWSER_BACKSPACE_KEYSYM, TASK_BROWSER_MODIFIER_KEYSYMS, TASK_BROWSER_PASTE_LIMIT, TASK_BROWSER_RETURN_KEYSYM,
+  isTaskBrowserNumLock, isTaskBrowserPasteShortcut, taskBrowserKeypadDigit, taskBrowserPasteKeysyms, taskBrowserTextKeysyms,
 } from "@/lib/task-browser-keys";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -107,6 +107,80 @@ async function releaseTaskBrowserLease(issueId: string, lease: string) {
   }
 }
 
+// Keep one deletable character in the local field even when the remote field is empty.
+const MOBILE_INPUT_SENTINEL = "\u200b";
+
+function bindMobileInput(field: HTMLTextAreaElement, canSend: () => boolean,
+  send: (keysyms: number[]) => void, pasteText: (text: string) => void) {
+  let composing = false;
+  const ready = () => canSend() && field.ownerDocument.activeElement === field;
+  const reset = () => {
+    field.value = MOBILE_INPUT_SENTINEL;
+    field.setSelectionRange(field.value.length, field.value.length);
+  };
+  const focus = () => { composing = false; reset(); };
+  const compositionStart = () => { composing = ready(); };
+  const compositionEnd = (event: CompositionEvent) => {
+    if (!composing) return;
+    composing = false;
+    if (!ready()) return;
+    send(taskBrowserTextKeysyms(event.data));
+    reset();
+  };
+  const edit = (event: InputEvent) => {
+    if (!ready() || composing || event.isComposing) return;
+    const before = event.type === "beforeinput";
+    // Non-cancelable edits are handled by the subsequent input event.
+    if (before && !event.cancelable) return;
+    switch (event.inputType) {
+      case "deleteContentBackward":
+        send([TASK_BROWSER_BACKSPACE_KEYSYM]);
+        break;
+      case "insertLineBreak":
+      case "insertParagraph":
+        send([TASK_BROWSER_RETURN_KEYSYM]);
+        break;
+      case "insertText":
+      case "insertReplacementText":
+      case "insertFromPaste": {
+        const data = event.data ?? event.dataTransfer?.getData("text/plain");
+        if (data == null && before) return;
+        const text = data ?? field.value.replace(MOBILE_INPUT_SENTINEL, "");
+        if (event.inputType === "insertFromPaste") pasteText(text);
+        else send(taskBrowserTextKeysyms(text));
+        break;
+      }
+      default:
+        if (!before) reset();
+        return;
+    }
+    if (before) event.preventDefault();
+    reset();
+  };
+  const paste = (event: ClipboardEvent) => {
+    if (!ready() || composing || !event.clipboardData) return;
+    // Cancel native insertion so this paste does not also produce an input event.
+    event.preventDefault();
+    pasteText(event.clipboardData.getData("text/plain"));
+    reset();
+  };
+  field.addEventListener("focus", focus);
+  field.addEventListener("compositionstart", compositionStart);
+  field.addEventListener("compositionend", compositionEnd);
+  field.addEventListener("beforeinput", edit);
+  field.addEventListener("input", edit);
+  field.addEventListener("paste", paste);
+  return () => {
+    field.removeEventListener("focus", focus);
+    field.removeEventListener("compositionstart", compositionStart);
+    field.removeEventListener("compositionend", compositionEnd);
+    field.removeEventListener("beforeinput", edit);
+    field.removeEventListener("input", edit);
+    field.removeEventListener("paste", paste);
+    field.blur();
+  };
+}
+
 /**
  * Status line and viewport shared by the dialog and the side-panel tab.
  * `connect` says whether a VNC connection may exist right now: every transition
@@ -143,6 +217,7 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
     socket: BrowserRfb; canvas: HTMLCanvasElement; x: number; y: number; width: number; height: number;
   } | null>(null);
   const target = useRef<HTMLDivElement>(null);
+  const mobileInput = useRef<HTMLTextAreaElement>(null);
   const rfb = useRef<BrowserRfb | null>(null);
   const session = status.data?.session;
   const active = isActiveTaskBrowserSession(session);
@@ -158,6 +233,7 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
     episode.current += 1;
     setFirstClick(null);
     if (rfb.current) rfb.current.viewOnly = true;
+    mobileInput.current?.blur();
     const current = held.current;
     held.current = null;
     if (!current) return;
@@ -212,6 +288,7 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
     const failed = () => {
       if (socket) socket.viewOnly = true;
       if (disposed || retry) return;
+      mobileInput.current?.blur();
       setConnection("failed"); setFirstClick(null);
       retry = setTimeout(() => setAttempt(value => value + 1), retryDelay(reconnects.current++));
     };
@@ -271,6 +348,17 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
     const tap = (socket: BrowserRfb, keysym: number, code: string | null) => {
       socket.sendKey(keysym, code, true); socket.sendKey(keysym, code, false);
     };
+    const send = (socket: BrowserRfb, keysyms: number[]) => {
+      // The remote may still hold modifiers from the local keyboard or paste shortcut.
+      for (const modifier of TASK_BROWSER_MODIFIER_KEYSYMS) socket.sendKey(modifier, null, false);
+      for (const keysym of keysyms) tap(socket, keysym, null);
+    };
+    const pasteText = (socket: BrowserRfb, text: string) => {
+      const { keysyms, tooLong, beyondAscii } = taskBrowserPasteKeysyms(text);
+      if (tooLong) { setPasteNotice(`貼上內容超過 ${TASK_BROWSER_PASTE_LIMIT} 字元，未送出。`); return; }
+      send(socket, keysyms);
+      setPasteNotice(beyondAscii ? "已貼上；中文等非英數字元在遠端可能無法完整輸入，請確認結果。" : "");
+    };
     const keydown = (event: KeyboardEvent) => {
       const socket = rfb.current;
       if (!socket) return;
@@ -290,17 +378,20 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
       const socket = rfb.current;
       if (!socket) return;
       event.preventDefault(); event.stopPropagation();
-      const { keysyms, tooLong, beyondAscii } = taskBrowserPasteKeysyms(event.clipboardData?.getData("text/plain") ?? "");
-      if (tooLong) { setPasteNotice(`貼上內容超過 ${TASK_BROWSER_PASTE_LIMIT} 字元，未送出。`); return; }
-      // The paste shortcut's modifiers may already be held remotely; typed text must not combine with them.
-      for (const modifier of TASK_BROWSER_MODIFIER_KEYSYMS) socket.sendKey(modifier, null, false);
-      for (const keysym of keysyms) tap(socket, keysym, null);
-      setPasteNotice(beyondAscii ? "已貼上；中文等非英數字元在遠端可能無法完整輸入，請確認結果。" : "");
+      pasteText(socket, event.clipboardData?.getData("text/plain") ?? "");
     };
+    const field = mobileInput.current;
+    const socket = rfb.current;
+    const unbindMobileInput = field && socket ? bindMobileInput(field,
+      () => rfb.current === socket && !socket.viewOnly,
+      keysyms => { if (keysyms.length) send(socket, keysyms); },
+      text => pasteText(socket, text),
+    ) : undefined;
     viewport.addEventListener("keydown", keydown, true);
     viewport.addEventListener("keyup", keyup, true);
     viewport.addEventListener("paste", paste);
     return () => {
+      unbindMobileInput?.();
       viewport.removeEventListener("keydown", keydown, true);
       viewport.removeEventListener("keyup", keyup, true);
       viewport.removeEventListener("paste", paste);
@@ -387,6 +478,13 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
       ? <p role="alert" className="text-sm text-destructive">無法取得瀏覽器狀態，已停止輸入；正在重試。</p>
       : takeFailed && <p role="alert" className="text-sm text-destructive">無法接手，請再點一次畫面。</p>}
     {pasteNotice && <p role="status" className="text-sm text-muted-foreground">{pasteNotice}</p>}
+    {canInput && <div className="relative hidden w-fit any-pointer-coarse:inline-flex">
+      <Button variant="outline" type="button" className="h-11" onClick={() => mobileInput.current?.focus({ preventScroll: true })}>鍵盤</Button>
+      {/* While focused, this touch target also opens the system paste menu on long press. */}
+      <textarea ref={mobileInput} aria-label="遠端瀏覽器輸入" tabIndex={-1} rows={1} inputMode="text" enterKeyHint="enter"
+        autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false}
+        className="pointer-events-none absolute inset-0 size-full resize-none border-0 bg-transparent text-base text-transparent caret-transparent focus:pointer-events-auto" />
+    </div>}
     <div className={viewportClassName} data-task-browser-viewer="true" data-click-to-control={canTakeOver || undefined} aria-label="瀏覽器畫面" ref={target} />
   </>;
 }

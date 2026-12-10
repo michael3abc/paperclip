@@ -280,20 +280,21 @@ it("keeps task shortcuts blocked while the browser dialog owns the keyboard", as
   expect(hasBlockingShortcutDialog()).toBe(true);
 });
 
+function paste(text: string, target: HTMLElement = sockets[0].canvas) {
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? text : "") } });
+  act(() => { target.dispatchEvent(event); });
+  return event;
+}
+const releases = [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec, 0xfe03]
+  .map(keysym => [keysym, null, false]);
+
 describe("keypad and paste input (HOM-411)", () => {
   function key(type: "keydown" | "keyup", init: KeyboardEventInit) {
     const event = new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init });
     act(() => { sockets[0].canvas.dispatchEvent(event); });
     return event;
   }
-  function paste(text: string) {
-    const event = new Event("paste", { bubbles: true, cancelable: true });
-    Object.defineProperty(event, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? text : "") } });
-    act(() => { sockets[0].canvas.dispatchEvent(event); });
-    return event;
-  }
-  const releases = [0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec, 0xfe03]
-    .map(keysym => [keysym, null, false]);
   async function openWithInput() {
     await open(); await press(); expect(sockets[0].viewOnly).toBe(false);
   }
@@ -346,6 +347,128 @@ describe("keypad and paste input (HOM-411)", () => {
   });
 });
 
+describe("touch keyboard input (HOM-1195)", () => {
+  const keyboard = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="遠端瀏覽器輸入"]');
+  async function openKeyboard() {
+    await open(); await press();
+    const trigger = button("鍵盤");
+    expect(trigger.closest("[data-task-browser-region]")).not.toBeNull();
+    await pointerDown(trigger);
+    await click("鍵盤");
+    const field = keyboard()!;
+    expect(document.activeElement).toBe(field);
+    return field;
+  }
+  function edit(field: HTMLElement, type: "beforeinput" | "input", inputType: string, init: InputEventInit = {}) {
+    const event = new InputEvent(type, { bubbles: true, cancelable: type === "beforeinput", inputType, ...init });
+    act(() => { field.dispatchEvent(event); });
+    return event.defaultPrevented;
+  }
+  function compose(field: HTMLTextAreaElement, type: "compositionstart" | "compositionend", data = "") {
+    act(() => { field.dispatchEvent(new CompositionEvent(type, { bubbles: true, data })); });
+  }
+  function expectKeys(...keysyms: number[]) {
+    expect(sockets[0].keys).toEqual([...releases, ...keysyms.flatMap(keysym => [[keysym, null, true], [keysym, null, false]])]);
+    sockets[0].keys = [];
+  }
+
+  it("focuses an editable field inside the region without returning control and types via beforeinput", async () => {
+    const field = await openKeyboard();
+    expect(field.autocomplete).toBe("off");
+    expect(field.getAttribute("autocapitalize")).toBe("off");
+    expect(field.getAttribute("autocorrect")).toBe("off");
+    expect(field.getAttribute("spellcheck")).toBe("false");
+    expect(taskBrowserApi.release).not.toHaveBeenCalled();
+    act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "Unidentified", keyCode: 229, bubbles: true })); });
+    expect(sockets[0].sendKey).not.toHaveBeenCalled();
+    expect(edit(field, "beforeinput", "insertText", { data: "Ab" })).toBe(true);
+    expectKeys(0x41, 0x62);
+  });
+
+  it("restores a deletable buffer after a non-cancelable backspace and forwards Enter", async () => {
+    const field = await openKeyboard();
+    const initial = field.value;
+    expect(initial.length).toBeGreaterThan(0);
+    expect(field.selectionStart).toBe(initial.length);
+    expect(edit(field, "beforeinput", "deleteContentBackward", { cancelable: false })).toBe(false);
+    expect(sockets[0].sendKey).not.toHaveBeenCalled();
+    field.value = "";
+    edit(field, "input", "deleteContentBackward");
+    expectKeys(0xff08);
+    expect(field.value).toBe(initial);
+    expect(field.selectionStart).toBe(initial.length);
+    expect(edit(field, "beforeinput", "deleteContentBackward")).toBe(true);
+    expectKeys(0xff08);
+    for (const inputType of ["insertLineBreak", "insertParagraph"]) {
+      expect(edit(field, "beforeinput", inputType)).toBe(true);
+      expectKeys(0xff0d);
+    }
+  });
+
+  it("reads inserted text from input when beforeinput has no data", async () => {
+    const field = await openKeyboard();
+    expect(edit(field, "beforeinput", "insertText")).toBe(false);
+    field.value += "b";
+    edit(field, "input", "insertText");
+    expectKeys(0x62);
+  });
+
+  it("uses the same limits, trailing-newline stripping and warnings for both mobile paste events", async () => {
+    const field = await openKeyboard();
+    await pointerDown(field);
+    expect(taskBrowserApi.release).not.toHaveBeenCalled();
+    expect(paste("é中\r\n", field).defaultPrevented).toBe(true);
+    expectKeys(0xe9, 0x01004e2d);
+    expect(document.body.textContent).toContain("可能無法完整輸入");
+    expect(edit(field, "beforeinput", "insertFromPaste", { data: "a\r\nb\n" })).toBe(true);
+    expectKeys(0x61, 0xff0d, 0x62);
+    expect(edit(field, "beforeinput", "insertFromPaste", { data: "x".repeat(10_001) })).toBe(true);
+    expect(sockets[0].keys).toEqual([]);
+    expect(document.body.textContent).toContain("超過 10000 字元，未送出");
+  });
+
+  it("sends only the IME commit and ignores a cancelled composition", async () => {
+    const field = await openKeyboard();
+    compose(field, "compositionstart");
+    edit(field, "beforeinput", "insertCompositionText", { data: "z", isComposing: true, cancelable: false });
+    edit(field, "input", "insertCompositionText", { data: "zh", isComposing: true });
+    edit(field, "input", "insertFromComposition", { data: "中" });
+    expect(sockets[0].sendKey).not.toHaveBeenCalled();
+    compose(field, "compositionend", "中");
+    expectKeys(0x01004e2d);
+    compose(field, "compositionstart");
+    compose(field, "compositionend");
+    expect(sockets[0].keys).toEqual([]);
+  });
+
+  it("keeps the touch keyboard hidden without control", async () => {
+    await open();
+    expect(keyboard()).toBeNull();
+    expect(document.body.textContent).not.toContain("鍵盤");
+    edit(sockets[0].canvas, "beforeinput", "insertText", { data: "a" });
+    expect(sockets[0].sendKey).not.toHaveBeenCalled();
+  });
+
+  it.each(["disconnect", "pagehide", "control loss"])("retires the focused input on %s", async reason => {
+    const field = await openKeyboard();
+    compose(field, "compositionstart");
+    if (reason === "control loss") {
+      value.session!.control = { mode: "human", isMe: false, since: "later" };
+      await refetchStatus();
+    } else {
+      await act(async () => {
+        const target = reason === "disconnect" ? sockets[0] : window;
+        target.dispatchEvent(new Event(reason));
+        field.dispatchEvent(new CompositionEvent("compositionend", { data: "中" }));
+      });
+    }
+    expect(document.activeElement).not.toBe(field);
+    expect(keyboard()).toBeNull();
+    expect(edit(field, "beforeinput", "insertText", { data: "a" })).toBe(false);
+    expect(sockets[0].sendKey).not.toHaveBeenCalled();
+  });
+});
+
 describe("side-panel tab content (HOM-1101)", () => {
   async function renderPanel(enabled = true, extra: React.ReactNode = null, props: Partial<React.ComponentProps<typeof TaskBrowserTabContent>> = {}) {
     await act(async () => root.render(<QueryClientProvider client={client}>{extra}<TaskBrowserTabContent issueId="task" enabled={enabled} {...props} /></QueryClientProvider>));
@@ -364,8 +487,13 @@ describe("side-panel tab content (HOM-1101)", () => {
     expect(container.textContent).toContain("測試頁面");
     expect(document.querySelector("[role='dialog']")).toBeNull();
     await act(async () => sockets[0].dispatchEvent(new Event("connect")));
+    expect(container.querySelectorAll("button")).toHaveLength(0);
     await press(); expect(sockets[0].viewOnly).toBe(false);
-    expect([...container.querySelectorAll("button")]).toHaveLength(0);
+    expect([...container.querySelectorAll("button")].map(node => node.textContent)).toEqual(["鍵盤"]);
+    await pointerDown(button("鍵盤"));
+    await click("鍵盤");
+    expect(document.activeElement).toBe(container.querySelector("textarea"));
+    expect(taskBrowserApi.release).not.toHaveBeenCalled();
   });
   it("keeps control for presses inside the tab and returns it on a press in Chat", async () => {
     const chat = <button type="button" data-testid="chat">Chat</button>;
