@@ -62,6 +62,7 @@ const apiPrefixes: Record<string, string> = {
   "dashboard.ts": "/api",
   "host-terminals.ts": "/api",
   "task-browser.ts": "/api",
+  "task-browser-internal.ts": "/",
   "dot-runner.ts": "/api",
   "muse.ts": "/api",
   "muse-qualification.ts": "/api",
@@ -153,6 +154,8 @@ const HTTP_METHODS = new Set([
 const explicitOpenApiCoverageExclusions = new Set<string>();
 
 const explicitOpenApiOperationCoverageExclusions = new Set([
+  // The companion's separate loopback service credential has no public API scheme.
+  "GET /api/internal/task-browser/profile-policy",
   // Exact Cloud-control signed action; ordinary board/agent credentials cannot invoke it.
   "POST /api/instance/connector-events/wake",
   "POST /api/instance/ephemeral-enrollment/prepare",

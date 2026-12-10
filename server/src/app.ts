@@ -189,6 +189,7 @@ import { agentChatMessageRoutes } from "./routes/agent-chat-messages.js";
 import { activityRoutes } from "./routes/activity.js";
 import { hostTerminalRoutes } from "./routes/host-terminals.js";
 import { taskBrowserRoutes } from "./routes/task-browser.js";
+import { taskBrowserInternalRoutes } from "./routes/task-browser-internal.js";
 import { TaskBrowser, type TaskBrowserConfig } from "./services/task-browser.js";
 import { HostTerminalSessions } from "./services/host-terminal-sessions.js";
 import { logActivity } from "./services/activity-log.js";
@@ -724,6 +725,7 @@ export async function createApp(
     .getExperimental()
     .catch(() => {});
   app.use("/api/internal/cloud-inference", cloudInferenceInternalProxyRoutes(cloudTrialInferenceController, db));
+  if (opts.taskBrowser?.policyTokenFile) app.use(taskBrowserInternalRoutes(db, opts.taskBrowser.policyTokenFile));
   app.use(
     actorMiddleware(db, {
       deploymentMode: opts.deploymentMode,

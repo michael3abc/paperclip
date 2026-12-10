@@ -6,8 +6,8 @@ import { getEnvironmentAcquisitionDiagnostic } from "./environment-acquisition-d
  * Setup failure code for a lease acquisition that the environment provider
  * refused with a transient status (HTTP 408/425/429/5xx or a connection-level
  * errno), or that reached its own acquisition deadline, before any agent work
- * started. The run is retried with the bounded
- * bootstrap budget. A provisional allocation whose cleanup could not be
+ * started. The run retries automatically with backoff. A provisional
+ * allocation whose cleanup could not be
  * confirmed stays owned by its own creation record, which the cleanup
  * reconciler settles independently; every retry is a new creation attempt
  * with its own idempotent identity, so it can neither reuse nor leak it.
@@ -108,7 +108,7 @@ function transientDatabaseFailure(error: unknown): boolean {
 }
 
 /**
- * Classify a failed lease acquisition for the bounded bootstrap retry. Lease
+ * Classify a failed lease acquisition for automatic bootstrap retries. Lease
  * acquisition precedes any provider (agent) work by construction, and every
  * retry is a new creation attempt with its own idempotent identity, so a
  * failure is retried unless it carries a definite non-transient status. Only

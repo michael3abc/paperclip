@@ -332,9 +332,10 @@ const importMeta = {
 };
 
 describe("company portability routes", () => {
+  // The first import transforms the whole route graph on a cold worker.
   beforeAll(async () => {
     await loadCompanyRouteModules();
-  });
+  }, 120_000);
 
   beforeEach(() => {
     vi.clearAllMocks();

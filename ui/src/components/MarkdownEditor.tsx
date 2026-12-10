@@ -1050,7 +1050,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
       linkPlugin({ validateUrl: isSafeMarkdownLinkUrl }),
       linkDialogPlugin(),
       mentionDeletionPlugin(),
-      listEditingPlugin({ submitKeyRef }),
+      listEditingPlugin({ submitKeyRef, isTouchKeyboard: touchKeyboardPrimary }),
       pasteNormalizationPlugin(),
       thematicBreakPlugin(),
       codeBlockPlugin({

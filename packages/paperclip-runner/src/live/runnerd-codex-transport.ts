@@ -1,4 +1,3 @@
-import { nativeMcpLaunchBinding } from "../drivers/native-mcp.js";
 import { providerTurnStartBefore, providerTurnToolCallSourceSeq } from "./provider-turn-tool-order.js";
 import type { RunnerAttachmentDownloadGrant } from "../contracts/harness-driver.js";
 import { readProviderFailure } from "../contracts/provider-failure.generated.js";
@@ -3934,8 +3933,6 @@ function withRunnerdProviderTrace(
   for (const key of [
     "PAPERCLIP_PROVIDER_TRACE_PATH",
     "PAPERCLIP_PROVIDER_TRACE_MAX_BYTES",
-    "PAPERCLIP_NATIVE_MCP_NAME",
-    "PAPERCLIP_NATIVE_MCP_URL",
     "PAPERCLIP_NATIVE_MCP_STDIO",
     "PAPERCLIP_NATIVE_MCP_PROXY",
   ] as const) {
@@ -3993,13 +3990,11 @@ function createCapabilityRunnerdProviderEnvironmentBase(input: {
     const providerPackageAuthority = acpxProviderPackageAuthority(
       sidecarPath, packageRoot, input.options.acpxAgent,
     );
-    const assignedGateway = nativeMcpLaunchBinding(input.options.environment ?? {});
     const credentialBinding = createAcpxCredentialBinding(
       input.options.environment, input.options.acpxAgent ?? "codex", input.identity.normalizedSessionId,
     );
     const credentialFile = assertAcpxCredentialFileAdmissible(input.options.environment, input.options.acpxAgent ?? "codex");
     return {
-      ...(assignedGateway ? { PAPERCLIP_NATIVE_MCP_TOKEN: assignedGateway.token } : {}),
       ...createSanitizedAcpxSpawnInput(
         input.options.environment,
         input.options.acpxAgent ?? "codex",
@@ -4088,9 +4083,6 @@ export const OPEN_CODE_RUNNER_ENVIRONMENT_KEYS = new Set([
   "WINDIR",
   "RUST_BACKTRACE",
   "OPENROUTER_API_KEY",
-  "PAPERCLIP_NATIVE_MCP_NAME",
-  "PAPERCLIP_NATIVE_MCP_URL",
-  "PAPERCLIP_NATIVE_MCP_TOKEN",
   ...OPENCODE_DIRECT_PROVIDER_API_KEY_ENV_KEYS,
   "PAPERCLIP_OPENROUTER_PROXY_URL",
   "PAPERCLIP_OPENROUTER_PROXY_TOKEN",
@@ -6493,7 +6485,6 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
         apiKey:
           this.options.environment?.CODEX_API_KEY ??
           this.options.environment?.OPENAI_API_KEY,
-        nativeMcp: nativeMcpLaunchBinding(this.options.environment),
       });
     }
     this.#assertStartupOpen();
@@ -7633,7 +7624,6 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
         await prepareIsolatedCodexRecoveryHome({
           ...auth,
           observability: this.options.observability,
-          nativeMcp: nativeMcpLaunchBinding(this.options.environment),
         });
       } else {
         await releaseMaterializedNativeRuntimeSkills(resolve(localCodexHome, "skills"));
@@ -7642,7 +7632,6 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
           ...auth,
           context: sourceRuntimeContext,
           observability: this.options.observability,
-          nativeMcp: nativeMcpLaunchBinding(this.options.environment),
         });
       }
     }

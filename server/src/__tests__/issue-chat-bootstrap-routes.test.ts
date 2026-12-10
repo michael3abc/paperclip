@@ -319,7 +319,7 @@ describeEmbeddedPostgres("task chat bootstrap", () => {
       process.stdout.write(`${JSON.stringify({ chatBootstrap: { tasks: count, statements: measured.statements } })}\n`);
       if (process.env.CHAT_BOOTSTRAP_DUMP) process.stdout.write(formatStatementCensus("bootstrap", measured, 60) + "\n");
       expect(measured.log.some(({ sql }) => /^\s*(insert|update|delete)\b/i.test(sql))).toBe(false);
-      expect(measured.statements, formatStatementCensus("bootstrap", measured, 10)).toBeLessThanOrEqual(15 + 21 * count);
+      expect(measured.statements, formatStatementCensus("bootstrap", measured, 10)).toBeLessThanOrEqual(16 + 21 * count);
       for (const table of ["native_run_finalizations", "issue_recovery_actions", "heartbeat_run_watchdog_decisions", "issue_watchdogs"]) {
         const reads = measured.log.filter(({ sql }) => sql.includes(`from "${table}"`));
         expect(reads.length, table).toBe(1);

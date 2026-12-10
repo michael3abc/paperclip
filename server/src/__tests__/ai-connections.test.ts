@@ -3480,8 +3480,14 @@ describe("AI connection recovery delivery", () => {
     expect(await connectionContinuationPendingResponse(db, task, f.userId)).toBeNull();
     const intents = connectionIntentService(db);
     expect(await intents.aiRequestHasSupersededProvider(companyId, f.id, "antigravity")).toBe(false);
-    await db.update(issueThreadInteractions).set({ status: "pending" }).where(eq(issueThreadInteractions.id, f.interactionId));
+    const [pending] = await db.insert(issueThreadInteractions).values({
+      companyId, issueId: f.issueId, kind: "connection_intent", status: "pending", addresseeUserId: f.userId,
+      payload: { version: 1, purpose: "ai", serviceSlug: "google", serviceName: "Google",
+        requestingAgentId: f.id, requestingAgentName: "Stale repair agent", phase: "requested" },
+    }).returning({ id: issueThreadInteractions.id });
     expect(await connectionContinuationPendingResponse(db, task, f.userId)).toBe("interaction");
+    const [currentRequest] = await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, pending.id));
+    expect(currentRequest.status).toBe("pending");
   });
 
   it.each(["question", "approval"] as const)("keeps a separate %s pending after automatic AI repair", async kind => {

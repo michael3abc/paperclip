@@ -180,6 +180,7 @@ export function ImageGalleryModal({
                   ref={setMediaRef}
                   src={current.contentPath}
                   className="max-w-full max-h-full rounded-lg"
+                  preload="none"
                   controls
                   playsInline
                 />

@@ -47,6 +47,12 @@ Final run replies ending in textual tool calls retain server-owned
 `metadata.unexecutedToolCallText` (HOM-1125). Chat and Classic show the tool names
 with an inert, collapsed raw suffix; never execute or retry it. See
 `docs/agents/ui-features.md`.
+An accepted `/swarm` comment records its request in the same transaction even
+when reopening a task. A duplicate returns the saved marker without another
+wake. See `docs/api/issues.md`.
+Runner receives assigned MCP tools through the controller's PRP relay. The
+retired HTTP gateway environment names remain reserved and must stay out of
+provider environments and materialized homes. See `packages/paperclip-runner/README.md`.
 Gate release grants no input authority: each saved comment needs its own receipt
 (invalid input cancels without a hold or retry). Owner 2026-12-08 (HOM-411 TODO
 #325, HOM-1126): a new personal board Retry may deliver that same person's
@@ -77,6 +83,11 @@ existing stranded-assignment escalation under the issue lock. A prior receipt,
 suppressed notice or write failure never authorizes the fallback.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.
+Promoting an interrupted-preparation retry clears only its exact same-task terminal
+legacy predecessor's stale checkout. Active or unrelated claims still gate promotion.
+Sandbox provider outages keep one probe per environment and retry with backoff
+up to 30 minutes between attempts. The fifth consecutive failure posts one
+notice with the saved retry time. See `docs/agents/execution-semantics.md`.
 Scheduled disposition-repair supersession proofs cover slots 2 through the saved
 episode's 2/5-attempt limit and bind the immediately preceding source slot.
 
@@ -367,6 +378,11 @@ viewer. See `docs/agents/ui-features.md` (HOM-1106). HOM-1173 (Owner 2026-12-09)
 no control buttons; a viewer-bound lease returns control on a press outside the
 viewer region, leaving the panel or `pagehide`, and on the server 120 seconds after
 the viewer's last connection closes. Stale leases never release later control.
+HOM-1195: the coarse-pointer keyboard opens an in-region local field only while
+this viewer owns input. Forward committed text, Backspace, Return and system
+paste after releasing modifiers. Paste shares the desktop limits and warning.
+Blur and remove the field on control loss, disconnect or leave. See
+`docs/agents/ui-features.md`.
 
 HOM-1171: the optional named personal consent profile stays in the task and
 Agent Chat resource menu. Only explicit Linux Chrome selection while idle or
@@ -374,6 +390,15 @@ its open button may create a session. Restored tabs and holder links only
 attach through existing per-task viewer authorization. Keep the holder
 projection company-scoped and preserve controller ownership on open and attach.
 See `docs/api/issues.md` and `doc/instance-configuration.md`.
+
+HOM-1197 stores the ordered `runtimeConfig.taskBrowserProfiles` only through
+board-authorized configuration. Absence uses the host default and `[]` permits
+temporary sessions only. Imports preserve the local policy on existing agents
+and never copy it to new agents. On policy cutover, named MCP requests require
+the signed active run of the task assignee or conversation agent. The companion
+reads policy through its separate credential with no host fallback on failure.
+The human open selects the first allowed consent profile and retains viewer and
+controller authorization. See `docs/api/agents.md` and `doc/instance-configuration.md`.
 
 Conversation Tasks includes TODO (HOM-1103 / HOM-411 prototype; Owner 2026-12-09):
 keep PROGRESS, NEEDS YOU, WORKING, TODO and RECENTLY FINISHED in order with one shared
@@ -411,6 +436,10 @@ Persisted paged Chat resources follow the saved comment window; preserve pending
 and recently resolved interactions, same-run output and transitive file references.
 The per-task cap is 512 Ki UTF-16 code units including aliases/query state, with
 the existing 1 Mi per-user total. Network reads replace these saved projections.
+Agent Chat opens on the recent comment window, pages up on scroll and bounds
+mounted rows as history or live replies grow. Preserve reading anchors, links,
+and live and pending controls. Chat and task file row images wait for visibility.
+Video tiles use the saved thumbnail or a play affordance. Playback starts on demand.
 Task and Agent Chat first paint uses core/bootstrap without execution projections.
 Visible agent/system task status and execution-lock updates refresh detail immediately;
 updates whose raw details were omitted also refresh conservatively. Ordinary updates

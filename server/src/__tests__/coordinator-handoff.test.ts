@@ -227,8 +227,11 @@ const support = externalDatabase ? { supported: true } : await getEmbeddedPostgr
       actor: { type: "board", userId: f.userId, source: "session", ignoreInstanceAdmin: true }, userId: f.userId,
     });
     const withoutRank = ({ rank: _rank, ...item }: (typeof canonical.items)[number]) => item;
-    expect((await f.pendingQuestions()).map(withoutRank)).toEqual(canonical.items.filter(item => item.subject.id === question.id).map(withoutRank));
-    expect(await f.pendingQuestions()).toMatchObject([{ sourceKind: "issue_thread_interaction",
+    const pending = await f.pendingQuestions();
+    const [canonicalQuestion] = canonical.items.filter(item => item.subject.id === question.id);
+    expect(canonicalQuestion).toBeDefined();
+    expect(pending.map(withoutRank)).toEqual([{ ...withoutRank(canonicalQuestion!), interaction: question }]);
+    expect(pending).toMatchObject([{ sourceKind: "issue_thread_interaction",
       subject: { id: question.id, status: "pending" }, relatedIssue: { id: task.id }, detail: { kind: "questions" } }]);
     await f.service.answerQuestions(task, question.id, { answers: [{ questionId: "channel", optionIds: ["blog"] }] }, { userId: f.userId });
     expect(await f.pendingQuestions()).toEqual([]);

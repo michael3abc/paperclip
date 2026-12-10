@@ -120,6 +120,16 @@ that task through its current viewer authorization and links to its
 tab disconnects the viewer. Closing the browser releases the session but keeps
 the named profile and its consent marker for the next open.
 
+### Per-agent Chrome profiles (HOM-1197)
+
+When the companion policy credential is configured, board users can edit
+**瀏覽器設定檔** in the agent's Harness / Runtime form. The dropdown shows
+company-local directory names and Chrome display labels. Operators can inherit
+the host defaults, allow temporary browsers only, or save an ordered list.
+The first consent entry is the **開啟 Linux Chrome** choice for that agent's
+assigned tasks and conversations. An existing task browser uses its saved
+session when a viewer attaches. Named launches recheck the current policy.
+
 ### Keypad and paste (HOM-411, Owner 2026-12-09)
 
 The companion's x11vnc resolves keysyms against the remote X keymap, where
@@ -142,6 +152,21 @@ events on the viewer before noVNC (`ui/src/lib/task-browser-keys.ts`):
   build and cannot carry non-Latin-1 text, so it is not used.
 - View-only viewers intercept nothing. The companion's per-controller input
   filter still applies to every typed key.
+
+### Touch keyboard (HOM-1195)
+
+On a device with a coarse pointer, the connected viewer shows **鍵盤** inside
+the viewer region while this viewer owns input. Tap the remote field, then tap
+**鍵盤** to open the system keyboard without returning control. Long-press the
+focused keyboard area to open the system paste menu.
+
+The local field uses the base text size to avoid iOS focus zoom and disables
+autocapitalization, autocorrection, autocomplete and spellcheck. The viewer
+releases remote modifiers before forwarding committed text, Backspace, Return
+or paste. IME text goes out once at commit. System paste follows the same limit,
+trailing newline handling and non-ASCII warning as desktop paste. The field
+blurs and disappears when control is lost, the viewer disconnects or the user
+leaves. The companion's x11vnc keymap applies to all forwarded text.
 
 Moved verbatim from `AGENTS.md` on 2026-11-13. These rules and records stay binding; read this file before acting on the topic. Sidebar status, coordinator sidebar, PDF preview, live work cards, worker-card collapse UI
 
@@ -324,6 +349,10 @@ The task-wide gallery (chat images opened from a task or Agent Chat) numbers med
 in the order it was added: oldest is 1, newest is last (Owner 2026-12-09). The
 attachments API and outputs stay newest first; only the gallery sorts by creation
 time, keeping source order for equal times. See `ui/src/lib/issue-media-gallery.ts`.
+Chat inline images, attachment tiles and artifact file-row images only request
+content once visible. File rows use a supplied thumbnail when available. Video
+tiles without a thumbnail show a play icon and the gallery waits for playback
+before loading the video. Audio stays on the existing explicit preview action.
 
 ## Local voice continuity across navigation
 
@@ -481,6 +510,15 @@ JSON, including query state and UUID/identifier aliases; the per-user total stay
 1 Mi code units across companies, newest tasks first. Larger records still open
 through the bootstrap, and localStorage quota failures retain the existing
 non-chat cache path.
+
+Agent Chat initially reveals the server's recent comment window. Scrolling up
+pages earlier history, while incoming replies extend the loaded timeline. Beyond
+80 top-level items, the scroller mounts at most 56 history rows around the
+reader or at the latest end. Measured row heights preserve the reading anchor as
+pages, replies and images arrive. Back and comment or interaction links can
+restore rows outside the current render window. A mounted message keeps its
+attached turn and file cards together. The composer and live tail stay outside
+the window, and media numbering still uses the task-wide gallery.
 
 Task and Agent Chat first paint uses core/bootstrap without waiting for full
 detail, execution blocker or interruption projection. Recovery banners and Retry

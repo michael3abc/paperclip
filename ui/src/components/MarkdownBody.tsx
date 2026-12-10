@@ -16,6 +16,7 @@ import { useCoordinatorChatReference } from "./coordinator/CoordinatorChatRefere
 import { SidebarDocumentLink } from "./SidebarDocumentLink";
 import { buildDocumentAnnotationHash, parseDocumentAnnotationHash } from "@/lib/document-annotation-hash";
 import Markdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
+import { ViewportImage } from "@/components/ViewportImage";
 import remarkGfm from "remark-gfm";
 import { cn } from "../lib/utils";
 import { ANALYTICS_MASK_CLASS, ANALYTICS_WORK_CONTENT_CLASS } from "@/lib/analytics/privacy";
@@ -142,6 +143,7 @@ interface MarkdownBodyProps {
   documentIssueId?: string;
   /** Called when a user clicks an inline image */
   onImageClick?: (src: string, image: HTMLImageElement) => void;
+  deferImages?: boolean;
   /** Keep media inert as references, or omit images in compact text previews. */
   mediaMode?: "render" | "reference" | "omit";
   /**
@@ -850,6 +852,7 @@ function MarkdownBodyImpl({
   documentIssueId,
   onImageClick,
   mediaMode = "render",
+  deferImages = false,
   resolveWorkspaceFileRef,
   replayContent = "customer",
 }: MarkdownBodyProps) {
@@ -1091,13 +1094,14 @@ function MarkdownBodyImpl({
           Image: {alt || "Untitled image"}{src ? ` (${src})` : ""}
         </span>
       );
-    } else if (resolveImageSrc || onImageClick) {
+    } else if (resolveImageSrc || onImageClick || deferImages) {
       map.img = ({ node: _node, src, alt, ...imgProps }) => {
         const resolved = resolveImageSrc && src ? resolveImageSrc(src) : null;
         const finalSrc = resolved ?? src;
         const clickSrc = onImageClick ? safeNavigableUrl(finalSrc) : null;
+        const Image = deferImages ? ViewportImage : "img";
         return (
-          <img
+          <Image
             {...imgProps}
             src={finalSrc}
             alt={alt ?? ""}
@@ -1121,7 +1125,7 @@ function MarkdownBodyImpl({
       };
     }
     return map;
-  }, [theme, coordinator, onPdfClick, onMediaLinkClick, linkIssueReferences, linkCaseReferences, externalReferenceLookup, resolveImageSrc, resolveLinkHref, onImageClick, mediaMode, knownPrefixes, knownPrefixSet]);
+  }, [theme, coordinator, onPdfClick, onMediaLinkClick, linkIssueReferences, linkCaseReferences, externalReferenceLookup, resolveImageSrc, resolveLinkHref, onImageClick, mediaMode, deferImages, knownPrefixes, knownPrefixSet]);
 
   return (
     <div

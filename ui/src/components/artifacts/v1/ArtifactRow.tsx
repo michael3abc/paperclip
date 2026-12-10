@@ -10,6 +10,7 @@ import { MiddleTruncate } from "./MiddleTruncate";
 export { splitName } from "./MiddleTruncate";
 import { panelDateLabel } from "./when";
 import { safeNavigableUrl } from "@/lib/safe-url";
+import { ViewportImage } from "@/components/ViewportImage";
 
 /**
  * One row, from the panel mock (node 2096:87691) and reused in the thread:
@@ -34,12 +35,10 @@ function Thumbnail({ subject, small = false }: { subject: ArtifactSubject; small
   if (failed) return <ArtifactRowIcon subject={subject} small={small} />;
   const play = small ? ROW_PLAY_SMALL : ROW_PLAY;
   const thumbnail = (
-    <span className={cn("relative block shrink-0 overflow-hidden rounded-(--sz-4px)", small ? "size-8" : "size-10")}>
-      {subject.kind === "video" && !subject.thumbnailUrl ? (
-        <video src={subject.videoUrl ?? undefined} className="absolute inset-0 h-full w-full object-cover" muted playsInline preload="metadata" onError={onError} />
-      ) : (
-        <img src={subject.thumbnailUrl ?? undefined} alt="" className="absolute inset-0 h-full w-full object-cover" onError={onError} />
-      )}
+    <span className={cn("relative block shrink-0 overflow-hidden rounded-(--sz-4px) bg-muted", small ? "size-8" : "size-10")}>
+      {subject.thumbnailUrl ? (
+        <ViewportImage src={subject.thumbnailUrl} alt="" className="absolute inset-0 h-full w-full object-cover" onError={onError} />
+      ) : null}
       {subject.kind === "video" ? (
         <span aria-hidden className="absolute flex items-center justify-center rounded-full" style={{ left: play.inset, top: play.inset, width: play.size, height: play.size, background: "var(--artifact-play-scrim)" }}>
           <img src={panelPlay} alt="" width={play.icon} height={play.icon} className="block" style={{ marginLeft: 1 }} />

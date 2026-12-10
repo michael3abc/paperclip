@@ -15,7 +15,7 @@ are `Cache-Control: no-store`; session company/task mismatches appear absent.
 | Method/path | Contract |
 | --- | --- |
 | `GET /api/issues/:id/browser-session` | `{configured, session, personalProfile}`. The session also exposes `profile` (nullable) and `consent` (boolean). `control` is `{mode,isMe,since,lease?}`; `lease` is present only for the controlling user while a viewer-bound take is current. `personalProfile` is null when disabled, otherwise `{name, holder}`. The nullable holder is another task with that profile in this company, projected as `{issueId, identifier, title, state}`. The current task's own session never becomes its holder. |
-| `POST /api/issues/:id/browser-session` | Strict `{}`. Opens or reuses the configured named profile in consent mode, returns the status above, and audits `task_browser.open`. Returns 404 without the personal profile setting. A successful open leaves controller ownership as observed in the companion. |
+| `POST /api/issues/:id/browser-session` | Strict `{}`. Opens or reuses the task agent's first allowed consent profile, returns the status above, and audits `task_browser.open`. Before policy cutover it uses the deployment-configured profile. Returns 404 when no consent choice is available. A successful open leaves controller ownership as observed in the companion. |
 | `POST /api/issues/:id/browser-session/viewer-ticket` | Optional strict body `{viewerId?}` (16–64 of `A-Za-z0-9_-`, stable for one mounted viewer). Returns `{ticket,wsPath,expiresAt}` for the current ready session; memory-only ticket binds task/session/user/viewer, expires in 60 seconds and is consumed once. |
 | `POST /api/issues/:id/browser-session/control` | Strict `{mode:"human",viewerId}` or `{mode:"agent",lease?}`. Server supplies user identity. A take needs a connected viewer with that `viewerId` and is refused (409) while another person controls; it returns `{ok:true,lease}` and audits takeover. A release returns `{ok:true,released}`: only the current lease releases; a stale lease is a no-op. Without a lease it releases only control that no viewer holds. Audits only an actual release. |
 | `DELETE /api/issues/:id/browser-session` | Closes the session, invalidates pending tickets, audits close; returns `{ok:true}`. |
@@ -38,6 +38,18 @@ and `{sessionId,reason}` (HOM-1173). Both WS peers close on disconnect;
 30-second ping/pong keeps idle connections alive. HTTP calls have a ten-second
 deadline, except the 45-second open. Requests allow no redirects or automatic retries. Configuration is documented in
 `doc/instance-configuration.md`; UI behavior in `docs/agents/ui-features.md`.
+
+With per-agent policy enabled, `profile_policy_unavailable` (503) means the
+companion couldn't obtain policy from Paperclip. `profile_not_configured` (404)
+means there is no allowed consent profile. The status and viewer endpoints can
+still attach to an existing consent session with the same viewer authorization.
+
+`POST /api/issues/:id/task-browser-profile-authorization` accepts a strict
+`{challenge}` containing the 64-character hexadecimal digest returned by the
+local MCP client. Only the signed, active agent run for that exact task can bind
+it. The route returns `{authorized:true}` and audits the binding. The challenge
+does not grant access on its own. This route supports Bridge MCP clients whose
+run credential is available only through the current Paperclip helper.
 
 ## Onboarding chat
 
@@ -447,7 +459,7 @@ POST /api/issues/{issueId}/comments
 
 The optional `nativeCommand` field accepts only `"swarm"`. It asks the task's Google Antigravity assignee to run the comment as a swarm with helpers. With `nativeCommand`, `body` is the request itself, used verbatim (trimmed) as the swarm's only instruction: do not include the `/swarm` command (the board composer removes the one the user typed). Nothing strips another one, so a body of `/swarm explain this` asks the swarm about `/swarm explain this`. Comment text alone is never read as a command: without `nativeCommand`, `/swarm` is ordinary text.
 
-A resend with the same `clientRequestId` returns the original comment, even if the checks below would now refuse a new request (for example after the setting was turned off). Nothing is posted or started twice.
+The request record commits in the same transaction as its comment, including when the comment reopens the task. A resend with the same `clientRequestId` returns the original comment with its stored swarm marker, even if the checks below would now refuse a new request (for example after the setting was turned off). Nothing is posted or started twice.
 
 Only a signed-in board user can send `nativeCommand`. Any other caller, such as an agent, gets `403` with `Only a signed-in user can start a swarm`.
 
@@ -829,11 +841,15 @@ template parser (200 characters). Templates accept `{current}`, `{total}` and
 supports decimal counts, ANSI/CR bars and unknown remaining duration (`?`).
 mmengine supports Iter(train) and epoch-local counts, including day durations.
 JSON sources accept only current, total, state, etaSeconds/etaAt, next and note;
-files larger than 64 KiB are rejected, rather than parsed as truncated JSON.
+a numeric next or note (such as the next item number) is shown as text. Files
+larger than 64 KiB are rejected, rather than parsed as truncated JSON.
 
 Only hosts scoped to the issue company in the v1 registry
 `PAPERCLIP_CCPOCKET_HOSTS_FILE` (default
 `~/.config/paperclip-ccpocket/hosts.json`) can be read. No `sshAlias` means local.
+`watch.host` matches a host id exactly, then a unique case-insensitive id or SSH
+alias. `localhost`, `127.0.0.1` and the server's hostname name the company's single
+local host; with zero or several local hosts they stay `host_not_available`.
 Readers resolve symlinks and revalidate absolute paths before exposing values.
 Paths cannot contain `..`, hidden segments (except `.lmas` and `.paperclip`) or
 sensitive filenames (`.env*`, `.pem`, `.key`, `id_*`, token/secret/credential).

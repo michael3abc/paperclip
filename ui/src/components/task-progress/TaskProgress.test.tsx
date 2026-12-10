@@ -139,8 +139,10 @@ describe("progress surfaces", () => {
     expect(container.textContent).toContain(" · Stale");
     expect(container.textContent).not.toContain("Source finished");
     expect(container.textContent).toContain("1 active"); expect(container.querySelector('[role="progressbar"]')).toBeNull();
+    expect(container.querySelector("button[aria-expanded] svg.lucide-chevron-up")).not.toBeNull();
     await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click(); });
     expect(container.querySelectorAll('[role="progressbar"]')).toHaveLength(1);
+    expect(container.querySelector("button[aria-expanded] svg.lucide-chevron-down")).not.toBeNull();
     await act(async () => { Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Progress")!.click(); });
     expect(open).toHaveBeenCalledTimes(1);
     await act(async () => client.setQueryData([...queryKeys.issues.documents("issue"), "progress"], response(["done", "failed"])));

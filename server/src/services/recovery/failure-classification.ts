@@ -46,6 +46,7 @@ export const TRANSIENT_RUN_FAILURE_CODES: ReadonlySet<string> = new Set<string>(
   "codex_harness_crash",
   "claude_transient_upstream",
   "provider_quota",
+  "environment_provider_unavailable",
   "controller_lease_lost",
   "session_authority_busy",
   "remote_workspace_prepare_timeout",

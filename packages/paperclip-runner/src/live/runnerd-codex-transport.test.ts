@@ -5825,6 +5825,7 @@ it.each([
 ])("stops a lost runnerd's provider and escaped tool job from its lineage journal (journal=$journal, foreignOrphan=$foreignOrphan)", async ({ journal, foreignOrphan }) => {
   const stateDirectory = await mkdtemp(join(tmpdir(), "runnerd-exit-stream-"));
   const jobPidFile = join(stateDirectory, "escaped-tool-job.pid");
+  const orphanExitFile = join(stateDirectory, "foreign-orphan-exited");
   const diagnostics: string[] = [];
   const bundle = createCapabilityRunnerdCodexTransport({
     runnerBinary: defaultCapabilityRunnerdBinary(),
@@ -5841,6 +5842,7 @@ it.each([
   let jobPid: number | null = null;
   let providerPid: number | null = null;
   let orphanPid: number | null = null;
+  let orphanParentPid: number | null = null;
   try {
     await bundle.transport.request("initialize", {});
     await bundle.transport.request("thread/start", {
@@ -5899,11 +5901,14 @@ it.each([
     if (foreignOrphan) {
       orphanPid = Number(execFileSync(process.execPath, ["-e", [
         "const { spawn } = require('node:child_process');",
-        "const orphan = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 1500)'], { detached: true, stdio: 'ignore' });",
+        "const exit = 'setTimeout(() => require(\"node:fs\").writeFileSync(process.argv[1], \"exited\"), 1500)';",
+        "const orphan = spawn(process.execPath, ['-e', exit, process.argv[1]], { detached: true, stdio: 'ignore' });",
         "orphan.unref();",
         "process.stdout.write(String(orphan.pid));",
-      ].join("\n")], { encoding: "utf8" }).trim());
+      ].join("\n"), orphanExitFile], { encoding: "utf8" }).trim());
       expect(processAlive(orphanPid)).toBe(true);
+      orphanParentPid = Number(execFileSync("ps", ["-o", "ppid=", "-p", String(orphanPid)], { encoding: "utf8" }).trim());
+      expect(orphanParentPid).toBeGreaterThan(0);
     }
     const runnerState = () => readFile(join(stateDirectory, "runner", "runner-state.json"), "utf8")
       .then((text) => JSON.parse(text));
@@ -5911,7 +5916,12 @@ it.each([
       await bundle.transport.close();
       expect(processAlive(providerPid)).toBe(false);
       expect(processAlive(jobPid)).toBe(false);
-      if (foreignOrphan) expect(processAlive(orphanPid)).toBe(false);
+      // A host subreaper may adopt the foreign process under a live parent.
+      // Only an orphan visible to the reaper must exit before close returns.
+      if (orphanParentPid === 1) expect(processAlive(orphanPid)).toBe(false);
+      if (orphanParentPid === 1 || (orphanPid !== null && !processAlive(orphanPid))) {
+        expect(await readFile(orphanExitFile, "utf8")).toBe("exited");
+      }
       const report = diagnostics.find((message) => message.startsWith("native_session_runner_loss_lineage "));
       expect(JSON.parse(report!.slice("native_session_runner_loss_lineage ".length))).toMatchObject({
         verified: true, journals: 1, remaining: [],

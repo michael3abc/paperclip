@@ -94,7 +94,7 @@ export function agentService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
     rollbackConfigRevision: async (
       id: string,
       revisionId: string,
-      actor: { agentId?: string | null; userId?: string | null },
+      actor: { agentId?: string | null; userId?: string | null; allowTaskBrowserProfileUpdate?: boolean },
     ) => {
       const revision = await db
         .select()
@@ -108,6 +108,7 @@ export function agentService(db: Db, budgetHooks: BudgetServiceHooks = {}) {
 
       const patch = configPatchFromSnapshot(revision.afterConfig);
       return updateAgent(id, patch, {
+        ...(actor.allowTaskBrowserProfileUpdate ? { allowTaskBrowserProfileUpdate: true } : {}),
         recordRevision: {
           createdByAgentId: actor.agentId ?? null,
           createdByUserId: actor.userId ?? null,

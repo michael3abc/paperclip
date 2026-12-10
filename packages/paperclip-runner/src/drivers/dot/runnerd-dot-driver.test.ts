@@ -296,7 +296,7 @@ it.each(["read failure", "pending tool", "uncertain write", "oversized result"] 
     });
     let session: Awaited<ReturnType<RunnerdDotDriver["openSession"]>> | undefined;
     try {
-      session = await new RunnerdDotDriver(options).openSession({ runId: input.binding.runId, normalizedSessionId: input.session.normalizedSessionId! });
+      session = await new RunnerdDotDriver(options).openSession({ runId: input.binding.runId, normalizedSessionId: input.session.normalizedSessionId!, workingDirectory: root });
       await session.startTurn({ message: { role: "user", text: "Exercise the synthetic tool." } });
       await send(operation("accept", {}));
       const result = { schema: "paperclip.run_result.v1", reportedWorkDisposition: "done", summary: "Handled the tool outcome",

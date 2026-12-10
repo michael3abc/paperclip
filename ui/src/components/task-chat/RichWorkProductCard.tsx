@@ -281,7 +281,7 @@ export function RichWorkProductCard({ workProduct, href, variant = "card" }: Ric
         mediaPath ? "w-20" : compact ? "h-8 w-8" : "h-10 w-10",
       )}>
         {mediaPath ? (
-          <ArtifactPreview artifact={{ contentPath: mediaPath, title: workProduct.title, mediaKind: isVideo ? "video" : "image" }} />
+          <ArtifactPreview artifact={{ contentPath: mediaPath, title: workProduct.title, mediaKind: isVideo ? "video" : "image" }} deferMedia />
         ) : (
           <Icon aria-hidden className={compact ? "h-4 w-4" : "h-5 w-5"} />
         )}

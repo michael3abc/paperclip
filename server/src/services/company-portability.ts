@@ -1337,6 +1337,7 @@ function parseFiniteNumberLike(value: unknown): number | null {
 function sanitizeImportedAgentRuntimeConfig(runtimeConfig: unknown, existingRuntimeConfig?: Record<string, unknown>) {
   const next = clonePortableRecord(runtimeConfig) ?? {};
   delete next.modelProfiles;
+  delete next.taskBrowserProfiles;
   const heartbeat = isPlainRecord(next.heartbeat) ? { ...next.heartbeat } : {};
   heartbeat.enabled = false;
   if (existingRuntimeConfig && parseFiniteNumberLike(heartbeat.maxConcurrentRuns) == null) {
@@ -4277,6 +4278,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
             defaultRules: RUNTIME_DEFAULT_RULES,
           },
         ) as Record<string, unknown>;
+        delete portableRuntimeConfig.taskBrowserProfiles;
         const portablePermissions = pruneDefaultLikeValue(agent.permissions ?? {}, { dropFalseBooleans: true }) as Record<string, unknown>;
         // HOM-611/HOM-1109: board-only grants belong to this agent; packages never carry them.
         delete portablePermissions.canConfigureFixedWorkspace;

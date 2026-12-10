@@ -1802,6 +1802,7 @@ export function ConfigurationTab({
         hiddenSections={["identity", "run-policy"]}
         sectionTitles={{ adapter: "", configuration: "", environment: "" }}
         canConfigureProviderTrace={canConfigureProviderTrace}
+        showTaskBrowserProfiles={content === "runtime"}
       /> : null}
 
       {content === "runtime" && agent.adapterType === "ccpocket_bridge" && (agent.adapterConfig as { role?: unknown } | null)?.role === "main"
