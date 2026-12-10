@@ -29,7 +29,6 @@ import {
   prepareIsolatedCodexRecoveryHome,
   prepareIsolatedCodexHome,
 } from "./runtime-context-materializer.js";
-import { nativeMcpLaunchBinding } from "./native-mcp.js";
 
 const roots: string[] = [];
 
@@ -106,33 +105,7 @@ describe("runtime context materialization", () => {
     expect(parseNativeRuntimeContext(next).instructions.workingCopy?.kind).toBe("agent_files");
   });
 
-  it("validates native MCP launch bindings before they reach Codex", () => {
-    expect(nativeMcpLaunchBinding({})).toBeNull();
-    expect(() => nativeMcpLaunchBinding({
-      PAPERCLIP_NATIVE_MCP_NAME: "paperclip",
-      PAPERCLIP_NATIVE_MCP_URL: "http://paperclip.example/mcp",
-      PAPERCLIP_NATIVE_MCP_TOKEN: "x".repeat(40),
-    })).toThrow("requires HTTPS or loopback HTTP");
-    // An address this host owns is host-local; another LAN address is not.
-    const own = () => ["127.0.0.1", "192.168.1.200"];
-    expect(nativeMcpLaunchBinding({
-      PAPERCLIP_NATIVE_MCP_NAME: "paperclip",
-      PAPERCLIP_NATIVE_MCP_URL: "http://192.168.1.200:3100/mcp/runtime-tools",
-      PAPERCLIP_NATIVE_MCP_TOKEN: "x".repeat(40),
-    }, own)?.url).toBe("http://192.168.1.200:3100/mcp/runtime-tools");
-    expect(() => nativeMcpLaunchBinding({
-      PAPERCLIP_NATIVE_MCP_NAME: "paperclip",
-      PAPERCLIP_NATIVE_MCP_URL: "http://192.168.1.11:3100/mcp/runtime-tools",
-      PAPERCLIP_NATIVE_MCP_TOKEN: "x".repeat(40),
-    }, own)).toThrow("requires HTTPS or loopback HTTP");
-    expect(() => nativeMcpLaunchBinding({
-      PAPERCLIP_NATIVE_MCP_NAME: "paperclip",
-      PAPERCLIP_NATIVE_MCP_URL: "https://user:pass@paperclip.example/mcp#secret",
-      PAPERCLIP_NATIVE_MCP_TOKEN: "x".repeat(40),
-    })).toThrow("contains forbidden URL data");
-  });
-
-  it("copies only assigned skills and writes an isolated MCP config", async () => {
+  it("copies only assigned skills and writes an isolated config without MCP servers", async () => {
     const root = await mkdtemp(join(tmpdir(), "paperclip-runtime-context-"));
     roots.push(root);
     const assigned = join(root, "assigned-source");

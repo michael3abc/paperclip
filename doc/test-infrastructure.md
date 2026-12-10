@@ -353,6 +353,19 @@ uses twelve agent reads and one board read. Output contains synthetic fixture da
 and SQL; these timings do not establish production pool-wait or rollout gains.
 The ordinary owning suite runs deterministic result and statement-count checks.
 
+### Chat bootstrap statement comparison (HOM-1186)
+
+The owned PostgreSQL fixture in `issue-chat-bootstrap-routes.test.ts` at
+`9293bcdf1d` recorded 31, 117 and 226 statements for 1, 5 and 10 tasks, with
+identical payloads from the individual endpoints and no writes. `6ce5499127`
+added a company-, task- and comment-page-scoped lookup for cancelled-run
+`commentNonDelivery` receipts to each nonempty recent-comment page. The census
+shows 1, 5 and 10 of these lookups. No matching receipts are present in this
+fixture, so each page needs exactly one lookup to establish their absence. The
+ten-task case uses one statement more than the previous bound of 225. The bound
+is now `16 + 21 * tasks`, which admits 226 for ten tasks and retains the existing
+checks that shared run facts are fetched once.
+
 ## Native skill preparation benchmark
 
 Measure native skill preparation through the production service, real PostgreSQL,

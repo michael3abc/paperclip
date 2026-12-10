@@ -1237,10 +1237,11 @@ qualification before this mode can be enabled for them.
 
 ## Assigned local MCP servers
 
-An execution host can assign local stdio MCP servers. Assigned gateway tools reach
-the provider through the controller's PRP relay, not as a server here. This is general transport
-support for local MCP implementations that satisfy the executable-verification
-and private Unix socket requirements below. Runner uses each server's own tool
+An execution host can assign local stdio MCP servers. The controller keeps assigned
+gateway credentials and relays those tools over PRP. Runner discards previous-release
+HTTP gateway bindings and rewrites isolated Codex configuration on launch and recovery.
+Local MCP implementations must satisfy the executable-verification and private Unix
+socket requirements below. Runner uses each server's own tool
 schemas and responses. Set
 `PAPERCLIP_NATIVE_MCP_STDIO` to a JSON array of bindings with these fields:
 

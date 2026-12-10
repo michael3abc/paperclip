@@ -1183,9 +1183,10 @@ describe.skipIf(!support.supported && !externalDatabaseUrl)("heartbeat workspace
     return { input, issue, envOrchestrator, parent, writer, workspace, authority };
   }
 
-  it.each(["isolated_workspace", "operator_branch"] as const)("waits for the live writer of an inherited remote %s at reservation", async mode => {
+  it.each(["isolated_workspace", "operator_branch"] as const)("waits for the live writer of an inherited remote %s and admits its successor at terminal status", async mode => {
     const { input, issue, envOrchestrator, parent, writer, workspace, authority } = await inheritedRemoteFixture(mode);
-    const acquire = vi.spyOn(envOrchestrator, "acquireForRun").mockRejectedValue(new Error("writer released; acquisition admitted"));
+    const acquisitionReached = new Error("writer released; acquisition admitted");
+    const acquire = vi.spyOn(envOrchestrator, "acquireForRun").mockRejectedValue(acquisitionReached);
     const readAuthority = async () => readRemoteWorkspaceAuthority((await db.select().from(executionWorkspaces)
       .where(eq(executionWorkspaces.id, workspace.id)))[0].metadata);
 
@@ -1213,24 +1214,14 @@ describe.skipIf(!support.supported && !externalDatabaseUrl)("heartbeat workspace
     await db.update(heartbeatRuns).set({ controllerLeaseExpiresAt: new Date(Date.now() - 1_000) })
       .where(eq(heartbeatRuns.id, writer.id));
     await expect(prepareHeartbeatWorkspace(db, input)).rejects.toMatchObject({ status: 409 });
-    // An ended writer whose save has not settled still holds the workspace:
-    // the next run waits from the writer's end, within the same holder cutoff.
-    await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, writer.id));
-    await expect(prepareHeartbeatWorkspace(db, input)).rejects.toMatchObject({
-      constructor: WorkspaceBusyDeferral, code: "workspace_busy", executionWorkspaceId: workspace.id,
-      holder: { runId: writer.id, issueId: parent.id, ended: true },
-    });
-    await db.update(heartbeatRuns).set({ finishedAt: new Date(Date.now() - WORKSPACE_BUSY_HOLDER_STALE_AFTER_MS - 1_000) })
-      .where(eq(heartbeatRuns.id, writer.id));
-    await expect(prepareHeartbeatWorkspace(db, input)).rejects.toMatchObject({ status: 409 });
     expect(await readAuthority()).toEqual(authority);
     expect(acquire).not.toHaveBeenCalled();
 
-    const saved = { ...authority, writerRunId: null, dirty: false };
-    await db.update(executionWorkspaces).set({ metadata: { remoteWorkspace: saved } }).where(eq(executionWorkspaces.id, workspace.id));
-    await expect(prepareHeartbeatWorkspace(db, input)).rejects.toThrow("writer released; acquisition admitted");
+    // Terminal status releases admission even while the old save is outstanding.
+    await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, writer.id));
+    await expect(prepareHeartbeatWorkspace(db, input)).rejects.toBe(acquisitionReached);
     expect(acquire).toHaveBeenCalledOnce();
-    expect(await readAuthority()).toEqual({ ...saved, epoch: 4, writerRunId: input.run.id });
+    expect(await readAuthority()).toEqual({ ...authority, epoch: 4, writerRunId: input.run.id });
     const [bound] = await db.select().from(issues).where(eq(issues.id, issue.id));
     expect(bound.executionWorkspaceId).toBe(workspace.id);
   });
@@ -3006,7 +2997,7 @@ describe.skipIf(!support.supported && !externalDatabaseUrl)("heartbeat workspace
     await db.update(plugins).set({ status: "disabled" }).where(eq(plugins.id, storage.pluginId));
     await expect(prepareHeartbeatWorkspace(db, input)).rejects.toMatchObject({
       code: "workspace_validation_failed",
-      resultJson: { reason: "plugin_workspace_strategy_unsupported" },
+      resultJson: { workspaceValidation: { schema: "paperclip.workspace-validation/v1", reason: "plugin_workspace_strategy_unsupported" } },
     });
 
     await db.update(plugins).set({ status: "ready" }).where(eq(plugins.id, storage.pluginId));
@@ -3016,7 +3007,7 @@ describe.skipIf(!support.supported && !externalDatabaseUrl)("heartbeat workspace
     input.task.context = { issueId: issue.id };
     await expect(prepareHeartbeatWorkspace(db, input)).rejects.toMatchObject({
       code: "workspace_validation_failed",
-      resultJson: { reason: "plugin_workspace_strategy_unsupported" },
+      resultJson: { workspaceValidation: { schema: "paperclip.workspace-validation/v1", reason: "plugin_workspace_strategy_unsupported" } },
     });
     expect(acquire).not.toHaveBeenCalled();
   });

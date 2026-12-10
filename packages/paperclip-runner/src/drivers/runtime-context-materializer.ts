@@ -18,7 +18,6 @@ import { parse as parseToml } from "smol-toml";
 import { codexObservabilityToml } from "./agent-observability.js";
 
 import type { NativeRuntimeContextSnapshot } from "../contracts/runtime-context.js";
-import type { NativeMcpLaunchBinding } from "./native-mcp.js";
 
 async function assertSafeTree(root: string, child = ""): Promise<void> {
   const directory = child ? join(root, child) : root;
@@ -383,7 +382,6 @@ export async function prepareIsolatedCodexHome(input: {
   context: NativeRuntimeContextSnapshot | null;
   codexHome: string;
   sourceCodexHome?: string | null;
-  nativeMcp?: NativeMcpLaunchBinding | null;
   apiKey?: string | null;
 }): Promise<void> {
   await materializeNativeRuntimeSkills(
@@ -407,23 +405,11 @@ async function writeIsolatedCodexConfig(input: CodexAuthInput, providerConfig: s
       providerConfig,
       codexObservabilityToml(input.observability?.otelConfig),
       // Codex shell snapshots serialize the provider process environment. The
-      // native runner injects short-lived provider and MCP bindings, so a
-      // snapshot would turn ephemeral credentials into durable session state.
+      // runner injects short-lived provider credentials, which must stay out
+      // of durable session state.
       "[features]",
       "shell_snapshot = false",
       "",
-      ...(input.nativeMcp
-        ? [
-            `[mcp_servers.${JSON.stringify(input.nativeMcp.name)}]`,
-            `url = ${JSON.stringify(input.nativeMcp.url)}`,
-            // This endpoint is Paperclip's authenticated policy gateway, not an
-            // upstream server. It enforces connection grants and human approvals
-            // for every operation; the provider must deliver calls to that gate.
-            'default_tools_approval_mode = "approve"',
-            `http_headers = { Authorization = ${JSON.stringify(`Bearer ${input.nativeMcp.token}`)} }`,
-            "",
-          ]
-        : []),
     ].join("\n"), { mode: 0o600, flag: "wx" });
     await rename(temporaryConfig, configPath);
     await chmod(configPath, 0o600);
@@ -433,7 +419,6 @@ async function writeIsolatedCodexConfig(input: CodexAuthInput, providerConfig: s
 type CodexAuthInput = {
   codexHome: string;
   sourceCodexHome?: string | null;
-  nativeMcp?: NativeMcpLaunchBinding | null;
   apiKey?: string | null;
   observability?: import("./agent-observability.js").ProviderObservabilityLaunch;
 };

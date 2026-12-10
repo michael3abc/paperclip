@@ -1381,18 +1381,22 @@ describe("claude_local ACP lane", () => {
       );
 
       // Preserve the execution's exit code while reporting the restore failure.
-      // Only a fixed diagnostic may contain the errno, never the raw error.
+      // Only the sanitized diagnostic may contain the errno and rescue ID.
       expect(result.exitCode).toBe(0);
       expect(result.resultJson?.workspaceRestoreFailure).toBe("restore_permission_denied");
-      expect(result.resultJson?.workspaceRestoreDiagnostic).toEqual({
+      const restoreDiagnostic = result.resultJson?.workspaceRestoreDiagnostic;
+      expect(restoreDiagnostic).toEqual({
         phase: "workspace", step: "directory_merge", errorCode: "EACCES",
+        workspaceRescueId: expect.stringMatching(/^restore-[a-zA-Z0-9]{6}$/),
       });
       const allLogs = loggedLines.join("");
       expect(allLogs).not.toContain("SENTINEL-HOST-PATH-marker");
       expect(allLogs).not.toContain(localCwd);
-      const diagnostic = '[paperclip] Workspace restore diagnostic: {"phase":"workspace","step":"directory_merge","errorCode":"EACCES"}\n';
-      expect(loggedLines.filter((line) => line.includes("Workspace restore diagnostic:"))).toEqual([diagnostic]);
-      expect(loggedLines.filter((line) => line !== diagnostic).join("")).not.toContain("EACCES");
+      const diagnosticPrefix = "[paperclip] Workspace restore diagnostic: ";
+      const diagnosticLines = loggedLines.filter((line) => line.startsWith(diagnosticPrefix));
+      expect(diagnosticLines).toHaveLength(1);
+      expect(JSON.parse(diagnosticLines[0]!.slice(diagnosticPrefix.length))).toEqual(restoreDiagnostic);
+      expect(loggedLines.filter((line) => !line.startsWith(diagnosticPrefix)).join("")).not.toContain("EACCES");
       expect(allLogs).toContain("permission denied");
     } finally {
       await fs.chmod(localCwd, 0o700).catch(() => undefined);

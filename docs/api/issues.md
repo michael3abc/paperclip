@@ -415,7 +415,7 @@ POST /api/issues/{issueId}/comments
 
 The optional `nativeCommand` field accepts only `"swarm"`. It asks the task's Google Antigravity assignee to run the comment as a swarm with helpers. With `nativeCommand`, `body` is the request itself, used verbatim (trimmed) as the swarm's only instruction: do not include the `/swarm` command (the board composer removes the one the user typed). Nothing strips another one, so a body of `/swarm explain this` asks the swarm about `/swarm explain this`. Comment text alone is never read as a command: without `nativeCommand`, `/swarm` is ordinary text.
 
-A resend with the same `clientRequestId` returns the original comment, even if the checks below would now refuse a new request (for example after the setting was turned off). Nothing is posted or started twice.
+The request record commits in the same transaction as its comment, including when the comment reopens the task. A resend with the same `clientRequestId` returns the original comment with its stored swarm marker, even if the checks below would now refuse a new request (for example after the setting was turned off). Nothing is posted or started twice.
 
 Only a signed-in board user can send `nativeCommand`. Any other caller, such as an agent, gets `403` with `Only a signed-in user can start a swarm`.
 
