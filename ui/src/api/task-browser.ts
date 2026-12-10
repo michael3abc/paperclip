@@ -1,8 +1,10 @@
-import { taskBrowserStatusSchema, type TaskBrowserControlResult, type TaskBrowserViewerTicket } from "@paperclipai/shared";
+import { taskBrowserProfileCatalogSchema, taskBrowserStatusSchema, type TaskBrowserControlResult, type TaskBrowserViewerTicket } from "@paperclipai/shared";
 import { api, requestResponse } from "./client";
 
 const base = (issueId: string) => `/issues/${encodeURIComponent(issueId)}/browser-session`;
 export const taskBrowserApi = {
+  profiles: (companyId: string) => api.get<unknown>(`/companies/${encodeURIComponent(companyId)}/task-browser/profiles`, { cache: "no-store" })
+    .then(data => taskBrowserProfileCatalogSchema.parse(data)),
   // `fresh`: a read after a take must not join an older in-flight poll that predates it.
   status: (issueId: string) => api.get<unknown>(base(issueId), { cache: "no-store", fresh: true })
     .then(data => taskBrowserStatusSchema.parse(data)),

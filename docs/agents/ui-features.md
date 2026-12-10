@@ -120,6 +120,16 @@ that task through its current viewer authorization and links to its
 tab disconnects the viewer. Closing the browser releases the session but keeps
 the named profile and its consent marker for the next open.
 
+### Per-agent Chrome profiles (HOM-1197)
+
+When the companion policy credential is configured, board users can edit
+**瀏覽器設定檔** in the agent's Harness / Runtime form. The dropdown shows
+company-local directory names and Chrome display labels. Operators can inherit
+the host defaults, allow temporary browsers only, or save an ordered list.
+The first consent entry is the **開啟 Linux Chrome** choice for that agent's
+assigned tasks and conversations. An existing task browser uses its saved
+session when a viewer attaches. Named launches recheck the current policy.
+
 ### Keypad and paste (HOM-411, Owner 2026-12-09)
 
 The companion's x11vnc resolves keysyms against the remote X keymap, where

@@ -342,6 +342,15 @@ attach through existing per-task viewer authorization. Keep the holder
 projection company-scoped and preserve controller ownership on open and attach.
 See `docs/api/issues.md` and `doc/instance-configuration.md`.
 
+HOM-1197 stores the ordered `runtimeConfig.taskBrowserProfiles` only through
+board-authorized configuration. Absence uses the host default and `[]` permits
+temporary sessions only. Imports preserve the local policy on existing agents
+and never copy it to new agents. On policy cutover, named MCP requests require
+the signed active run of the task assignee or conversation agent. The companion
+reads policy through its separate credential with no host fallback on failure.
+The human open selects the first allowed consent profile and retains viewer and
+controller authorization. See `docs/api/agents.md` and `doc/instance-configuration.md`.
+
 Conversation Tasks includes TODO (HOM-1103 / HOM-411 prototype; Owner 2026-12-09):
 keep PROGRESS, NEEDS YOU, WORKING, TODO and RECENTLY FINISHED in order with one shared
 uppercase heading style, no GOAL card, reuse TODO mutations and one live-work query

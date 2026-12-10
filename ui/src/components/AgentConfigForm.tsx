@@ -19,6 +19,7 @@ import { aiConnectionBindingSchema, aiRuntimeConnectionBindingSchema, isAiConnec
 import { testAgentSetup } from "@/lib/test-agent-setup";
 import { setupEfforts } from "../lib/agent-setup-fields";
 import { RuntimeTestCard } from "./RuntimeTestCard";
+import { TaskBrowserProfileSettings } from "./TaskBrowserProfileSettings";
 import { agentSetupInProgress, useAgentLifecycleStatus } from "./AgentLifecycleStatus";
 import { useState, useEffect, useRef, useMemo, useCallback, Children, isValidElement, type ReactNode } from "react";
 import type { AdapterConfigSection } from "../adapters/types";
@@ -164,6 +165,7 @@ type AgentConfigFormProps = {
   hideInstructionsFile?: boolean;
   /** Allow instance administrators to configure short-lived raw provider capture. */
   canConfigureProviderTrace?: boolean;
+  showTaskBrowserProfiles?: boolean;
   /** Hide the prompt template field from the Identity section (used when it's shown in a separate Prompts tab). */
   hidePromptTemplate?: boolean;
   /** Render the main configuration sections or the dedicated edit-only Secrets surface. */
@@ -2459,6 +2461,17 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
                 </>
               )}
               {renderAdapterFields("configuration")}
+              {!isCreate && props.showTaskBrowserProfiles ? <TaskBrowserProfileSettings
+                companyId={props.agent.companyId}
+                value={(runtimeOverlay ?? props.agent.runtimeConfig).taskBrowserProfiles as Agent["runtimeConfig"]["taskBrowserProfiles"]}
+                disabled={props.isSaving}
+                onChange={value => {
+                  const next = { ...(runtimeOverlay ?? runtimeConfig) };
+                  if (value === undefined) delete next.taskBrowserProfiles;
+                  else next.taskBrowserProfiles = value;
+                  mark("runtime", "runtimeConfig", next);
+                }}
+              /> : null}
               {!isCreate && isBridgeMain && <Field label="同時執行數" hint={help.maxConcurrentRuns}>
                 <DraftNumberInput aria-label="同時執行數"
                   value={eff("heartbeat", "maxConcurrentRuns", Number(heartbeat.maxConcurrentRuns ?? AGENT_DEFAULT_MAX_CONCURRENT_RUNS))}

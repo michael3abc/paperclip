@@ -20,7 +20,7 @@ const issueId = "11111111-1111-4111-8111-111111111111";
 const foreignId = "22222222-2222-4222-8222-222222222222";
 const scope = { issueId, companyId: "company" };
 const owner = { type: "board", source: "session", isInstanceAdmin: true, userId: "owner", companyIds: ["company"] };
-let root: string, companion: Server, gateway: Server, browser: TaskBrowser, personalBrowser: TaskBrowser;
+let root: string, companion: Server, gateway: Server, browser: TaskBrowser, personalBrowser: TaskBrowser, scopedBrowser: TaskBrowser;
 let transport: ReturnType<typeof setupTaskBrowserWebSocketServer>;
 let origin: string, admin: boolean, member: boolean, clock: number;
 let responseMode: "normal" | "hang" | "malformed" | "error";
@@ -74,6 +74,12 @@ beforeEach(async () => {
     if (responseMode === "malformed") { res.end("invalid-json"); return; }
     if (responseMode === "error") { res.writeHead(500).end(); return; }
     res.setHeader("Content-Type", "application/json");
+    if (req.url!.startsWith("/v1/profiles/personal?")) {
+      res.end(JSON.stringify({ profile: "assigned-profile" })); return;
+    }
+    if (req.url!.startsWith("/v1/profiles?")) {
+      res.end(JSON.stringify([{ profile: "assigned-profile", chromeProfile: "Default", label: "Fixture user" }])); return;
+    }
     if (req.method === "GET" && (req.url!.startsWith("/v1/sessions?") || req.url === "/v1/sessions")) {
       res.end(JSON.stringify(listedSessions ?? (session ? [session] : []))); return;
     }
@@ -83,7 +89,7 @@ beforeEach(async () => {
     }
     if (req.method === "POST" && req.url === "/v1/sessions") {
       if (openingError) { res.writeHead(openingError.status).end(JSON.stringify({ error: openingError.code })); return; }
-      res.end(JSON.stringify({ ...session, ...body }));
+      res.end(JSON.stringify({ ...session, ...body, ...(body.policySelect ? { profile: "assigned-profile" } : {}) }));
       return;
     }
     if (req.url!.startsWith("/v1/novnc/")) { res.end("export default class RFB {}"); return; }
@@ -102,6 +108,7 @@ beforeEach(async () => {
   const url = await listen(companion);
   browser = new TaskBrowser({ url, tokenFile }, () => clock, options);
   personalBrowser = new TaskBrowser({ url, tokenFile, personalProfile: "owner-fixture" }, () => clock, options);
+  scopedBrowser = new TaskBrowser({ url, tokenFile, personalProfile: "owner-fixture", policyTokenFile: tokenFile }, () => clock, options);
   gateway = createServer();
   transport = setupTaskBrowserWebSocketServer(gateway, db as never, browser, {
     resolveSessionFromHeaders: async headers => headers.get("cookie") === "human=owner" ? { user: { id: "owner" } } as never : null,
@@ -111,7 +118,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
-  browser.dispose(); personalBrowser.dispose();
+  browser.dispose(); personalBrowser.dispose(); scopedBrowser.dispose();
   for (const client of clients) client.terminate();
   transport.close();
   for (const ws of upstreamWss.clients) ws.terminate();
@@ -343,6 +350,23 @@ it("opens the configured consent profile with a cold-start deadline and audits t
     companyId: scope.companyId, actorType: "user", actorId: "owner", action: "task_browser.open",
     entityType: "issue", entityId: issueId, details: { sessionId: "session-1" },
   });
+});
+
+it("uses the companion's task policy for explicit opens and board-only company discovery", async () => {
+  const api = request(app(owner, scopedBrowser));
+  const available = await api.post(base).send({});
+  expect(available.status).toBe(200);
+  expect(available.body).toMatchObject({ session: { profile: "assigned-profile", consent: true }, personalProfile: { name: "assigned-profile" } });
+  expect(posts()).toEqual([{ ...scope, policySelect: true, consent: true }]);
+  session = null;
+  expect((await api.get(base)).body.personalProfile).toEqual({ name: "assigned-profile", holder: null });
+
+  const companyId = "33333333-3333-4333-8333-333333333333";
+  const url = `/api/companies/${companyId}/task-browser/profiles`;
+  expect((await api.get(url)).status).toBe(403);
+  expect((await request(app({ type: "agent", companyId, agentId: issueId }, scopedBrowser)).get(url)).status).toBe(403);
+  const editor = request(app({ ...owner, companyIds: [companyId] }, scopedBrowser));
+  expect((await editor.get(url)).body).toEqual({ profiles: [{ profile: "assigned-profile", chromeProfile: "Default", label: "Fixture user" }] });
 });
 
 it.each([

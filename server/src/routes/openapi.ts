@@ -1,6 +1,7 @@
 import { completeIssueExternalWaitSchema, registerIssueExternalWaitSchema } from "@paperclipai/shared";
 import {
   taskBrowserControlResultSchema, taskBrowserControlSchema, taskBrowserHolderSchema, taskBrowserOpenSchema,
+  taskBrowserProfileAuthorizationSchema, taskBrowserProfileCatalogSchema,
   taskBrowserStatusSchema, taskBrowserViewerTicketRequestSchema, taskBrowserViewerTicketSchema,
 } from "@paperclipai/shared";
 import { delegateWorkerSecretSchema } from "../services/worker-secret-delegation.js";
@@ -1525,6 +1526,7 @@ const mcpSkillsBoardOperations = [
 ] as const;
 
 const BOARD_ONLY_OPERATIONS = new Set([
+  "GET /api/companies/{companyId}/task-browser/profiles",
   // Workload identity status and key rotation are board-only (assertBoard in routes/workload-identity.ts).
   "GET /api/companies/{companyId}/workload-identity",
   "POST /api/companies/{companyId}/workload-identity/rotation",
@@ -1829,6 +1831,7 @@ function resolveOperationAuthLevel(
   if (AGENT_SETUP_TOKEN_OPERATIONS.has(key)) return "agent_setup_token";
   if (key === "POST /api/companies/{companyId}/agent-commentary") return "agent_heartbeat";
   if (key === "POST /api/agents/me/chat/messages") return "agent_heartbeat";
+  if (key === "POST /api/issues/{id}/task-browser-profile-authorization") return "agent_run";
   if (path === "/api/agents/me/delegated-requests" || path.startsWith("/api/agents/me/delegated-requests/")) return "agent_heartbeat";
   // An approved connected-app skill's file: an agent in an active run only.
   if (key === "GET /api/agents/me/mcp-skills/{skillId}/files") return "agent_heartbeat";
@@ -6985,9 +6988,24 @@ registry.registerPath({
 // ─── Dashboard ───────────────────────────────────────────────────────────────
 
 registry.registerPath({
+  method: "get", path: "/api/companies/{companyId}/task-browser/profiles", tags: ["agents"],
+  summary: "List company task browser profile choices",
+  description: "Board access to the company is required. Returns directory names and display labels from the trusted companion, or null when per-agent profiles are not configured.",
+  request: { params: z.object({ companyId: z.string().uuid() }) },
+  responses: { 200: r.ok(taskBrowserProfileCatalogSchema), 400: r.badRequest, 403: r.forbidden },
+});
+registry.registerPath({
+  method: "post", path: "/api/issues/{id}/task-browser-profile-authorization", tags: ["agents"],
+  summary: "Bind a local browser MCP client to the current agent run",
+  description: "Requires the signed run for the task's assignee or conversation agent. Accepts the browser client's public challenge and returns a receipt. No token or browser session is returned.",
+  "x-paperclip-transport": "protocol",
+  request: { params: z.object({ id: z.string().uuid() }), body: jsonBody(taskBrowserProfileAuthorizationSchema) },
+  responses: { 200: r.ok(z.object({ authorized: z.literal(true) })), 400: r.badRequest, 403: r.forbidden, 404: r.notFound },
+});
+registry.registerPath({
   method: "get", path: "/api/issues/{id}/browser-session", tags: ["issues"],
   summary: "Read the task browser session",
-  description: "Human cookie session, instance_admin and active membership in the task company required. Agents always receive 403. No-store; disabled configuration returns configured:false. If configured, personalProfile reports the named consent profile and any other task holding it in this company. No CDP endpoint, user IDs or credentials are exposed.",
+  description: "Human cookie session, instance_admin and active membership in the task company required. Agents always receive 403. No-store; disabled configuration returns configured:false. If configured, personalProfile reports the task's named consent choice or an existing consent session and any other task holding that profile in this company. No CDP endpoint, user IDs or credentials are exposed.",
   "x-paperclip-transport": "protocol",
   request: { params: z.object({ id: z.string().uuid() }) },
   responses: { 200: r.ok(taskBrowserStatusSchema), 403: r.forbidden, 404: r.notFound },
@@ -6995,7 +7013,7 @@ registry.registerPath({
 registry.registerPath({
   method: "post", path: "/api/issues/{id}/browser-session", tags: ["issues"],
   summary: "Open or reuse the configured Linux Chrome profile",
-  description: "Human cookie instance_admin with active company membership only. Opens the configured named profile in consent mode and records task_browser.open without changing control. Conflicts return the companion code. profile_in_use includes details.holder when the holder belongs to this company.",
+  description: "Human cookie instance_admin with active company membership only. Opens the first consent profile allowed for the task's agent and records task_browser.open without changing control. Host policy selects its configured profile. Conflicts return the companion code. profile_in_use includes details.holder when the holder belongs to this company.",
   "x-paperclip-transport": "protocol",
   request: { params: z.object({ id: z.string().uuid() }), body: jsonBody(taskBrowserOpenSchema) },
   responses: {

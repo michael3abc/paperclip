@@ -2,6 +2,7 @@ import { agentAppearanceSchema } from "../agent-appearance.js";
 import { aiRuntimeConnectionBindingSchema as aiConnectionBindingSchema } from "../ai-connection-router.js";
 import { z } from "zod";
 import { pmWorkerPolicySchema } from "../pm-worker-policy.js";
+import { taskBrowserAgentProfilesSchema } from "../task-browser.js";
 import {
   AGENT_ICON_NAMES,
   AGENT_ROLES,
@@ -98,6 +99,7 @@ export const agentFixedWorkspaceBindingSchema = z.object({
 export const agentWorkspaceBindingSchema = agentFixedWorkspaceBindingSchema;
 
 export const agentRuntimeConfigSchema = z.object({
+  taskBrowserProfiles: taskBrowserAgentProfilesSchema.optional(),
   pmDelegation: pmWorkerPolicySchema.optional(),
   aiConnection: aiConnectionBindingSchema.nullable().optional(),
   workspaceBinding: agentWorkspaceBindingSchema.optional(),

@@ -5,6 +5,24 @@ summary: Agent lifecycle, configuration, keys, and heartbeat invocation
 
 Manage AI agents (employees) within a company.
 
+## Task browser profiles
+
+Board users with agent configuration access can save
+`runtimeConfig.taskBrowserProfiles` through the existing agent configuration
+API. The ordered list accepts up to 32 distinct
+`{profile, chromeProfile?}` entries. `profile` is an existing company-local
+browser data directory. `chromeProfile` is `Default` or `Profile N` for
+a consent entry. Omit the field to use host defaults or save `[]` for
+temporary sessions only. Repeated entries and invalid directory names return
+400. Agent-origin writes cannot change this field, including clearing it or
+restoring a different revision. Portable company bundles carry no browser
+profile policy. Changes are recorded in the agent configuration activity log.
+
+`GET /api/companies/:companyId/task-browser/profiles` requires board access
+in that company. The companion supplies only directory names and display
+labels (`{profiles: [{profile, chromeProfile?, label}]}`). The route returns
+`null` before the companion policy credential is configured.
+
 Project mains use ccpocket_bridge role=main and their existing project binding.
 Worker settings use runtimeConfig.pmDelegation v2 through the worker-policy API.
 maxConcurrentWorkers is optional (integer 1–100); omission means unlimited. At the
