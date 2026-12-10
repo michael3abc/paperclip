@@ -14,6 +14,7 @@ import {
   $isRangeSelection,
   $setSelection,
   createEditor,
+  INSERT_PARAGRAPH_COMMAND,
   KEY_BACKSPACE_COMMAND,
   KEY_DELETE_COMMAND,
   KEY_ENTER_COMMAND,
@@ -103,7 +104,7 @@ function serializeTree(editor: LexicalEditor): SerializedNode[] {
   return result;
 }
 
-function createRichListEditor(initialSubmitKey: ComposerSubmitKey = "enter") {
+function createRichListEditor(initialSubmitKey: ComposerSubmitKey = "enter", touchKeyboard = false) {
   let submitKey: ComposerSubmitKey = initialSubmitKey;
   const editor = createEditor({
     namespace: "list-editing-test",
@@ -122,7 +123,7 @@ function createRichListEditor(initialSubmitKey: ComposerSubmitKey = "enter") {
       lexicalMarkdown.UNORDERED_LIST,
       lexicalMarkdown.CHECK_LIST,
     ]),
-    registerListEditingCommands(editor, { getSubmitKey: () => submitKey }),
+    registerListEditingCommands(editor, { getSubmitKey: () => submitKey, isTouchKeyboard: () => touchKeyboard }),
   ];
 
   const typeText = (text: string) => {
@@ -171,6 +172,16 @@ function createRichListEditor(initialSubmitKey: ComposerSubmitKey = "enter") {
     typeText,
     pressShiftEnter: () => dispatchKey(KEY_ENTER_COMMAND, { key: "Enter", shiftKey: true }),
     pressEnter: () => dispatchKey(KEY_ENTER_COMMAND, { key: "Enter" }),
+    // iOS and Android send an "insertParagraph" input event for the on-screen
+    // Return key; Lexical turns it into INSERT_PARAGRAPH_COMMAND.
+    inputParagraph: () => {
+      editor.update(
+        () => {
+          editor.dispatchCommand(INSERT_PARAGRAPH_COMMAND, undefined);
+        },
+        { discrete: true },
+      );
+    },
     pressTab: () => dispatchKey(KEY_TAB_COMMAND, { key: "Tab" }),
     pressShiftTab: () => dispatchKey(KEY_TAB_COMMAND, { key: "Tab", shiftKey: true }),
     pressBackspace: () => dispatchKey(KEY_BACKSPACE_COMMAND, { key: "Backspace" }),
@@ -343,6 +354,66 @@ describe("list editing plugin (real Lexical)", () => {
       ]);
     } finally {
       harness.cleanup();
+    }
+  });
+
+  it("keeps the on-screen Return key in a paragraph as a soft line break on touch keyboards", () => {
+    const harness = createRichListEditor("enter", true);
+    try {
+      seedParagraph(harness.editor, "first line");
+      harness.pressEnter();
+      harness.typeText("second line");
+      harness.inputParagraph();
+      harness.typeText("third line");
+
+      expect(serializeTree(harness.editor)).toEqual([
+        { type: "paragraph", text: "first line\nsecond line\nthird line" },
+      ]);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("still starts and continues lists with the on-screen Return key on touch keyboards", () => {
+    const harness = createRichListEditor("enter", true);
+    try {
+      seedParagraph(harness.editor, "Agenda:");
+      harness.inputParagraph();
+      harness.typeText("- one");
+      harness.inputParagraph();
+      harness.typeText("two");
+
+      expect(serializeTree(harness.editor)).toEqual([
+        { type: "paragraph", text: "Agenda:" },
+        {
+          type: "list",
+          listType: "bullet",
+          items: [
+            { text: "one", value: 1, indent: 0 },
+            { text: "two", value: 2, indent: 0 },
+          ],
+        },
+      ]);
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("keeps Return as a new paragraph without a touch keyboard or outside Enter-to-send composers", () => {
+    for (const [submitKey, touchKeyboard] of [["enter", false], ["mod-enter", true]] as const) {
+      const harness = createRichListEditor(submitKey, touchKeyboard);
+      try {
+        seedParagraph(harness.editor, "first");
+        harness.inputParagraph();
+        harness.typeText("second");
+
+        expect(serializeTree(harness.editor)).toEqual([
+          { type: "paragraph", text: "first" },
+          { type: "paragraph", text: "second" },
+        ]);
+      } finally {
+        harness.cleanup();
+      }
     }
   });
 
