@@ -21764,6 +21764,11 @@ export function issueRoutes(
             });
           }
           const saved = await saveReopenComment(tx);
+          if (swarmRequested && actor.actorType === "user") {
+            await recordAntigravitySwarmRequest(tx as unknown as Db, {
+              companyId: lockedIssue.companyId, issueId: lockedIssue.id, commentId: saved.id, userId: actor.actorId,
+            });
+          }
           const updated = await svc.update(id, { status: "todo" }, tx,
             postCommitActivityPublications, postCommitIssueActions);
           if (!updated) throw notFound("Issue not found");
@@ -21780,7 +21785,10 @@ export function issueRoutes(
         if (reopenResult.alreadyAccepted) {
           currentIssue = reopenResult.issue;
           scheduleMentionSubtasks(req, reopenResult.comment);
-          res.status(201).json(reopenResult.comment);
+          const [response] = swarmRequested
+            ? await withCommentReadMarkers(db, currentIssue.companyId, currentIssue.id, [reopenResult.comment])
+            : [reopenResult.comment];
+          res.status(201).json(response);
           return;
         }
         for (const publication of postCommitActivityPublications) publishActivity(publication);

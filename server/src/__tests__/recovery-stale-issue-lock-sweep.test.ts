@@ -10,6 +10,7 @@ import {
   activityLog,
   agents,
   agentWakeupRequests,
+  authUsers,
   companies,
   completionContracts,
   createDb,
@@ -54,10 +55,13 @@ if (!embeddedPostgresSupport.supported) {
 describeEmbeddedPostgres("recovery sweepStaleIssueLocks", () => {
   let db!: ReturnType<typeof createDb>;
   let tempDb: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | null = null;
+  const responsibleUserId = randomUUID();
 
   beforeAll(async () => {
     if (!external) tempDb = await startEmbeddedPostgresTestDatabase("paperclip-stale-lock-sweep-");
     db = createDb(external ?? tempDb!.connectionString);
+    await db.insert(authUsers).values({ id: responsibleUserId, name: "Stale lock fixture owner",
+      email: `${responsibleUserId}@example.test`, createdAt: new Date(), updatedAt: new Date() });
   }, 20_000);
 
   afterEach(async () => {
@@ -78,8 +82,12 @@ describeEmbeddedPostgres("recovery sweepStaleIssueLocks", () => {
   });
 
   afterAll(async () => {
-    await db?.$client.end({ timeout: 1 });
-    await tempDb?.cleanup();
+    try {
+      await db?.delete(authUsers).where(eq(authUsers.id, responsibleUserId));
+    } finally {
+      try { await db?.$client.end({ timeout: 1 }); }
+      finally { await tempDb?.cleanup(); }
+    }
   });
 
   async function seed(options?: { runningRunStartedAt?: Date }) {
@@ -119,6 +127,8 @@ describeEmbeddedPostgres("recovery sweepStaleIssueLocks", () => {
         companyId,
         agentId,
         status: "running",
+        // The process-loss reaper resends under the original run's owner.
+        responsibleUserId,
         invocationSource: "manual",
         startedAt: options?.runningRunStartedAt ?? new Date(),
       },

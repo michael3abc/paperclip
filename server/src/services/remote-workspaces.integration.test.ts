@@ -263,7 +263,7 @@ suite("remote workspace lifecycle with real Postgres and independent filesystem 
   }, 60_000);
 
   it.each(["unclassified", "provider_started", "retained_native", "runner_identity", "native_mode", "saved", "published", "dirty", "cleanup_failed", "active_lease"] as const)(
-    "keeps receiptless workspace handoff blocked for %s", async state => {
+    "hands off a terminal writer without a cleanup receipt for %s", async state => {
       const reserved = await reserve({ kind: "empty" });
       let savedAuthority: ReturnType<typeof readRemoteWorkspaceAuthority> = null;
       let remoteRoot: string | undefined;
@@ -290,13 +290,22 @@ suite("remote workspace lifecycle with real Postgres and independent filesystem 
       if (state === "dirty") await db.update(executionWorkspaces).set({ metadata: { ...reserved.metadata,
         remoteWorkspace: { ...readRemoteWorkspaceAuthority(reserved.metadata)!, dirty: true },
       } }).where(eq(executionWorkspaces.id, reserved.id));
+      const predecessor = readRemoteWorkspaceAuthority((await workspace(reserved.id)).metadata)!;
+      expect(predecessor.writerRunId).toBe(ids.run);
       const nextRun = randomUUID();
       await db.insert(heartbeatRuns).values({ id: nextRun, companyId: ids.company, agentId: ids.agent,
         nativeIssueId: ids.issue, runtimeMode: "native", status: "running" });
-      await expect(reserveRemoteWorkspace({ db, storage, companyId: ids.company, issueId: ids.issue,
+      // Terminal releases writer admission. The reservation preserves the
+      // prior snapshot, allocation and dirty state for the next phase to check.
+      const handoff = await reserveRemoteWorkspace({ db, storage, companyId: ids.company, issueId: ids.issue,
         runId: nextRun, agentId: ids.agent, environmentId: ids.environment, projectId: null, projectWorkspaceId: null,
-        existingWorkspaceId: reserved.id, source: { kind: "empty" } })).rejects.toThrow("unfinished writer");
-      expect(readRemoteWorkspaceAuthority((await workspace(reserved.id)).metadata)?.writerRunId).toBe(ids.run);
+        existingWorkspaceId: reserved.id, source: { kind: "empty" } });
+      expect(handoff.id).toBe(reserved.id);
+      expect(readRemoteWorkspaceAuthority((await workspace(reserved.id)).metadata)).toEqual({
+        ...predecessor, epoch: predecessor.epoch + 1, writerRunId: nextRun,
+      });
+      if (state === "active_lease") expect((await lease()).status).toBe("active");
+      if (state === "cleanup_failed") expect((await lease()).cleanupStatus).toBe("failed");
       if (remoteRoot) expect(await fs.readFile(path.join(remoteRoot, "saved.txt"), "utf8")).toBe("keep prior files\n");
     });
 
@@ -2249,8 +2258,13 @@ require('node:module').syncBuiltinESMExports();`);
         } finally { unsubscribe(); }
       }
       if (kind === "historical_listener_bad_preservation") {
-        expect(await getExecutionBlocker(db, ids.company, ids.issue)).toMatchObject({ cause: "native_continuation_requires_reconciliation" });
-
+        // Failed preservation cannot authorize safe replacement, but a resolved
+        // reconciliation action alone cannot create a scoped file hold.
+        expect(await getExecutionBlocker(db, ids.company, ids.issue)).toBeNull();
+        const [preservation] = await db.select({ status: workspaceOperations.status }).from(workspaceOperations).where(and(
+          eq(workspaceOperations.heartbeatRunId, ids.run), eq(workspaceOperations.phase, "workspace_recovery"),
+        ));
+        expect(preservation).toEqual({ status: "failed" });
       }
       if (processAcceptance) {
         expect(await reconcileSafeNativeReplacements(db)).toMatchObject({ scheduled: 0 });

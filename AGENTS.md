@@ -47,6 +47,12 @@ Final run replies ending in textual tool calls retain server-owned
 `metadata.unexecutedToolCallText` (HOM-1125). Chat and Classic show the tool names
 with an inert, collapsed raw suffix; never execute or retry it. See
 `docs/agents/ui-features.md`.
+An accepted `/swarm` comment records its request in the same transaction even
+when reopening a task. A duplicate returns the saved marker without another
+wake. See `docs/api/issues.md`.
+Runner receives assigned MCP tools through the controller's PRP relay. The
+retired HTTP gateway environment names remain reserved and must stay out of
+provider environments and materialized homes. See `packages/paperclip-runner/README.md`.
 Gate release grants no input authority: each saved comment needs its own receipt
 (invalid input cancels without a hold or retry). Owner 2026-12-08 (HOM-411 TODO
 #325, HOM-1126): a new personal board Retry may deliver that same person's
