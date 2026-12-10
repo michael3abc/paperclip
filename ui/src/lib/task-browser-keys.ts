@@ -10,7 +10,8 @@
 
 type KeyLike = Pick<KeyboardEvent, "key" | "location" | "ctrlKey" | "altKey" | "metaKey" | "shiftKey">;
 
-const XK_RETURN = 0xff0d;
+export const TASK_BROWSER_RETURN_KEYSYM = 0xff0d;
+export const TASK_BROWSER_BACKSPACE_KEYSYM = 0xff08;
 const XK_TAB = 0xff09;
 /** Shift, Control, Meta, Alt and Super (left/right) plus AltGr (ISO_Level3_Shift). */
 export const TASK_BROWSER_MODIFIER_KEYSYMS = [
@@ -47,11 +48,20 @@ export function isTaskBrowserPasteShortcut(event: KeyLike) {
 export function taskBrowserPasteKeysyms(text: string): { keysyms: number[]; tooLong: boolean; beyondAscii: boolean } {
   const chars = Array.from(text.replace(/\r\n?/g, "\n").replace(/\n+$/, ""));
   if (chars.length > TASK_BROWSER_PASTE_LIMIT) return { keysyms: [], tooLong: true, beyondAscii: false };
+  return { ...textKeysyms(chars), tooLong: false };
+}
+
+/** Committed keyboard text preserves line breaks, including a final Return. */
+export function taskBrowserTextKeysyms(text: string): number[] {
+  return textKeysyms(text.replace(/\r\n?/g, "\n")).keysyms;
+}
+
+function textKeysyms(chars: Iterable<string>) {
   const keysyms: number[] = [];
   let beyondAscii = false;
   for (const char of chars) {
     const codePoint = char.codePointAt(0)!;
-    if (char === "\n") keysyms.push(XK_RETURN);
+    if (char === "\n") keysyms.push(TASK_BROWSER_RETURN_KEYSYM);
     else if (char === "\t") keysyms.push(XK_TAB);
     else if (codePoint < 0x20 || (codePoint >= 0x7f && codePoint < 0xa0)) continue;
     else {
@@ -60,5 +70,5 @@ export function taskBrowserPasteKeysyms(text: string): { keysyms: number[]; tooL
       if (codePoint > 0x7e) beyondAscii = true;
     }
   }
-  return { keysyms, tooLong: false, beyondAscii };
+  return { keysyms, beyondAscii };
 }

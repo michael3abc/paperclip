@@ -340,6 +340,11 @@ viewer. See `docs/agents/ui-features.md` (HOM-1106). HOM-1173 (Owner 2026-12-09)
 no control buttons; a viewer-bound lease returns control on a press outside the
 viewer region, leaving the panel or `pagehide`, and on the server 120 seconds after
 the viewer's last connection closes. Stale leases never release later control.
+HOM-1195: the coarse-pointer keyboard opens an in-region local field only while
+this viewer owns input. Forward committed text, Backspace, Return and system
+paste after releasing modifiers. Paste shares the desktop limits and warning.
+Blur and remove the field on control loss, disconnect or leave. See
+`docs/agents/ui-features.md`.
 
 HOM-1171: the optional named personal consent profile stays in the task and
 Agent Chat resource menu. Only explicit Linux Chrome selection while idle or
