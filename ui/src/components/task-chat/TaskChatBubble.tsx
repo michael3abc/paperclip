@@ -23,6 +23,7 @@ import { agentRouteRef, cn } from "@/lib/utils";
 import { agentDetailHref } from "@/pages/agent-detail-navigation";
 import { useStreamlinedTaskChatPresentation } from "./presentation-mode";
 import { MarkdownBody } from "@/components/MarkdownBody";
+import { ViewportImage } from "@/components/ViewportImage";
 import {
   ImageGalleryModal,
   type GalleryMediaItem,
@@ -337,6 +338,7 @@ function TaskChatBubbleContent({
             softBreaks
             linkIssueReferences
             onImageClick={openImage}
+            deferImages
           >
             {bodyText}
           </MarkdownBody>
@@ -368,10 +370,9 @@ function TaskChatBubbleContent({
                   aria-label={`Open ${ref.name || `image ${index + 1}`}`}
                   onClick={() => openImage(ref.url)}
                 >
-                  <img
+                  <ViewportImage
                     src={ref.openPath ?? ref.url}
                     alt={ref.name}
-                    loading="lazy"
                     className="h-full w-full object-cover transition-transform group-hover:scale-(--s-1_02)"
                   />
                 </button>
@@ -406,7 +407,7 @@ function TaskChatBubbleContent({
               return (
                 <Attachment key={ref.url} size="sm">
                   <AttachmentMedia className={video ? "aspect-video group-data-[size=sm]/attachment:w-20" : undefined}>
-                    {video ? <ArtifactPreview artifact={{ title: ref.name, contentPath: ref.openPath ?? ref.url, mediaKind: "video" }} /> : <KindIcon aria-hidden />}
+                    {video ? <ArtifactPreview artifact={{ title: ref.name, contentPath: ref.openPath ?? ref.url, mediaKind: "video" }} deferMedia /> : <KindIcon aria-hidden />}
                   </AttachmentMedia>
                   <AttachmentContent>
                     <AttachmentTitle className="max-w-48">

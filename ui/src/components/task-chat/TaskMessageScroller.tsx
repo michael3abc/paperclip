@@ -34,6 +34,8 @@ interface TaskMessageScrollerProps {
   /** Value that changes whenever content that could grow the thread updates. */
   contentKey: unknown;
   className?: string;
+  onViewport?: (element: HTMLDivElement | null) => void;
+  virtualized?: boolean;
 }
 
 /**
@@ -52,13 +54,17 @@ interface TaskMessageScrollerProps {
  * the glide cancels it and treats the user as unpinned. Content-driven follow
  * while pinned stays instant, so no reflow/jump happens during streaming.
  */
-export function TaskMessageScroller({ children, contentKey, className, scrollingHistory }: TaskMessageScrollerProps) {
+export function TaskMessageScroller({ children, contentKey, className, scrollingHistory, onViewport, virtualized }: TaskMessageScrollerProps) {
   const streamlined = useStreamlinedTaskChatPresentation();
   const navigation = useTaskChatScrollNavigation();
   const initialPositionApplied = useRef(false);
   const appliedNavigation = useRef({ key: navigation.key, hash: navigation.hash });
   const pendingHashTarget = useRef(taskChatHashAnchor(navigation.hash ?? ""));
   const ref = useRef<HTMLDivElement>(null);
+  const setViewport = useCallback((element: HTMLDivElement | null) => {
+    ref.current = element;
+    onViewport?.(element);
+  }, [onViewport]);
   const anchorRef = useRef<ThreadScrollAnchor | null>(null);
   const pinnedRef = useRef(true);
   const easingRef = useRef(false);
@@ -78,16 +84,26 @@ export function TaskMessageScroller({ children, contentKey, className, scrolling
       || scrollingHistory.loading || scrollingHistory.error || requestingHistory.current) return;
     requestingHistory.current = true;
     const el = ref.current;
-    if (el?.clientHeight) {
-      const rect = el.getBoundingClientRect();
-      pinnedRef.current = false;
-      anchorRef.current = readThreadScrollAnchor(el, rect.top, rect.bottom);
-      navigation.remember(el.scrollTop, anchorRef.current, false);
-    }
-    Promise.resolve().then(() => scrollingHistory.load()).catch(() => {}).finally(() => {
-      requestingHistory.current = false;
-    });
-  }, [navigation.key, navigation.hash, navigation.ready, scrollingHistory]);
+    const load = () => {
+      if (el !== ref.current || appliedNavigation.current.key !== navigation.key || appliedNavigation.current.hash !== navigation.hash) {
+        requestingHistory.current = false;
+        return;
+      }
+      if (el?.clientHeight) {
+        const rect = el.getBoundingClientRect();
+        pinnedRef.current = false;
+        anchorRef.current = readThreadScrollAnchor(el, rect.top, rect.bottom);
+        navigation.remember(el.scrollTop, anchorRef.current, false);
+      }
+      Promise.resolve().then(() => scrollingHistory.load()).catch(() => {}).finally(() => {
+        requestingHistory.current = false;
+      });
+    };
+    // A large wheel gesture can reach the history boundary before its rows
+    // have mounted. Give the render window a frame before saving the anchor.
+    if (virtualized) window.requestAnimationFrame(load);
+    else load();
+  }, [navigation.key, navigation.hash, navigation.ready, scrollingHistory, virtualized]);
 
   const showScrollbarWhileScrolling = useCallback(() => {
     const el = ref.current;
@@ -260,7 +276,7 @@ export function TaskMessageScroller({ children, contentKey, className, scrolling
       return;
     }
     easingRef.current = true;
-    if (typeof el.scrollTo === "function" && !motionDisabled()) {
+    if (!virtualized && typeof el.scrollTo === "function" && !motionDisabled()) {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     } else {
       // Environments without scrollTo (older jsdom): fall back to instant.
@@ -269,7 +285,7 @@ export function TaskMessageScroller({ children, contentKey, className, scrolling
       pinnedRef.current = true;
       hidePill();
     }
-  }, [isPinned, hidePill]);
+  }, [isPinned, hidePill, virtualized]);
 
   // A user gesture during the smooth glide cancels the re-follow: stop
   // treating scroll events as easing and consider the user unpinned.
@@ -354,7 +370,7 @@ export function TaskMessageScroller({ children, contentKey, className, scrolling
   return (
     <div className="relative min-h-0 flex-1">
       <div
-        ref={ref}
+        ref={setViewport}
         onScroll={handleScroll}
         onPointerDown={() => { pendingHashTarget.current = null; }}
         tabIndex={scrollingHistory ? 0 : undefined}

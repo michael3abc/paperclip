@@ -12,6 +12,7 @@ import { ROW_ICON, ROW_PLAY } from "./geometry";
 import { glyphOf, isAudio, labelOf, previewSourceOf, treatmentOf, type ArtifactSubject } from "./kinds";
 import { panelDateLabel } from "./when";
 import { safeNavigableUrl } from "@/lib/safe-url";
+import { ViewportImage } from "@/components/ViewportImage";
 
 /**
  * One row, from the panel mock (node 2096:87691) and reused in the thread:
@@ -73,12 +74,10 @@ function Thumbnail({ subject }: { subject: ArtifactSubject }) {
   const [failed, onError] = usePreviewFailure(previewSourceOf(subject));
   if (failed) return <ArtifactRowIcon subject={subject} />;
   return (
-    <span className="relative block size-10 shrink-0 overflow-hidden rounded-(--sz-4px)">
-      {subject.kind === "video" && !subject.thumbnailUrl ? (
-        <video src={subject.videoUrl ?? undefined} className="absolute inset-0 h-full w-full object-cover" muted playsInline preload="metadata" onError={onError} />
-      ) : (
-        <img src={subject.thumbnailUrl ?? undefined} alt="" className="absolute inset-0 h-full w-full object-cover" onError={onError} />
-      )}
+    <span className="relative block size-10 shrink-0 overflow-hidden rounded-(--sz-4px) bg-muted">
+      {subject.thumbnailUrl ? (
+        <ViewportImage src={subject.thumbnailUrl} alt="" className="absolute inset-0 h-full w-full object-cover" onError={onError} />
+      ) : null}
       {subject.kind === "video" ? (
         <span aria-hidden className="absolute flex items-center justify-center rounded-full" style={{ left: ROW_PLAY.inset, top: ROW_PLAY.inset, width: ROW_PLAY.size, height: ROW_PLAY.size, background: "var(--artifact-play-scrim)" }}>
           <img src={panelPlay} alt="" width={ROW_PLAY.icon} height={ROW_PLAY.icon} className="block" style={{ marginLeft: 1 }} />

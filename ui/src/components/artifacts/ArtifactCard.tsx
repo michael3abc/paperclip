@@ -8,6 +8,7 @@ import { useArtifactPreviewClick } from "./ArtifactPreviewProvider";
 import { Link } from "@/lib/router";
 import { cn, formatDate } from "@/lib/utils";
 import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
+import { ViewportImage } from "@/components/ViewportImage";
 
 interface ArtifactCardProps {
   artifact: CompanyArtifact;
@@ -39,20 +40,29 @@ function PlaceholderPreview({ label }: { label?: string }) {
 
 type PreviewArtifact = Pick<CompanyArtifact, "mediaKind" | "contentPath" | "title"> & Partial<Pick<CompanyArtifact, "source" | "previewText" | "contentType">>;
 
-function ImagePreview({ artifact }: { artifact: PreviewArtifact }) {
+function ImagePreview({ artifact, deferMedia }: { artifact: PreviewArtifact; deferMedia: boolean }) {
   const [errored, setErrored] = useState(false);
   if (errored || !artifact.contentPath) {
     return <PlaceholderPreview label="Image" />;
   }
+  const Image = deferMedia ? ViewportImage : "img";
   return (
     <PreviewFrame>
-      <img
+      <Image
         src={artifact.contentPath}
         alt={artifact.title}
         loading="lazy"
         className="h-full w-full object-cover"
         onError={() => setErrored(true)}
       />
+    </PreviewFrame>
+  );
+}
+
+function VideoPlaceholder() {
+  return (
+    <PreviewFrame className="flex items-center justify-center bg-background">
+      <Play className="size-5 text-muted-foreground" aria-hidden="true" />
     </PreviewFrame>
   );
 }
@@ -183,12 +193,12 @@ function TextPreview({ artifact }: { artifact: PreviewArtifact }) {
   );
 }
 
-export function ArtifactPreview({ artifact }: { artifact: PreviewArtifact }) {
+export function ArtifactPreview({ artifact, deferMedia = false }: { artifact: PreviewArtifact; deferMedia?: boolean }) {
   switch (artifact.mediaKind) {
     case "image":
-      return <ImagePreview key={artifact.contentPath} artifact={artifact} />;
+      return <ImagePreview key={artifact.contentPath} artifact={artifact} deferMedia={deferMedia} />;
     case "video":
-      return <VideoPreview key={artifact.contentPath} artifact={artifact} />;
+      return deferMedia ? <VideoPlaceholder /> : <VideoPreview key={artifact.contentPath} artifact={artifact} />;
     case "text":
     case "document":
       return <TextPreview artifact={artifact} />;
