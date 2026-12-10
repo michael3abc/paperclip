@@ -37,6 +37,7 @@ import { compactAdjacentErrors, isRetryableFailureMarker } from "./adjacent-erro
 import { CoordinatorChatTaskHandoff } from "@/components/coordinator/CoordinatorChatTaskHandoffs";
 import { CoordinatorChatDecisionReceipt } from "@/components/coordinator/CoordinatorChatDecisionReceipts";
 import { CoordinatorChatPendingQuestion } from "@/components/coordinator/CoordinatorChatPendingQuestions";
+import { useConversationRenderWindow } from "./useConversationRenderWindow";
 
 const EMPTY_ATTACHMENTS: IssueAttachment[] = [];
 
@@ -362,6 +363,16 @@ export function taskChatItemSpacingClass(
   return "mt-6";
 }
 
+function historyRowKey(item: TaskChatItem) {
+  return item.kind === "message" ? item.renderKey ?? item.id : item.id;
+}
+
+function historyHashAnchor(item: TaskChatItem) {
+  if (item.kind === "message") return `comment-${item.id}`;
+  if (item.kind === "interaction") return `interaction-${item.interaction.id}`;
+  return undefined;
+}
+
 /**
  * Presentational render layer for the redesigned task thread. Consumed by both
  * the live thread (adapter over comment/run props) and the dev harness
@@ -396,6 +407,17 @@ export function TaskChatThreadView({
   const streamlined = useStreamlinedTaskChatPresentation();
   const { items: compactedItems, retryMarkers } = useMemo(() => compactAdjacentErrors(items), [items]);
   const visibleItems = useMemo(() => groupImageResources(compactedItems), [compactedItems]);
+  const paged = scroll && Boolean(scrollingHistory);
+  const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const hasBriefRenderer = Boolean(renderBrief);
+  const hasInteractionRenderer = Boolean(renderInteraction);
+  const windowItems = useMemo(() => paged && streamlined ? visibleItems.filter(item => {
+    if (item.kind === "brief") return hasBriefRenderer;
+    if (item.kind === "interaction") return hasInteractionRenderer;
+    return true;
+  }) : visibleItems, [paged, streamlined, visibleItems, hasBriefRenderer, hasInteractionRenderer]);
+  const rows = useMemo(() => paged ? windowItems.map(item => ({ key: historyRowKey(item), hashAnchor: historyHashAnchor(item) })) : [], [paged, windowItems]);
+  const { active: virtualized, history: historyRef, start, end, before, after } = useConversationRenderWindow(rows, viewport, paged);
   const retryableMarkerId =
     onRetryFailedRun || onTryAgainNoLiveExecutionPath
       ? [...visibleItems]
@@ -430,62 +452,31 @@ export function TaskChatThreadView({
     const replayClass = (item: TaskChatItem) => replayMask
       ? (item.kind === "brief" ? ANALYTICS_WORK_CONTENT_CLASS : ANALYTICS_MASK_CLASS)
       : undefined;
-    const renderedItems = streamlined
-      ? visibleItems.map((item) => ({ item, content: renderVisibleItem(item) }))
-          .filter((entry) => entry.content !== null)
-      : [];
-    return (
-      <>
-        {streamlined
-          ? renderedItems.map(({ item, content }, index) => (
-              <div
-                key={
-                  item.kind === "message" ? (item.renderKey ?? item.id) : item.id
-                }
-                data-conversation-typography=""
-                data-thread-anchor={
-                  item.kind === "message" ? (item.renderKey ?? item.id) : item.id
-                }
-                id={item.kind === "message" ? `comment-${item.id}` : undefined}
-                className={cn(
-                  taskChatItemSpacingClass(
-                    item,
-                    renderedItems[index - 1]?.item ?? null,
-                  ),
-                  replayClass(item),
-                )}
-                data-thread-item-kind={
-                  item.kind === "message" ? item.author : item.kind
-                }
-              >
-                {content}
-              </div>
-            ))
-          : visibleItems.map((item, index) => (
-              <div
-                key={
-                  item.kind === "message" ? (item.renderKey ?? item.id) : item.id
-                }
-                data-conversation-typography=""
-                data-thread-anchor={
-                  item.kind === "message" ? (item.renderKey ?? item.id) : item.id
-                }
-                id={item.kind === "message" ? `comment-${item.id}` : undefined}
-                className={cn(
-                  index > 0 &&
-                    item.kind === "interaction" &&
-                    item.interaction.status !== "pending" &&
-                    "-mt-3",
-                  replayClass(item),
-                )}
-              >
-                {renderVisibleItem(item)}
-              </div>
-            ))}
-      </>
-    );
+    const renderedItems = (virtualized ? windowItems.slice(start, end) : windowItems)
+      .map(item => ({ item, content: renderVisibleItem(item) }))
+      .filter(entry => !streamlined || entry.content !== null);
+    let previous = virtualized ? windowItems[start - 1] ?? null : null;
+    return renderedItems.map(({ item, content }) => {
+      const key = historyRowKey(item);
+      const row = (
+        <div key={key} data-conversation-typography="" data-thread-anchor={key}
+          id={item.kind === "message" ? historyHashAnchor(item) : undefined}
+          className={cn(
+            streamlined ? taskChatItemSpacingClass(item, previous)
+              : previous && item.kind === "interaction" && item.interaction.status !== "pending" && "-mt-3",
+            replayClass(item),
+          )}
+          data-thread-item-kind={streamlined ? (item.kind === "message" ? item.author : item.kind) : undefined}
+        >
+          {content}
+        </div>
+      );
+      const gap = Boolean(previous) && !streamlined;
+      previous = item;
+      return virtualized ? <div key={key} data-history-row={key} className={cn("flow-root", gap && "pt-5")}>{row}</div> : row;
+    });
   }, [
-    visibleItems, retryMarkers, streamlined, onApprovalDecision, onRuntimeRequestDecision,
+    windowItems, virtualized, start, end, retryMarkers, streamlined, onApprovalDecision, onRuntimeRequestDecision,
     renderInteraction, renderBrief, renderMessageActions, renderQueuedAction, onboardingWelcomeAnimation, historyVisible,
     onTryAgainNoLiveExecutionPath, tryAgainNoLiveExecutionPathPending,
     retryableMarkerId, onRetryFailedRun, retryFailedRunId, attachments, onOpenSkill, onOpenBrowser,
@@ -507,7 +498,13 @@ export function TaskChatThreadView({
           {header}
         </div>
       ) : null}
-      {history}
+      {virtualized ? (
+        <div ref={historyRef} data-testid="conversation-render-window">
+          <div aria-hidden style={{ height: before }} />
+          {history}
+          <div aria-hidden style={{ height: after }} />
+        </div>
+      ) : history}
       {tail ? <div data-conversation-typography="" className={cn(streamlined && "mt-4", replayMask && ANALYTICS_MASK_CLASS)}>{tail}</div> : null}
     </div>
   );
@@ -515,7 +512,8 @@ export function TaskChatThreadView({
   if (!scroll) return body;
 
   return (
-    <TaskMessageScroller contentKey={contentKey ?? taskChatContentKey(items)} scrollingHistory={scrollingHistory}>
+    <TaskMessageScroller contentKey={contentKey ?? taskChatContentKey(items)} scrollingHistory={scrollingHistory}
+      onViewport={paged ? setViewport : undefined} virtualized={virtualized}>
       {body}
     </TaskMessageScroller>
   );

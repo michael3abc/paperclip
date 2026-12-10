@@ -382,6 +382,10 @@ Persisted paged Chat resources follow the saved comment window; preserve pending
 and recently resolved interactions, same-run output and transitive file references.
 The per-task cap is 512 Ki UTF-16 code units including aliases/query state, with
 the existing 1 Mi per-user total. Network reads replace these saved projections.
+Agent Chat opens on the recent comment window, pages up on scroll and bounds
+mounted rows as history or live replies grow. Preserve reading anchors, links,
+and live and pending controls. Chat and task file row images wait for visibility.
+Video tiles use the saved thumbnail or a play affordance. Playback starts on demand.
 Task and Agent Chat first paint uses core/bootstrap without execution projections.
 Visible agent/system task status and execution-lock updates refresh detail immediately;
 updates whose raw details were omitted also refresh conservatively. Ordinary updates
