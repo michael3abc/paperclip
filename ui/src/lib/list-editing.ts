@@ -9,6 +9,7 @@ import {
   $isRangeSelection,
   $isRootOrShadowRoot,
   COMMAND_PRIORITY_HIGH,
+  INSERT_LINE_BREAK_COMMAND,
   INSERT_PARAGRAPH_COMMAND,
   KEY_BACKSPACE_COMMAND,
   KEY_ENTER_COMMAND,
@@ -272,6 +273,8 @@ function findEmptyListItemWithNestedChildren(selection: RangeSelection): Element
 
 export interface RegisterListEditingOptions {
   getSubmitKey: () => ComposerSubmitKey;
+  /** True when an on-screen keyboard is the primary input (phones and tablets). */
+  isTouchKeyboard?: () => boolean;
 }
 
 // A list marker typed at the start of a line: "- ", "* ", "+ " or "1. ".
@@ -363,6 +366,20 @@ export function registerListEditingCommands(
     () => {
       const selection = $getSelection();
       if (!$isRangeSelection(selection)) return false;
+      // On a phone or tablet the on-screen Return key is the newline key of the
+      // Enter-to-send composer (touch users send with the send button). In a
+      // paragraph it is a soft line break, like Shift+Enter on a hardware
+      // keyboard, so the lines are stored as "a\nb" without a blank line
+      // between them (Owner 2026-12-10, HOM-411). Lists, headings and quotes
+      // keep the paragraph behaviour. This runs for the keydown path and for
+      // the "insertParagraph" input event that iOS and Android send instead.
+      if (
+        options.getSubmitKey() === "enter"
+        && options.isTouchKeyboard?.() === true
+        && $isParagraphNode(selection.anchor.getNode().getTopLevelElement())
+      ) {
+        return editor.dispatchCommand(INSERT_LINE_BREAK_COMMAND, false);
+      }
       const emptyParent = findEmptyListItemWithNestedChildren(selection);
       if (!emptyParent) return false;
       if (emptyParent.getIndent() > 0) {
@@ -412,13 +429,15 @@ export function registerListEditingCommands(
 
 export interface ListEditingPluginParams {
   submitKeyRef: { readonly current: ComposerSubmitKey };
+  isTouchKeyboard?: () => boolean;
 }
 
 export const listEditingPlugin = realmPlugin<ListEditingPluginParams>({
   init(realm, params) {
     const getSubmitKey = () => params?.submitKeyRef.current ?? "mod-enter";
+    const isTouchKeyboard = () => params?.isTouchKeyboard?.() === true;
     realm.pub(createRootEditorSubscription$, [
-      (editor) => registerListEditingCommands(editor, { getSubmitKey }),
+      (editor) => registerListEditingCommands(editor, { getSubmitKey, isTouchKeyboard }),
     ]);
   },
 });
