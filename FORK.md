@@ -40,6 +40,8 @@ cache keys include company and source, without local fallback. See doc/DEVELOPIN
 Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `cd12dda9ba957c63898cc30af87259dce677e726` (2026-12-08 integration branch only). Previous sync base: `52a1dfb598`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
 
+2026-12-11 HOM-1209 accumulates main `faff84615d` (+18) and upstream `99d445b0c3` (+23) on HOM-1177 `bbe726082d`, keeps upstream 0523 and moves byte-identical fork migrations to 0524–0538. The sync branch remains off main and undeployed. [Decisions and verification](/HOM/issues/HOM-1209#document-sync-decisions).
+
 2026-12-10 HOM-1177 accumulates main `749366f60c` (+5) and upstream `5a7a7a9420` (+43) on HOM-1137 `da08fa7669`. The DB tree is identical. The sync branch remains off main and undeployed. [Decisions and verification](/HOM/issues/HOM-1177#document-sync-decisions).
 
 ## 2026-12-09 upstream merge (HOM-1137; not deployed)

@@ -47,6 +47,10 @@ Final run replies ending in textual tool calls retain server-owned
 `metadata.unexecutedToolCallText` (HOM-1125). Chat and Classic show the tool names
 with an inert, collapsed raw suffix; never execute or retry it. See
 `docs/agents/ui-features.md`.
+Bounded native continuation prompts keep the original-main uncertainty warning.
+Native queued input clipped or omitted from a prompt keeps its exact-revision
+omission receipt and does not count as delivered. See
+`docs/agents/execution-semantics.md`.
 An accepted `/swarm` comment records its request in the same transaction even
 when reopening a task. A duplicate returns the saved marker without another
 wake. See `docs/api/issues.md`.
@@ -236,6 +240,11 @@ host workers retain their own PATH command and subscription policy. See
 `doc/DEVELOPING.md` for callback semantics and the Sunday live-acceptance gap.
 
 ## 6. Database Change Workflow
+
+HOM-1209 retains upstream 0523 and moves fork 0523–0537 to 0524–0538 with
+unchanged SQL bytes and journal `when`. Qualify owned 0→537 and 532→537 databases
+with five upstream additions, zero fork replay and eighteen valid concurrent
+indexes. The Friday sync stays on its branch and undeployed.
 
 HOM-1177 merges main `749366f60c` and upstream `5a7a7a9420` on HOM-1137.
 The 536-entry journal and all `packages/db` inputs stay byte-identical to

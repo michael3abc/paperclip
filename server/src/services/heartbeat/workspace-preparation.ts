@@ -46,6 +46,7 @@ import {
   prepareProjectRepositoryWorkspaces,
   WORKSPACE_CONFIG_FINGERPRINT_METADATA_KEY,
 } from "./workspaces.js";
+import { assertLowTrustExecutionTarget } from "../low-trust-runtime-containment.js";
 import { resolvePaperclipInstanceRoot } from "../../home-paths.js";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -564,6 +565,7 @@ async function prepareHeartbeatWorkspaceLocked(db: Db, input: HeartbeatWorkspace
     trustPreset,
     isolatedWorkspacesEnabled: runtimeWorkspaceSelectionEnabled,
     effectiveExecutionWorkspaceMode,
+    adapterType: agent.adapterType,
     issue: issueRef
       ? {
           companyId: agent.companyId,
@@ -2073,6 +2075,7 @@ async function prepareHeartbeatWorkspaceLocked(db: Db, input: HeartbeatWorkspace
   await bindIssueToPersistedExecutionWorkspace(persistedExecutionWorkspace);
   const workspaceRealization = realizationResult.workspaceRealization;
   const executionTarget = realizationResult.executionTarget;
+  assertLowTrustExecutionTarget({ resolution: trustPreset, executionTarget });
   const storageClaim = parseObject(context.sharedCheckoutClaim);
   if (storageClaim.kind === "storage") {
     const executionCwd = executionTarget?.kind === "remote" ? executionTarget.remoteCwd : executionWorkspace.cwd;

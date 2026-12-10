@@ -17,6 +17,7 @@ import { Button } from "./ui/button";
 import { ProjectRepositoryInput, repositoryOptionsKey } from "./ProjectRepositoryInput";
 import { MainAgentOptionFields, useMainAgentOption } from "./ProjectMainAgentOption";
 import { mainAgentCreateBody } from "../lib/project-main-agent";
+import { ProjectGitConnectionChoice } from "./ProjectGitConnectionChoice";
 import { ConnectionSetupFlow } from "@/features/connections/ConnectionSetupFlow";
 
 export function NewProjectDialog() {
@@ -32,6 +33,7 @@ export function NewProjectForm({ companyId, onClose, onCreated }: { companyId: s
   const [name, setName] = useState("");
   const [color] = useState(() => PROJECT_COLORS[Math.floor(Math.random() * PROJECT_COLORS.length)]!);
   const [repos, setRepos] = useState<ProjectRepository[]>([]);
+  const [gitGrantId, setGitGrantId] = useState("");
   const [connecting, setConnecting] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<string | null>(null);
@@ -44,6 +46,8 @@ export function NewProjectForm({ companyId, onClose, onCreated }: { companyId: s
   const selectedGroup = groupOf(environmentId);
   const environmentReady = Boolean(environmentView.kind !== "error" && options && (!options.error || selectedGroup) && (!options.groups.length || selectedGroup));
 
+  const needsGitConsent = selectedGroup?.requiresGitAuthorization === true && repos.some(repo => repo.private);
+  const ready = environmentReady && (!needsGitConsent || Boolean(gitGrantId));
   const [saving, setSaving] = useState(false);
   const mainAgent = useMainAgentOption(companyId, name, saving);
   // Each step is kept once done, so a retry after a later step failed continues instead of creating a second project or agent.
@@ -51,7 +55,7 @@ export function NewProjectForm({ companyId, onClose, onCreated }: { companyId: s
   const create = useMutation({
     mutationFn: async () => {
       const progress = done.current;
-      progress.project ??= await projectsApi.create(companyId, { name: name.trim(), color, status: "planned", repositoryIds: repos.map((repo) => repo.id), ...(selectedGroup ? { environmentId, expectedStorageProviderPluginId: selectedGroup.storageProviderPluginId } : {}) });
+      progress.project ??= await projectsApi.create(companyId, { name: name.trim(), color, status: "planned", repositoryIds: repos.map((repo) => repo.id), ...(needsGitConsent ? { gitAuthorizationGrantId: gitGrantId } : {}), ...(selectedGroup ? { environmentId, expectedStorageProviderPluginId: selectedGroup.storageProviderPluginId } : {}) });
       if (mainAgent.enabled) {
         try {
           progress.agentId ??= (await agentsApi.create(companyId, mainAgentCreateBody({ name: progress.project.name ?? name, projectId: progress.project.id, hostId: mainAgent.hostId, cwd: mainAgent.cwd, agents: mainAgent.agents }))).id;
@@ -80,9 +84,10 @@ export function NewProjectForm({ companyId, onClose, onCreated }: { companyId: s
         <DialogTitle className="sr-only">Connect GitHub</DialogTitle>
         <ConnectionSetupFlow host="dialog" serviceSlug="github" forceNewConnection onCancel={() => setConnecting(false)} onComplete={() => {
           void client.invalidateQueries({ queryKey: repositoryOptionsKey(companyId) });
+          void client.invalidateQueries({ queryKey: ["project-git-authorization-options", companyId] });
           setConnecting(false);
         }} />
-      </div> : <form className="flex min-h-0 flex-col overflow-hidden" onSubmit={(event) => { event.preventDefault(); if (name.trim() && environmentReady && mainAgent.ready && !create.isPending) create.mutate(); }}>
+      </div> : <form className="flex min-h-0 flex-col overflow-hidden" onSubmit={(event) => { event.preventDefault(); if (name.trim() && ready && mainAgent.ready && !create.isPending) create.mutate(); }}>
         <div className="flex shrink-0 flex-col gap-4 px-5 pb-4 pt-5">
           <div className="flex items-center justify-between gap-3">
             <DialogTitle className="text-lg font-semibold">Create project</DialogTitle>
@@ -111,12 +116,14 @@ export function NewProjectForm({ companyId, onClose, onCreated }: { companyId: s
             className="mb-3" onRetry={environmentView.retry} retrying={environmentView.isFetching} />}
           {options?.error && !selectedGroup && <p role="alert" className="mb-3 text-sm text-destructive">{options.error}</p>}
           <MainAgentOptionFields option={mainAgent} name={name} />
-          <ProjectRepositoryInput companyId={companyId} selected={repos} onChange={setRepos} onConnect={() => setConnecting(true)} disabled={create.isPending} />
+          <ProjectRepositoryInput companyId={companyId} selected={repos} onChange={repos => { setRepos(repos); setGitGrantId(""); }} onConnect={() => setConnecting(true)} disabled={create.isPending} />
+          {needsGitConsent && <div className="py-4"><ProjectGitConnectionChoice companyId={companyId} value={gitGrantId} onChange={setGitGrantId} onConnect={() => setConnecting(true)}
+            repositoryIds={repos.filter(repo => repo.private).map(repo => repo.id)} disabled={create.isPending} /></div>}
         </div>
         {create.status === "error" && <p role="alert" className="px-5 pt-3 text-sm text-destructive">{describeError(create.error).body}</p>}
         <div className="flex shrink-0 justify-between gap-2 px-5 py-5">
           <Button type="button" variant="ghost" disabled={create.isPending} onClick={onClose}>Cancel</Button>
-          <Button type="submit" disabled={!name.trim() || !environmentReady || !mainAgent.ready || create.isPending}>{create.isPending ? "Creating…" : "Create project"}</Button>
+          <Button type="submit" disabled={!name.trim() || !ready || !mainAgent.ready || create.isPending}>{create.isPending ? "Creating…" : "Create project"}</Button>
         </div>
       </form>}
     </DialogContent>

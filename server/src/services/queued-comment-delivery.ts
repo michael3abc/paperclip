@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { activityLog, heartbeatRunEvents, heartbeatRuns, issueComments, type Db } from "@paperclipai/db";
 import { ANTIGRAVITY_SWARM_REQUESTED_ACTION } from "./antigravity-swarm-refusal.js";
 import { appendHeartbeatRunEvent } from "./heartbeat-run-events.js";
@@ -33,7 +33,7 @@ export async function deliveredQueuedCommentIds(tx: Pick<Db, "select">, input: {
   const { companyId, issueId } = input;
   const rows = await tx.select({ id: issueComments.id }).from(issueComments).where(and(
     eq(issueComments.companyId, companyId), eq(issueComments.issueId, issueId),
-    inArray(issueComments.id, input.commentIds),
+    isNull(issueComments.deletedAt), inArray(issueComments.id, input.commentIds),
     sql`(exists (select 1 from ${heartbeatRuns} delivered_run
       where delivered_run.company_id = ${companyId} and delivered_run.agent_id = ${input.agentId}
         and delivered_run.status = 'succeeded'
@@ -42,16 +42,34 @@ export async function deliveredQueuedCommentIds(tx: Pick<Db, "select">, input: {
         and delivered_run.started_at > ${issueComments.createdAt}
         ${input.ignoreRevision ? sql`` : sql`and delivered_run.started_at >= ${issueComments.updatedAt}`}
         and ${swarmRunDeliversOnlyItsRequest(sql`delivered_run`)}
-        and (coalesce(delivered_run.context_snapshot->'wakeCommentIds', '[]'::jsonb) ? ${issueComments.id}::text
+        and (((coalesce(delivered_run.context_snapshot->'wakeCommentIds', '[]'::jsonb) ? ${issueComments.id}::text
+              or jsonb_path_exists(delivered_run.context_snapshot, '$.paperclipWake.messages[*] ? (@.id == $id)',
+                jsonb_build_object('id', ${issueComments.id}::text)))
+            and (jsonb_typeof(delivered_run.runner_profile_json->'nativeContinuationOmittedQueuedInput') is distinct from 'object'
+              or ${nativePromptDeliveredSql(companyId, input.ignoreRevision)}))
           or (delivered_run.retry_of_run_id is not null and jsonb_path_exists(delivered_run.context_snapshot, '$.executionContinuation.messages[*] ? (@.id == $id)',
             jsonb_build_object('id', ${issueComments.id}::text))
-          or jsonb_path_exists(delivered_run.context_snapshot, '$.paperclipWake.messages[*] ? (@.id == $id)',
-            jsonb_build_object('id', ${issueComments.id}::text)))))
+            and (jsonb_typeof(delivered_run.runner_profile_json->'nativeDeliveredContinuationMessages') is distinct from 'object'
+              or ${nativePromptDeliveredSql(companyId, input.ignoreRevision)}))))
     or ${firstTurnDeliveredSql(companyId, issueId, input.agentId, input.ignoreRevision, input.excludeRunId)}
     or ${historyReadDeliveredSql(companyId, issueId, input.agentId, input.ignoreRevision, input.excludeRunId)}
     or ${replacedSwarmRequestSql(companyId)})`,
   ));
   return new Set(rows.map(row => row.id));
+}
+
+/** Match the whole comment revision from the submitted native prompt, including a bootstrap after resume failure. */
+function nativePromptDeliveredSql(companyId: string, ignoreRevision = false) {
+  const present = (revisions: SQL) => ignoreRevision
+    ? sql`${revisions} ? ${issueComments.id}::text`
+    : sql`${revisions}->>${issueComments.id}::text = to_char(${issueComments.updatedAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+  return sql`(case when exists (select 1 from ${heartbeatRunEvents} submitted
+    where submitted.company_id = ${companyId} and submitted.run_id = delivered_run.id
+      and submitted.event_type = 'turn.submitted'
+      and position('"schema":"paperclip.native-continuation.v1"' in left(coalesce(submitted.payload #>> '{prpEvent,payload,text}', ''), 200)) = 0
+      and position('## Current request and continuation context' in coalesce(submitted.payload #>> '{prpEvent,payload,text}', '')) > 0)
+    then ${present(sql`(delivered_run.runner_profile_json->'nativeBootstrapDeliveredContinuationMessages')`)}
+    else ${present(sql`(delivered_run.runner_profile_json->'nativeDeliveredContinuationMessages')`)} end)`;
 }
 
 /**
@@ -102,6 +120,30 @@ export async function recordTaskHistoryRead(db: Db, input: {
   await appendHeartbeatRunEvent(db, { companyId: input.companyId, runId: input.runId, agentId: input.agentId,
     eventType: TASK_HISTORY_READ_EVENT, stream: "system", level: "info",
     payload: { comments: Object.fromEntries(input.comments.map(comment => [comment.id, comment.updatedAt.toISOString()])) } });
+}
+
+const FULL_CONTEXT_PROGRESS_EVENT = "task_context.full_read_progress";
+
+/** Saves how far a run has read its full context in order, so a restart can continue it. */
+export async function recordFullContextProgress(db: Db, input: {
+  companyId: string; agentId: string; runId: string; contextDigest: string; nextOffset: number;
+}): Promise<void> {
+  await appendHeartbeatRunEvent(db, { companyId: input.companyId, runId: input.runId, agentId: input.agentId,
+    eventType: FULL_CONTEXT_PROGRESS_EVENT, stream: "system", level: "info",
+    payload: { contextDigest: input.contextDigest, nextOffset: input.nextOffset } });
+}
+
+/** The next unread offset a run reached for this context digest, or null. */
+export async function readFullContextProgress(db: Pick<Db, "select">, input: {
+  companyId: string; runId: string; contextDigest: string;
+}): Promise<number | null> {
+  const [row] = await db.select({ payload: heartbeatRunEvents.payload }).from(heartbeatRunEvents)
+    .where(and(eq(heartbeatRunEvents.companyId, input.companyId), eq(heartbeatRunEvents.runId, input.runId),
+      eq(heartbeatRunEvents.eventType, FULL_CONTEXT_PROGRESS_EVENT),
+      sql`${heartbeatRunEvents.payload}->>'contextDigest' = ${input.contextDigest}`))
+    .orderBy(desc(heartbeatRunEvents.seq)).limit(1);
+  const nextOffset = row?.payload?.nextOffset;
+  return typeof nextOffset === "number" && Number.isSafeInteger(nextOffset) ? nextOffset : null;
 }
 
 export async function taskHistoryReadsForRun(db: Pick<Db, "select">, input: { companyId: string; runId: string }): Promise<Array<{

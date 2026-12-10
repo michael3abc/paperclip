@@ -460,6 +460,13 @@ edited/deleted revisions and delivery-proven inputs; Chat/Classic retain a nearb
 only the closed reason, not the comment ID list. The notice grants no input authority; the personal board Retry exception below
 uses its own durable authorization. See `docs/api/issues.md` for the wire contract.
 
+Native Runner bounds continuation history for each prompt. The original main's
+uncertain-outcome resend warning stays outside the history budget. The run
+profile records omitted queued comment IDs and their revisions separately for
+the planned turn and its bootstrap replacement. Only a complete submitted
+revision, an accepted first-turn input, or a verified history read can consume
+the bounded input. The omission receipt grants no replay permission.
+
 ## Personal board Retry of undelivered Stop input (HOM-1126)
 
 Owner 2026-12-08, HOM-411 TODO #325: only a newly saved Retry personally clicked

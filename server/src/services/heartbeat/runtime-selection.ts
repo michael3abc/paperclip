@@ -340,6 +340,8 @@ export async function selectHeartbeatRuntime(db: Db, input: HeartbeatRuntimeSele
     authorityCwd: sshAuthority?.location?.remoteCwd ?? null,
   });
   let nativeExecution: NativeExecutionInput | null = null;
+  // A rejected checkpoint rebuilds the input for a fresh provider session.
+  const continuationDelivery: { current?: Parameters<NonNullable<Parameters<typeof buildNativeExecutionInput>[0]["onDeliveredContinuationMessages"]>>[0] } = {};
   let toolRefreshOnResume: boolean | undefined;
   let getNativeFreshSessionHandoff: (() => Promise<string | null>) | undefined;
   let nativeRunnerInstanceId: string | null = null;
@@ -851,6 +853,7 @@ export async function selectHeartbeatRuntime(db: Db, input: HeartbeatRuntimeSele
         });
       const buildExecution = ({ normalizedSessionId, resumedSession }: { normalizedSessionId: string; resumedSession: boolean }) =>
             buildNativeExecutionInput({
+              onDeliveredContinuationMessages: (delivery) => { continuationDelivery.current = delivery; },
               agentKeyId: agentIdentity?.keyId,
               companyId: agent.companyId,
               runId: run.id,
@@ -1089,6 +1092,21 @@ export async function selectHeartbeatRuntime(db: Db, input: HeartbeatRuntimeSele
               : {}),
             nativeExecutionInput:
               lockedProfile.nativeExecutionInput ?? nativeExecution,
+            // The continuation messages this turn delivered whole, as the input
+            // builder reported them from the structures it submits (the resume
+            // delta or the bounded bootstrap history). Queued-comment delivery
+            // trusts only these for a retry.
+            nativeDeliveredContinuationMessages: lockedProfile.nativeExecutionInput
+              ? lockedProfile.nativeDeliveredContinuationMessages ?? null
+              : continuationDelivery.current?.delivered ?? null,
+            // A failed resume can fall back to the bootstrap envelope in the
+            // runner; delivery then follows the turn it actually submitted.
+            nativeBootstrapDeliveredContinuationMessages: lockedProfile.nativeExecutionInput
+              ? lockedProfile.nativeBootstrapDeliveredContinuationMessages ?? null
+              : continuationDelivery.current?.bootstrap ?? null,
+            nativeContinuationOmittedQueuedInput: lockedProfile.nativeExecutionInput
+              ? lockedProfile.nativeContinuationOmittedQueuedInput ?? null
+              : continuationDelivery.current?.omitted ?? null,
             nativeToolRefreshOnResume: lockedProfile.nativeExecutionInput
               ? lockedProfile.nativeToolRefreshOnResume === true : toolRefreshOnResume === true,
             ...(typeof lockedProfile.inheritedProcessIdentityRunId === "string"

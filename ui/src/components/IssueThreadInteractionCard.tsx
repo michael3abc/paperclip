@@ -1,5 +1,6 @@
 import { DelegatedDecisionStatus } from "./DelegatedDecisionStatus";
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode, Children } from "react";
+import { ProjectGitAuthorizationRequestCard } from "./ProjectGitAuthorizationRequestCard";
+import { Children, createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Agent } from "@paperclipai/shared";
 import { AlertTriangle, ArrowUpRight, Bot, Check, CheckCircle2, ChevronDown, ChevronRight, CircleDashed, CircleHelp, Clock, ExternalLink, FileText, GitBranch, ImagePlus, KeyRound, Loader2, Lock, MessageSquareQuote, MinusCircle, ShieldAlert, ThumbsUp, TriangleAlert, Wrench, X, XCircle } from "lucide-react";
 import { Link } from "@/lib/router";
@@ -4697,6 +4698,10 @@ export function IssueThreadInteractionCard({
               onRejectInteraction={onRejectInteraction}
               externalReferences={externalReferences}
             />
+          ) : interaction.kind === "request_confirmation" && interaction.payload.projectGitAuthorization ? (
+            <ProjectGitAuthorizationRequestCard interaction={interaction} footerSlot={footerSlot} externalReferences={externalReferences}
+              onAccept={onAcceptInteraction ? grantId => onAcceptInteraction(interaction, undefined, [grantId]) : undefined}
+              onReject={onRejectInteraction ? () => onRejectInteraction(interaction) : undefined} />
           ) : connectionAuthorization
             && interaction.kind === "request_confirmation"
             && connectionAuthorizationState ? (

@@ -2,6 +2,13 @@
 
 How to run Paperclip against PostgreSQL, change the schema, and write migrations.
 
+HOM-1209 retains upstream `0523_dry_hellcat` and moves fifteen fork migrations
+from 0523–0537 to 0524–0538 with identical SQL and journal `when`. The top-level
+statement registry carries fork 0536/0537. Owned empty and 532→537 qualification
+applies only upstream 0519–0523 on upgrade, keeps all eighteen concurrent indexes
+valid, and adds `mcp_oauth_client_mirror_state.dot_device_cutover`. The SHA-256
+map and recorded timestamps are in HOM-1209 `sync-decisions`.
+
 HOM-1177 adds no migrations. The packages/db tree and 536-entry journal match
 HOM-1137 at `da08fa7669`, so the existing empty and 532→536 qualification applies.
 
@@ -104,7 +111,7 @@ Paperclip uses PostgreSQL via [Drizzle ORM](https://orm.drizzle.team/). There ar
 
 ### Main Chat slots
 
-Migration `0536_fresh_morg.sql` adds `issues.conversation_slot integer NOT NULL
+Migration `0537_fresh_morg.sql` adds `issues.conversation_slot integer NOT NULL
 DEFAULT 1` and a positive-slot check (`NOT VALID` avoids scanning old rows).
 The replacement unique index covers company/agent/person/slot. It builds
 concurrently before the old three-column index is dropped concurrently; the
@@ -822,7 +829,7 @@ HOM-728 retains upstream migration numbers 0500–0510 and moves fork SQL to
 0511–0523 without changing SQL bytes or original journal timestamps. Keep the
 top-level migration execution registry aligned with renamed files. Preserve upstream
 0505_nice_rawhide_kid.sql, 0507_special_kang.sql, 0508_normal_riptide.sql and fork
-0535_ordinary_stardust.sql in that registry. Owned upgrade qualification must cover
+0536_ordinary_stardust.sql in that registry. Owned upgrade qualification must cover
 empty, live 0f854195d8 (eleven upstream additions) and HOM-638 eff2c24c62
 (one upstream addition), with fork replay 0.
 
@@ -2054,7 +2061,7 @@ audit details or database-query error logs. Database backups require the same
 protection as other application secrets. Notification bodies are derived from
 current stored visible source records and are not copied into the delivery ledger.
 
-HOM-1011 additive migration `0537_strong_zuras.sql` adds company-scoped
+HOM-1011 additive migration `0538_strong_zuras.sql` adds company-scoped
 `push_mutes` with user and optional agent. Partial unique indexes enforce one company mute for `(company_id,user_id)` when agent is
 null and one agent mute for `(company_id,user_id,agent_id)` otherwise. A composite
 company/agent foreign key prevents cross-company agents; deleting an agent cascades
@@ -2130,7 +2137,7 @@ preserved; snapshot pruning follows the five-newest-snapshots rule.
 
 ### LRH external waits
 
-Migration `0535_ordinary_stardust.sql` adds `issue_external_waits` and an
+Migration `0536_ordinary_stardust.sql` adds `issue_external_waits` and an
 `external-wait-completed:` partial unique wake index. The prefix is new, so prior
 releases cannot violate it. The large wake table index builds concurrently;
 this migration is registered for top-level execution and every statement is

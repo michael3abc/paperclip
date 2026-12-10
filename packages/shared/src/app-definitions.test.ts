@@ -8,12 +8,15 @@ import {
   APP_STORE_DEFINITIONS,
   APP_STORE_HIDDEN_SLUGS,
   CONNECTABLE_APP_DEFINITIONS,
+  DEFAULT_OWNERSHIP_AVAILABILITY,
   appSupportsCatalogSetup,
+  connectionMethodUsesManagedConnector,
   getAvailableConnectionMethod,
   getAvailableConnectionMethods,
   getAppDefinitionForUrl,
   getConnectableAppDefinition,
   getAppStoreDefinition,
+  getManagedConnectorFallbackMethod,
   getRecommendedConnectionMethod,
   recommendedDefaultsForApp,
   resolveConnectionMethodServerUrl,
@@ -256,6 +259,24 @@ describe("AppDefinition catalog", () => {
     expect(getAvailableConnectionMethod(anthropic, "api-key")).toBeNull();
   });
 
+  it("offers the hosted 21st MCP with the documented custom API-key header", () => {
+    const app = APP_STORE_DEFINITIONS.find((entry) => entry.slug === "21st-dev")!;
+    expect(app).toBeDefined();
+    expect(app.categories).toEqual(["developer"]);
+    expect(app.branding.logoUrl).toBe("/brands/apps/21st-dev.svg");
+    expect(app.methods).toHaveLength(1);
+    const connectionMethod = app.methods[0];
+    expect(connectionMethod.transport).toBe("mcp_remote");
+    expect(connectionMethod.auth).toBe("api_key");
+    expect(connectionMethod.defaults?.serverUrl).toBe("https://21st.dev/api/mcp");
+    expect(connectionMethod.keyPlacement).toEqual({ location: "header", name: "x-api-key", prefix: "" });
+    expect(connectionMethod.consoleLinks?.keys).toBe("https://21st.dev/mcp");
+    expect(connectionMethod.credentialFields?.[0]).toMatchObject({ key: "authorization", type: "password", secret: true, required: true });
+    expect(connectionMethod.credentialFields?.[0].helperMd).toContain("get_usage.aiGenerationEnabled");
+    expect(connectionMethod.guidanceMd).toContain("retired Magic");
+    expect(connectionMethod.warnings?.join(" ")).toContain("credits");
+  });
+
   it("validates all Wave 1 definitions", () =>
     expect(() => appDefinitionsSchema.parse(APP_DEFINITIONS)).not.toThrow());
   it("lists model providers as regular tagged catalog entries", () => {
@@ -297,7 +318,7 @@ describe("AppDefinition catalog", () => {
         "google-workspace-search",
       ]),
     );
-    expect(SELF_SERVE_MCP_CANDIDATES).toHaveLength(67);
+    expect(SELF_SERVE_MCP_CANDIDATES).toHaveLength(68);
     expect(BLOCKED_MCP_PROVIDERS.map((entry) => entry.slug)).toEqual([
       "g2",
       "vercel",
@@ -517,15 +538,15 @@ describe("AppDefinition catalog", () => {
     expect(channel("slackbot")?.guidanceMd).toContain("reactions");
     expect(channel("slackbot")?.guidanceMd).toContain("direct messages");
   });
-  it("keeps a complete, unique, dated evidence ledger for all 71 researched MCP providers", () => {
+  it("keeps a complete, unique, dated evidence ledger for all 72 researched MCP providers", () => {
     // Ledger-wide date reflects the last full re-verification (2026-08-26);
     // later provider additions carry their own research evidence, but
     // bumping the shared date would overstate freshness for the other providers.
     expect(SELF_SERVE_MCP_RESEARCH.verifiedAt).toBe("2026-08-26");
-    expect(SELF_SERVE_MCP_RESEARCH.entries).toHaveLength(71);
+    expect(SELF_SERVE_MCP_RESEARCH.entries).toHaveLength(72);
     expect(
       new Set(SELF_SERVE_MCP_RESEARCH.entries.map((entry) => entry.slug)),
-    ).toHaveProperty("size", 71);
+    ).toHaveProperty("size", 72);
     for (const entry of SELF_SERVE_MCP_RESEARCH.entries) {
       expect(new URL(entry.docsUrl).protocol).toBe("https:");
       expect(new URL(entry.serverUrl).protocol).toBe("https:");
@@ -969,7 +990,7 @@ describe("AppDefinition catalog", () => {
       "xero",
     ]);
     // The fork retains its Antigravity account entry alongside upstream providers.
-    expect(APP_STORE_DEFINITIONS).toHaveLength(98);
+    expect(APP_STORE_DEFINITIONS).toHaveLength(99);
     expect(APP_STORE_DEFINITIONS.filter((app) => app.slug === "antigravity")).toHaveLength(1);
     const connectableSlugs = new Set(
       CONNECTABLE_APP_DEFINITIONS.map((entry) => entry.slug),
@@ -1915,6 +1936,11 @@ describe("SpreadJam and Okara first-class remote MCP connectors", () => {
     );
     expect(getAppDefinitionForUrl("https://mcp.buffer.com/mcp")?.slug).toBe("buffer");
     expect(getAppDefinitionForUrl("https://publish.buffer.com/settings/api")?.slug).toBe("buffer");
+    expect(buffer!.methods.map((method) => method.key)).toEqual([
+      "mcp-api-key",
+      "mcp-oauth",
+    ]);
+    expect(getRecommendedConnectionMethod(buffer!.methods)?.key).toBe("mcp-api-key");
 
     const oauth = buffer!.methods.find((method) => method.key === "mcp-oauth");
     expect(oauth).toMatchObject({
@@ -1971,5 +1997,38 @@ describe("SpreadJam and Okara first-class remote MCP connectors", () => {
       access: "all_agents",
       askFirstRiskLevels: [],
     });
+  });
+
+  it("classifies managed connector methods and resolves availability-filtered fallbacks", () => {
+    const buffer = getConnectableAppDefinition("buffer")!;
+    const github = getConnectableAppDefinition("github")!;
+    const asana = getConnectableAppDefinition("asana")!;
+
+    expect(connectionMethodUsesManagedConnector(github.methods.find((m) => m.key === "managed"))).toBe(true);
+    expect(connectionMethodUsesManagedConnector(buffer.methods.find((m) => m.key === "mcp-oauth"))).toBe(false);
+    expect(connectionMethodUsesManagedConnector(buffer.methods.find((m) => m.key === "mcp-api-key"))).toBe(false);
+
+    expect(getManagedConnectorFallbackMethod(asana)?.key).toBe("mcp-own-oauth");
+    expect(getManagedConnectorFallbackMethod(buffer)?.key).toBe("mcp-api-key");
+    expect(getManagedConnectorFallbackMethod(github)?.key).toBe("mcp-key");
+
+    expect(
+      getManagedConnectorFallbackMethod({
+        ...buffer,
+        ownershipAvailability: {
+          ...DEFAULT_OWNERSHIP_AVAILABILITY,
+          customer: false,
+        },
+      }),
+    ).toBeNull();
+    expect(
+      getManagedConnectorFallbackMethod({
+        ...github,
+        ownershipAvailability: {
+          ...DEFAULT_OWNERSHIP_AVAILABILITY,
+          customer: false,
+        },
+      }),
+    ).toBeNull();
   });
 });

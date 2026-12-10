@@ -6,7 +6,7 @@ import {
 } from "@paperclipai/shared";
 import { delegateWorkerSecretSchema } from "../services/worker-secret-delegation.js";
 import { managedWorktreeOperationSchema, managedWorktreeRecheckSchema, catalogTeamInstallSchema, catalogTeamPreviewSchema, updateWorkspacePreferenceSchema, issueDocumentBatchQuerySchema } from "@paperclipai/shared";
-import { createAgentSetupProgressSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
+import { createAgentSetupProgressSchema, createComputerFileUploadSessionSchema, setAgentSetupChecklistSchema, updateAgentSetupItemSchema, finishAgentSetupSchema } from "@paperclipai/shared";
 import {
   agentIdentityPolicySchema,
   BatchCreateIssuesSchema,
@@ -1586,6 +1586,7 @@ const BOARD_ONLY_OPERATIONS = new Set([
 
   "GET /api/companies/{companyId}/project-repositories",
   "PUT /api/projects/{id}/repositories",
+  "GET /api/companies/{companyId}/project-git-authorizations",
   "GET /api/projects/{id}/git-authorization",
   "PUT /api/projects/{id}/git-authorization",
   "DELETE /api/issues/{id}/documents/{key}",
@@ -4629,6 +4630,87 @@ registry.registerPath({
 });
 
 registry.registerPath({
+  method: "post",
+  path: "/api/agents/{agentId}/computer/files/upload-sessions",
+  tags: ["agents"],
+  summary: "Create a large-file upload session for an agent's Paperclip Computer",
+  description: "Board-only, company-scoped. Validates the agent's Paperclip Computer environment, $HOME-relative remotePath, size limits, and SHA-256 metadata, and returns either a short-lived S3 presigned PUT URL (bound to exact Content-Length) or a local streaming transfer URL.",
+  request: {
+    params: z.object({ agentId: z.string() }),
+    body: jsonBody(createComputerFileUploadSessionSchema),
+  },
+  responses: {
+    201: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+    413: { description: "File exceeds maximum allowed upload size" },
+    422: r.unprocessable,
+    429: { description: "Company active upload session or byte quota exceeded" },
+  },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/agents/{agentId}/computer/files/upload-sessions/{transferId}/commit",
+  tags: ["agents"],
+  summary: "Commit a staged file upload into an agent's Paperclip Computer",
+  description: "Board-only, company-scoped, idempotent. Delivers the staged file into the agent's Paperclip Computer (decompressing gzip if requested, verifying uncompressed byte size and SHA-256, atomically installing into $HOME/<remotePath> respecting overwrite), logs an activity event, and deletes the temporary staging object.",
+  request: {
+    params: z.object({ agentId: z.string(), transferId: z.string() }),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+    409: r.conflict,
+    410: { description: "Upload session expired" },
+    413: { description: "Staged file exceeds maximum allowed upload size" },
+    422: r.unprocessable,
+  },
+});
+
+registry.registerPath({
+  method: "put",
+  path: "/api/computer-transfers/{transferId}/content",
+  tags: ["agents"],
+  summary: "Stream file content for a local-disk computer upload session",
+  description: "Board-only, company-scoped raw binary upload endpoint used when the server is backed by local disk storage rather than S3 presigned URLs.",
+  request: {
+    params: z.object({ transferId: z.string() }),
+  },
+  responses: {
+    200: r.ok(),
+    400: r.badRequest,
+    401: r.unauthorized,
+    403: r.forbidden,
+    404: r.notFound,
+    409: r.conflict,
+    410: { description: "Upload session expired" },
+    413: { description: "Uploaded content exceeds declared or maximum transfer size" },
+    422: r.unprocessable,
+  },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/computer-transfers/{transferId}/content",
+  tags: ["agents"],
+  summary: "Stream staged computer upload content using a short-lived signed grant",
+  description: "Internal transfer endpoint authenticated by a short-lived HMAC bearer token issued during commit when local disk storage is used.",
+  request: {
+    params: z.object({ transferId: z.string() }),
+  },
+  responses: {
+    200: r.ok(),
+    404: r.notFound,
+  },
+});
+
+registry.registerPath({
   method: "get",
   path: "/api/companies/{companyId}/adapters/{type}/auth-signal",
   tags: ["adapters"],
@@ -5683,6 +5765,7 @@ registry.registerPath({
     200: r.ok(z.object({
       groups: z.array(z.object({
         storageProviderPluginId: z.string().uuid().nullable(),
+        requiresGitAuthorization: z.boolean().optional(),
         environments: z.array(z.object({ id: z.string().uuid(), name: z.string() })),
       })),
       defaultEnvironmentId: z.string().uuid().nullable(),
@@ -5724,7 +5807,14 @@ registry.registerPath({
 const projectGitAuthorizationResponse = z.object({
   grantId: z.string().uuid().nullable(),
   authorizedByUserId: z.string().nullable(),
-  options: z.array(z.object({ grantId: z.string().uuid(), connectionName: z.string(), login: z.string() })),
+  authorizedRepositoryIds: z.array(z.string()).optional(),
+  options: z.array(z.object({ grantId: z.string().uuid(), connectionName: z.string(), login: z.string(), repositoryIds: z.array(z.string()).optional() })),
+});
+registry.registerPath({
+  method: "get", path: "/api/companies/{companyId}/project-git-authorizations", tags: ["projects"],
+  summary: "Choose from the viewer's GitHub connections before creating a project",
+  request: { params: z.object({ companyId: z.string().uuid() }) },
+  responses: { 200: r.ok(projectGitAuthorizationResponse.shape.options), 401: r.unauthorized, 403: r.forbidden },
 });
 registry.registerPath({
   method: "get", path: "/api/projects/{id}/git-authorization", tags: ["projects"],
@@ -5750,7 +5840,7 @@ registry.registerPath({
   request: {
     params: z.object({ id: z.string() }),
     body: jsonBody(
-      createProjectSchema.pick({ repositoryIds: true }).required(),
+      createProjectSchema.pick({ repositoryIds: true }).required().extend({ gitAuthorizationGrantId: z.string().uuid().optional() }),
     ),
   },
   responses: {

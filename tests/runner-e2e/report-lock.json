@@ -1,6 +1,6 @@
 {
   "inputSha256": "dfe7adc47dc508f3d3b1e4f0c7781ff09aecc7811316b2a2a97ff17a7f7f2e13",
-  "outputSha256": "dfe7adc47dc508f3d3b1e4f0c7781ff09aecc7811316b2a2a97ff17a7f7f2e13",
-  "patchSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  "basis": "Admitted by the trusted master lockfile refresh after a verified Dependabot lockfile merged. No correction is needed."
+  "outputSha256": "869adffa1f097ce7a1c050b06a7f432833c12b08488fff559de046adcb708000",
+  "patchSha256": "4585be73bbe1cb17f97d81c3581548bb10777e24ccbc6403604741433d05dbe8",
+  "basis": "HOM-1209 fork sync: the offline correction applies upstream #24380 PostgreSQL patch identity updates to the previously reviewed fork lock, with package versions unchanged."
 }
