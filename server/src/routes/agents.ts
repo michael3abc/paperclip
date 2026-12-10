@@ -2358,6 +2358,7 @@ export function agentRoutes(
     runtimeConfig: unknown,
   ) {
     let normalized = normalizeNewAgentRuntimeConfig(runtimeConfig);
+    if (normalized.taskBrowserProfiles !== undefined) assertBoard(req);
     const agentSetsBinding = req.actor.type === "agent" && normalized.workspaceBinding !== undefined;
     if (agentSetsBinding) {
       await assertAgentMayChangeFixedWorkspace(req, { companyId, targetAgentId: agentId, binding: normalized.workspaceBinding });
@@ -2982,7 +2983,7 @@ export function agentRoutes(
     );
   }
 
-  function summarizeAgentUpdateDetails(patch: Record<string, unknown>) {
+  function summarizeAgentUpdateDetails(patch: Record<string, unknown>, previousRuntimeConfig: Record<string, unknown>) {
     const changedTopLevelKeys = Object.keys(patch).sort();
     const details: Record<string, unknown> = { changedTopLevelKeys };
 
@@ -2993,7 +2994,11 @@ export function agentRoutes(
 
     const runtimeConfigPatch = asRecord(patch.runtimeConfig);
     if (runtimeConfigPatch) {
-      details.changedRuntimeConfigKeys = Object.keys(runtimeConfigPatch).sort();
+      const keys = new Set(Object.keys(runtimeConfigPatch));
+      if (!isDeepStrictEqual(runtimeConfigPatch.taskBrowserProfiles, previousRuntimeConfig.taskBrowserProfiles)) {
+        keys.add("taskBrowserProfiles");
+      }
+      details.changedRuntimeConfigKeys = [...keys].sort();
     }
 
     return details;
@@ -4713,6 +4718,10 @@ export function agentRoutes(
     if (!rollbackConfig) {
       throw unprocessable("Invalid revision snapshot");
     }
+    const changesBrowserProfiles = !isDeepStrictEqual(asRecord(rollbackConfig.runtimeConfig)?.taskBrowserProfiles, existing.runtimeConfig.taskBrowserProfiles);
+    if (changesBrowserProfiles) {
+      assertBoard(req);
+    }
     // HOM-611: rollback stays operator-only even for agents with the fixed-workspace
     // grant. It restores a whole historical snapshot (host, cwd, adapter) without
     // the placement check that create and PATCH apply; an agent re-sets the binding by PATCH.
@@ -4778,6 +4787,7 @@ export function agentRoutes(
     const updated = await svc.rollbackConfigRevision(id, revisionId, {
       agentId: actor.agentId,
       userId: actor.actorType === "user" ? actor.actorId : null,
+      ...(changesBrowserProfiles ? { allowTaskBrowserProfileUpdate: true } : {}),
     });
     if (!updated) {
       res.status(404).json({ error: "Revision not found" });
@@ -6125,6 +6135,7 @@ export function agentRoutes(
         existing.runtimeConfig,
       );
       requestedRuntimeConfig = req.actor.source === "mcp_oauth" ? { ...existing.runtimeConfig, ...runtimeConfig } : runtimeConfig;
+      if (!isDeepStrictEqual(requestedRuntimeConfig.taskBrowserProfiles, existing.runtimeConfig.taskBrowserProfiles)) assertBoard(req);
       if (req.actor.type === "agent" && (requestedRuntimeConfig.requireTaskWorktree !== existing.runtimeConfig.requireTaskWorktree || requestedRuntimeConfig.requireProjectWorkspace !== existing.runtimeConfig.requireProjectWorkspace)) {
         throw forbidden("Only an operator can change the task worktree requirement.");
       }
@@ -6369,6 +6380,9 @@ export function agentRoutes(
     const updateOptions = {
       responsibleUserId: responsibleUserForAiRequest(req),
       expectedConfigurationRevision,
+      ...(req.actor.type === "board" && requestedRuntimeConfig !== null
+        && !isDeepStrictEqual(requestedRuntimeConfig.taskBrowserProfiles, existing.runtimeConfig.taskBrowserProfiles)
+        ? { allowTaskBrowserProfileUpdate: true } : {}),
       ...(runtimeSettings ? { expectedConfiguration: {
         adapterType: existing.adapterType, adapterConfig: existing.adapterConfig,
         runtimeConfig: existing.runtimeConfig, defaultEnvironmentId: existing.defaultEnvironmentId,
@@ -6405,7 +6419,7 @@ export function agentRoutes(
       action: "agent.updated",
       entityType: "agent",
       entityId: agent.id,
-      details: summarizeAgentUpdateDetails(patchData),
+      details: summarizeAgentUpdateDetails(patchData, existing.runtimeConfig),
     });
 
     // Liveness-first: a retry waiting for a provider reset (quota) or backoff was

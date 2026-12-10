@@ -48,6 +48,16 @@ export async function prepareAgentConfiguration(db: Db, existing: AgentConfigura
   if (options?.recordRevision?.createdByAgentId && data.budgetMonthlyCents !== undefined && data.budgetMonthlyCents !== existing.budgetMonthlyCents) {
     throw forbidden("Only board operators can change agent budgets");
   }
+  if (options?.recordRevision?.createdByAgentId && data.runtimeConfig !== undefined
+    && !isDeepStrictEqual(data.runtimeConfig.taskBrowserProfiles, existing.runtimeConfig?.taskBrowserProfiles)) {
+    throw forbidden("Only board operators can change task browser profiles");
+  }
+  if (data.runtimeConfig !== undefined && !options?.allowTaskBrowserProfileUpdate) {
+    const runtimeConfig = { ...data.runtimeConfig };
+    if (existing.runtimeConfig.taskBrowserProfiles === undefined) delete runtimeConfig.taskBrowserProfiles;
+    else runtimeConfig.taskBrowserProfiles = existing.runtimeConfig.taskBrowserProfiles;
+    data = { ...data, runtimeConfig };
+  }
   await notifyAttentionRetentionWork(db, { companyId: existing.companyId });
   const id = existing.id;
   if (data.runtimeConfig !== undefined && !options?.allowPmWorkerPolicyUpdate

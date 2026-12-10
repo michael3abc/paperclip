@@ -1,15 +1,43 @@
 import { Router } from "express";
 import type { Db } from "@paperclipai/db";
-import { taskBrowserControlSchema, taskBrowserOpenSchema, taskBrowserViewerTicketRequestSchema } from "@paperclipai/shared";
+import { taskBrowserControlSchema, taskBrowserOpenSchema, taskBrowserProfileAuthorizationSchema, taskBrowserViewerTicketRequestSchema } from "@paperclipai/shared";
 import { z } from "zod";
 import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
-import { assertCompanyAccess, assertInstanceAdmin } from "./authz.js";
-import { taskBrowserHolderIssue, taskBrowserIssue, taskBrowserMember } from "../services/task-browser-access.js";
+import { assertBoard, assertCompanyAccess, assertInstanceAdmin } from "./authz.js";
+import { requireTaskBrowserAgentRun, taskBrowserHolderIssue, taskBrowserIssue, taskBrowserMember, taskBrowserProfilePolicy } from "../services/task-browser-access.js";
 import type { BrowserScope, TaskBrowser } from "../services/task-browser.js";
 import { logActivity } from "../services/activity-log.js";
 
 export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
   const router = Router();
+  router.post("/issues/:id/task-browser-profile-authorization", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (!browser.scopedProfiles) throw notFound("Task browser agent profile policy is not configured");
+    if (req.actor.type !== "agent" || req.actor.source !== "agent_jwt" || !req.actor.companyId) {
+      throw forbidden("A signed agent run is required");
+    }
+    const { id } = req.params;
+    const parsed = taskBrowserProfileAuthorizationSchema.safeParse(req.body);
+    if (!z.string().uuid().safeParse(id).success || !parsed.success) throw badRequest("Expected a task UUID and browser challenge");
+    const scope = { issueId: id, companyId: req.actor.companyId };
+    assertCompanyAccess(req, scope.companyId);
+    const row = await taskBrowserProfilePolicy(db, scope);
+    if (!row) throw notFound("Task browser policy not found");
+    const token = (req.get("authorization") ?? "").replace(/^Bearer /i, "");
+    const binding = await requireTaskBrowserAgentRun(db, scope, row.agentId, token);
+    await browser.authorizeProfileClient(scope, parsed.data.challenge, token);
+    await logActivity(db, { companyId: scope.companyId, actorType: "agent", actorId: binding.agentId,
+      agentId: binding.agentId, runId: binding.runId, action: "task_browser.profile_client_bound", entityType: "issue", entityId: id });
+    res.json({ authorized: true });
+  });
+  router.get("/companies/:companyId/task-browser/profiles", async (req, res) => {
+    res.set("Cache-Control", "no-store");
+    assertBoard(req);
+    const { companyId } = req.params;
+    if (!z.string().uuid().safeParse(companyId).success) throw badRequest("Expected company UUID");
+    assertCompanyAccess(req, companyId);
+    res.json(browser.scopedProfiles ? { profiles: await browser.profileChoices(companyId) } : null);
+  });
   async function getHolder(scope: BrowserScope, profile: string) {
     const session = await browser.personalProfileHolder(scope, profile);
     if (!session || !z.string().uuid().safeParse(session.issueId).success) return null;
@@ -35,7 +63,8 @@ export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
     const scope = res.locals.browserScope;
     const session = await browser.session(scope);
     if (session) browser.observe(session);
-    const name = browser.personalProfile;
+    const name = browser.scopedProfiles && session ? (session.consent ? session.profile : null)
+      : await browser.resolvePersonalProfile(scope);
     res.json({
       configured: true,
       session: session ? browser.publicSession(session, req.actor.userId!) : null,
@@ -43,20 +72,20 @@ export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
     });
   });
   router.post("/issues/:id/browser-session", async (req, res) => {
-    const name = browser.personalProfile;
-    if (!name) throw notFound("Linux Chrome is not configured");
     if (!taskBrowserOpenSchema.safeParse(req.body).success) throw badRequest("Expected an empty JSON object");
     const scope = res.locals.browserScope;
     const session = await browser.openPersonalProfile(scope).catch(async (error: unknown) => {
-      if (error instanceof HttpError && (error.details as { code?: string } | undefined)?.code === "profile_in_use") {
-        throw new HttpError(error.status, error.message, { code: "profile_in_use", holder: await getHolder(scope, name) });
+      const details = error instanceof HttpError ? error.details as { code?: string; profile?: string } | undefined : undefined;
+      if (error instanceof HttpError && details?.code === "profile_in_use") {
+        const profile = details.profile ?? browser.personalProfile;
+        throw new HttpError(error.status, error.message, { code: "profile_in_use", holder: profile ? await getHolder(scope, profile) : null });
       }
       throw error;
     });
     browser.observe(session);
     await logActivity(db, { companyId: scope.companyId, actorType: "user", actorId: req.actor.userId!,
       action: "task_browser.open", entityType: "issue", entityId: scope.issueId, details: { sessionId: session.id } });
-    res.json({ configured: true, session: browser.publicSession(session, req.actor.userId!), personalProfile: { name, holder: null } });
+    res.json({ configured: true, session: browser.publicSession(session, req.actor.userId!), personalProfile: { name: session.profile, holder: null } });
   });
   router.post("/issues/:id/browser-session/viewer-ticket", async (req, res) => {
     const parsed = taskBrowserViewerTicketRequestSchema.safeParse(req.body ?? {});

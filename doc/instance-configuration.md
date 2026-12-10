@@ -25,6 +25,20 @@ Leave it unset to retain only the agent-created browser workflow. The companion
 must support Paperclip-role consent opens and company/profile session filters.
 It owns input filtering, browser processes and session cleanup. Existing Paperclip HTTPS/WSS
 carries viewing and input; no separate public viewer endpoint is required.
+
+HOM-1197 adds `PAPERCLIP_TASK_BROWSER_POLICY_TOKEN_FILE`, the home-aware path
+to a distinct owner-only regular bearer token file (0600) shared with the
+companion. Set it on the Paperclip process at release cutover. When the
+companion's `agentPolicySource` is `host`, it uses its existing host settings.
+After confirming the new endpoint, set `paperclipOrigin` to the local
+Paperclip HTTP origin and `agentPolicySource` to `paperclip` in the companion's
+0600 `agent-profiles.json`. The companion reads the file on each named open.
+The reverse `GET /api/internal/task-browser/profile-policy` requires the token
+and the `issueId`, `companyId`, and `actor` query parameters. An agent request
+also requires a signed active run tied to that task and its current agent.
+The response contains only `{profiles}`. `null` delegates to the companion's
+host defaults and `[]` permits temporary sessions only. Missing or failed
+policy reads refuse named opens. To revert, set `agentPolicySource` to `host`.
 See `docs/api/issues.md` and `docs/agents/ui-features.md` for the human-only API
 and viewer behavior.
 

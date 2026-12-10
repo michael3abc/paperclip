@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import express from "express";
 import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { agents, agentConfigRevisions, activityLog, builtInManagedResources, companies, companyMemberships, connectionGrants, createDb, environments, issues, toolConnections, toolConnectionInstalls } from "@paperclipai/db";
+import { agents, agentConfigRevisions, activityLog, builtInManagedResources, companies, companyMemberships, connectionGrants, createDb, environments, heartbeatRuns, issues, toolConnections, toolConnectionInstalls } from "@paperclipai/db";
 import { agentRoutes } from "../routes/agents.js";
+import { taskBrowserInternalRoutes } from "../routes/task-browser-internal.js";
+import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { issueRoutes } from "../routes/issues.js";
 import * as issueServices from "../services/issues.js";
 import * as activityLogging from "../services/activity-log.js";
@@ -28,6 +30,7 @@ describePostgres("agent configuration save latency", () => {
   let db: ReturnType<typeof createDb>;
   let home: string;
   let app: express.Express;
+  let fixtureActor: express.Request["actor"];
   let agent: typeof agents.$inferSelect;
   let account: { connectionId: string; grantId: string };
   let fixtureNumber = 0;
@@ -65,8 +68,10 @@ describePostgres("agent configuration save latency", () => {
     }));
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("A save must not contact the provider"));
     app = express(); app.use(express.json());
-    app.use((req, _res, next) => { req.actor = { type: "board", source: "local_implicit", userId, companyIds: [companyId] }; next(); });
+    fixtureActor = { type: "board", source: "local_implicit", userId, companyIds: [companyId] };
+    app.use((req, _res, next) => { req.actor = fixtureActor; next(); });
     app.use("/api", agentRoutes(db));
+    app.use(taskBrowserInternalRoutes(db, path.join(home, "browser-policy-token")));
     app.use((error: { status?: number; message: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
       res.status(error.status ?? 500).json({ error: error.message });
     });
@@ -93,6 +98,61 @@ describePostgres("agent configuration save latency", () => {
     expect(response.status, JSON.stringify(response.body)).toBe(200);
     expect((await readAgent()).adapterConfig.model).toBe("gpt-5.6-luna");
     expect(allocate).not.toHaveBeenCalled(); expect(probe).not.toHaveBeenCalled(); expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("audits board browser profile writes and rejects agent grants, replacements and clears", async () => {
+    const url = `/api/agents/${agent.id}`;
+    const profiles = [{ profile: "owner-chrome", chromeProfile: "Profile 2" }];
+    const rt = { aiConnection: binding, taskBrowserProfiles: profiles };
+    const board = fixtureActor;
+    fixtureActor = { type: "agent", source: "agent_jwt", companyId: agent.companyId, agentId: agent.id };
+    expect((await request(app).patch(url).send({ runtimeConfig: rt })).status).toBe(403);
+    fixtureActor = board;
+    const saved = await request(app).patch(url).send({ runtimeConfig: rt });
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect((await readAgent()).runtimeConfig.taskBrowserProfiles).toEqual(profiles);
+    const [event] = await db.select().from(activityLog).where(and(eq(activityLog.entityId, agent.id), eq(activityLog.action, "agent.updated")));
+    expect(event).toMatchObject({ actorType: "user", actorId: userId, details: { changedRuntimeConfigKeys: expect.arrayContaining(["taskBrowserProfiles"]) } });
+    fixtureActor = { type: "agent", source: "agent_jwt", companyId: agent.companyId, agentId: agent.id };
+    for (const runtimeConfig of [{ ...rt, taskBrowserProfiles: [] }, { aiConnection: binding }]) {
+      expect((await request(app).patch(url).send({ runtimeConfig })).status).toBe(403);
+    }
+    expect((await readAgent()).runtimeConfig.taskBrowserProfiles).toEqual(profiles);
+    fixtureActor = board;
+    expect((await request(app).patch(url).send({ runtimeConfig: { aiConnection: binding } })).status).toBe(200);
+    expect((await readAgent()).runtimeConfig).not.toHaveProperty("taskBrowserProfiles");
+  });
+
+  it("resolves browser policy by company and conversation ownership and binds signed agent runs to the exact task", async () => {
+    const companyId = agent.companyId;
+    const token = "fixture-browser-policy-token-0000000";
+    await writeFile(path.join(home, "browser-policy-token"), token, { mode: 0o600 });
+    const profiles = [{ profile: "owner-chrome", chromeProfile: "Profile 2" }];
+    const [chatAgent] = await db.insert(agents).values({ companyId, name: "Chat agent", runtimeConfig: { taskBrowserProfiles: profiles } }).returning();
+    const [ordinary, chat, unassigned, unrelated] = await db.insert(issues).values([
+      { title: "Ordinary", companyId, assigneeAgentId: agent.id },
+      { title: "Chat", companyId, scope: "chat", assigneeAgentId: chatAgent.id, conversationAgentId: chatAgent.id,
+        conversationUserId: userId, conversationState: "waiting" },
+      { title: "Unassigned", companyId },
+      { title: "Another task for the same agent", companyId, assigneeAgentId: chatAgent.id },
+    ]).returning();
+    const [run] = await db.insert(heartbeatRuns).values({ companyId, agentId: chatAgent.id, issueId: chat.id, status: "running" }).returning();
+    vi.stubEnv("PAPERCLIP_AGENT_JWT_SECRET", "fixture-browser-signing-secret");
+    const signed = createLocalAgentJwt(chatAgent.id, companyId, "process", run.id)!;
+    const query = (issueId: string, company = companyId, actor = "paperclip") => request(app)
+      .get("/api/internal/task-browser/profile-policy").query({ issueId, companyId: company, actor });
+    const auth = (req: ReturnType<typeof query>) => req.set("Authorization", `Bearer ${token}`);
+    expect((await query(chat.id)).status).toBe(401);
+    expect((await auth(query(chat.id, randomUUID()))).status).toBe(404);
+    expect((await auth(query(ordinary.id))).body).toEqual({ profiles: null });
+    expect((await auth(query(unassigned.id))).body).toEqual({ profiles: [] });
+    expect((await auth(query(chat.id))).body).toEqual({ profiles });
+    expect((await auth(query(chat.id, companyId, "agent"))).status).toBe(403);
+    expect((await auth(query(ordinary.id, companyId, "agent")).set("X-Paperclip-Source-Run-Token", signed)).status).toBe(403);
+    expect((await auth(query(unrelated.id, companyId, "agent")).set("X-Paperclip-Source-Run-Token", signed)).status).toBe(403);
+    expect((await auth(query(chat.id, companyId, "agent")).set("X-Paperclip-Source-Run-Token", signed)).body).toEqual({ profiles });
+    await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.id, run.id));
+    expect((await auth(query(chat.id, companyId, "agent")).set("X-Paperclip-Source-Run-Token", signed)).status).toBe(403);
   });
 
   it("renames generated chat titles for each user while preserving custom titles and other tasks", async () => {
