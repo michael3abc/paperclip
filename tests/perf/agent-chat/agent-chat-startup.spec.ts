@@ -184,23 +184,36 @@ test("Back restores paged history and the reading position", async ({ page }) =>
   await page.goto(chatPath); await ready(page);
   await scrollUp(page);
   await expect(page.locator('[id^="comment-"]')).toHaveCount(70);
+  await expect(page.getByTestId("chat-history-status")).toHaveText("Scroll up for earlier messages");
+  await page.waitForLoadState("networkidle");
+  await scrollUp(page);
+  await expect(page.getByTestId("conversation-render-window")).toBeVisible();
   await scrollUp(page, 400);
-  const saved = await anchor(page);
-  const navigation = page.viewportSize()!.width < 768
+  const mobile = page.viewportSize()!.width < 768;
+  const navigation = mobile
     ? page.getByRole("navigation", { name: "Mobile navigation" })
     : page.getByRole("navigation", { name: "Workspace navigation" });
-  await navigation.getByRole("link", { name: "Tasks", exact: true }).click();
+  const tasks = navigation.getByRole("link", { name: "Tasks", exact: true });
+  // Mobile tucks navigation away while reading up-thread. Scroll back toward
+  // the latest message without leaving the virtual window's reading position.
+  if (mobile) {
+    await page.mouse.wheel(0, 120);
+    await expect(tasks).toBeInViewport();
+  }
+  const saved = await anchor(page);
+  await tasks.click();
   await expect(page).toHaveURL(/\/issues(?:\?|$)/);
   await page.goBack(); await ready(page);
-  await expect(page.locator('[id^="comment-"]')).toHaveCount(70);
+  await expect(page.getByTestId("conversation-render-window")).toBeVisible();
   expect(Math.abs(await offset(page, saved.id) - saved.top)).toBeLessThanOrEqual(2);
 });
 
 test("an older comment link keeps compact loading and a usable target", async ({ page }) => {
   const fullReads: string[] = [];
   page.on("request", request => { if (/\/(comments|activity|runs)$/.test(new URL(request.url()).pathname) && !new URL(request.url()).search) fullReads.push(request.url()); });
-  await page.goto(`${chatPath}#comment-${fixture.comments[5].id}`); await ready(page);
-  await expect(page.locator(`[id="comment-${fixture.comments[5].id}"]`)).toBeVisible();
+  await page.goto(`${chatPath}#comment-${fixture.comments[5].id}`);
+  await expect(page.getByTestId("task-chat-thread").locator(':scope > [aria-busy="false"]')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator(`[id="comment-${fixture.comments[5].id}"]`)).toBeInViewport();
   await expect(page.locator('[id^="comment-"]')).toHaveCount(21);
   expect(fullReads).toEqual([]);
 });
@@ -295,7 +308,9 @@ test("successive older pages hydrate each message and run id only once", async (
   const secondPageStart = Object.fromEntries(Object.entries(seen).map(([key, ids]) => [key, ids.length]));
   const firstPageNative = new Set(nativeIds);
   const firstPageReads = nativeIds.length;
-  await scrollUp(page); await expect(page.locator('[id^="comment-"]')).toHaveCount(120);
+  await scrollUp(page);
+  await expect(page.getByTestId("conversation-render-window")).toBeVisible();
+  await expect.poll(() => page.locator('[id^="comment-"]').count()).toBeLessThanOrEqual(56);
   await expect.poll(() => seen.commentIds.length - secondPageStart.commentIds).toBe(50);
   await expect.poll(() => new Set(nativeIds.filter(id => !firstPageNative.has(id))).size).toBe(25);
   await page.waitForLoadState("networkidle");
@@ -306,6 +321,13 @@ test("successive older pages hydrate each message and run id only once", async (
     expect(new Set(secondPage).size).toBe(secondPage.length);
     expect(secondPage.filter(id => previous.has(id))).toEqual([]);
   }
+  // The virtual window can revisit a loaded page in either direction without
+  // changing its cursor or fetching its saved transcript a second time.
+  const readsBeforeJump = nativeIds.length;
+  await page.getByRole("button", { name: "Scroll to latest", exact: true }).click();
+  await expect(page.locator(`[id="comment-${fixture.comments.at(-1)!.id}"]`)).toBeInViewport();
+  await expect.poll(() => page.locator('[id^="comment-"]').count()).toBeLessThanOrEqual(56);
+  expect(nativeIds).toHaveLength(readsBeforeJump);
 });
 
 for (const pinned of [true, false]) test(`a delayed image preserves ${pinned ? "latest following" : "the reading anchor"}`, async ({ page, request }, info) => {
@@ -321,7 +343,10 @@ for (const pinned of [true, false]) test(`a delayed image preserves ${pinned ? "
   });
   try {
     await page.goto(`/${own.company.issuePrefix}/chats/${own.agent.id}`); await ready(page);
-    await scrollUp(page, 1200);
+    const image = page.locator('img[alt="Delayed evidence"]');
+    await expect(image).toBeAttached();
+    await expect(image).not.toHaveAttribute("src", /./);
+    await image.scrollIntoViewIfNeeded();
     const images = await page.locator('img[alt="Delayed evidence"]').evaluateAll(nodes => nodes.map(node => ({ src: (node as HTMLImageElement).src, complete: (node as HTMLImageElement).complete, rect: node.getBoundingClientRect().toJSON() })));
     await fs.writeFile(info.outputPath("image-before-release.json"), JSON.stringify({ images }));
     await pendingImage;

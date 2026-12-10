@@ -319,6 +319,10 @@ The task-wide gallery (chat images opened from a task or Agent Chat) numbers med
 in the order it was added: oldest is 1, newest is last (Owner 2026-12-09). The
 attachments API and outputs stay newest first; only the gallery sorts by creation
 time, keeping source order for equal times. See `ui/src/lib/issue-media-gallery.ts`.
+Chat inline images, attachment tiles and artifact file-row images only request
+content once visible. File rows use a supplied thumbnail when available. Video
+tiles without a thumbnail show a play icon and the gallery waits for playback
+before loading the video. Audio stays on the existing explicit preview action.
 
 ## Local voice continuity across navigation
 
@@ -473,6 +477,15 @@ JSON, including query state and UUID/identifier aliases; the per-user total stay
 1 Mi code units across companies, newest tasks first. Larger records still open
 through the bootstrap, and localStorage quota failures retain the existing
 non-chat cache path.
+
+Agent Chat initially reveals the server's recent comment window. Scrolling up
+pages earlier history, while incoming replies extend the loaded timeline. Beyond
+80 top-level items, the scroller mounts at most 56 history rows around the
+reader or at the latest end. Measured row heights preserve the reading anchor as
+pages, replies and images arrive. Back and comment or interaction links can
+restore rows outside the current render window. A mounted message keeps its
+attached turn and file cards together. The composer and live tail stay outside
+the window, and media numbering still uses the task-wide gallery.
 
 Task and Agent Chat first paint uses core/bootstrap without waiting for full
 detail, execution blocker or interruption projection. Recovery banners and Retry

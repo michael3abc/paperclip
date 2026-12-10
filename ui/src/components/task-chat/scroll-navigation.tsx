@@ -39,6 +39,8 @@ export function useTaskChatScrollNavigation() {
   return {
     key: navigation?.key,
     hash: navigation?.hash,
+    restore: navigation?.restore,
+    savedPosition: positionKey ? positions.get(positionKey) : undefined,
     ready,
     initialPosition(root: Element, viewportTopInput: number | (() => number), scrollTop: number, options?: { restore?: boolean }): number | null {
       if (!navigation) return null;
