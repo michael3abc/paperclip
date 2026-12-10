@@ -39,6 +39,7 @@ import {
   runnerCommandBytes,
   isPaperclipExternalChatContractTurn,
   isPaperclipExternalChatQuestionResponseTurn,
+  normalizePaperclipWakePayload,
   selectPaperclipPromptSections,
 } from "@paperclipai/adapter-utils/server-utils";
 import type { ExecutionContinuationEnvelope } from "@paperclipai/shared";
@@ -460,12 +461,13 @@ export function buildNativeExecutionInput(input: BuildNativeExecutionInput): Nat
     } else {
       delivered = fullBootstrap;
     }
+    const deliveryWake = normalizePaperclipWakePayload(input.wakePayload);
     const requested = new Set([
-      ...(wake?.commentIds ?? []),
-      ...(wake?.executionContinuation?.originCommentIds ?? []),
+      ...(deliveryWake?.commentIds ?? []),
+      ...(deliveryWake?.executionContinuation?.originCommentIds ?? []),
     ]);
     const revisions = {
-      ...continuationMessageRevisions(wake?.executionContinuation?.messages ?? []),
+      ...continuationMessageRevisions(deliveryWake?.executionContinuation?.messages ?? []),
       ...rawWake?.wakeCommentCutRevisions,
       ...continuationMessageRevisions(wakeComments.map((comment) => ({ ...comment, bodyTruncated: false }))),
     };
