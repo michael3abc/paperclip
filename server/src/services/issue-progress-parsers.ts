@@ -12,11 +12,13 @@ export interface ProgressObservation {
 export type ParsedProgress = ProgressObservation & { error?: { code: ProgressErrorCode } };
 const NUMBER = "(?:[0-9]+(?:\\.[0-9]+)?)";
 const DURATION = "(?:(?:[0-9]+) days?, )?[0-9]+:[0-5][0-9](?::[0-5][0-9])?";
+// Batch scripts often write the next item number; show it as text instead of rejecting the file.
+const jsonText = z.union([z.string().max(300), z.number().finite().transform(value => String(value))]);
 const jsonSchema = z.object({
   current: progressNumberSchema.nullable().optional(), total: progressNumberSchema.nullable().optional(),
   state: progressStateSchema.optional(), etaSeconds: progressNumberSchema.nullable().optional(),
-  etaAt: progressTimeSchema.optional(), next: z.string().max(300).nullable().optional(),
-  note: z.string().max(300).nullable().optional(),
+  etaAt: progressTimeSchema.optional(), next: jsonText.nullable().optional(),
+  note: jsonText.nullable().optional(),
 });
 function duration(text: string): number | null {
   if (text === "?") return null;

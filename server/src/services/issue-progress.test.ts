@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createIssueProgressService } from "./issue-progress.js";
+import { createIssueProgressService, resolveProgressHost } from "./issue-progress.js";
 import { createHostCircuitBreaker } from "./host-circuit-breaker.js";
 import { listCompanyHosts } from "./host-registry.js";
 import { PROGRESS_REMOTE_SCRIPT, ProgressReadError, progressPathAllowed, readLocalProgressSource, type ProgressTransport } from "./issue-progress-source.js";
@@ -61,6 +61,22 @@ describe("progress inspection", () => {
     const result = await svc.inspect(issue, doc([baseTrack, { ...baseTrack, id: "foreign", watch: { ...baseTrack.watch, host: "foreign" } }]));
     expect(result.tracks.map(x => x.live.error?.code)).toEqual(["path_rejected", "host_not_available"]);
     expect(JSON.stringify(result)).not.toContain("NEVER_RETURN"); expect(transport).toHaveBeenCalledTimes(1);
+  });
+  it("resolves localhost, the server hostname and SSH aliases only among company hosts", async () => {
+    const remote = { id: "remote-a", label: "Remote A", sshAlias: "Remote-A" };
+    expect(resolveProgressHost([host, remote], "localhost", "server-1")).toBe(host);
+    expect(resolveProgressHost([host, remote], "127.0.0.1", "server-1")).toBe(host);
+    expect(resolveProgressHost([host, remote], "Server-1", "server-1")).toBe(host);
+    expect(resolveProgressHost([host, remote], "LOCAL", "server-1")).toBe(host);
+    expect(resolveProgressHost([host, remote], "Remote-A", "server-1")).toBe(remote);
+    expect(resolveProgressHost([host, remote], "elsewhere", "server-1")).toBeUndefined();
+    expect(resolveProgressHost([remote], "localhost", "server-1")).toBeUndefined();
+    expect(resolveProgressHost([host, { id: "local-2", label: "Second" }], "localhost", "server-1")).toBeUndefined();
+    const transport = vi.fn(async () => source());
+    const result = await service(transport, { localHostname: () => "server-1" })
+      .inspect(issue, doc([{ ...baseTrack, watch: { ...baseTrack.watch, host: "localhost" } }]));
+    expect(result.tracks[0]!.live).toMatchObject({ current: 2, total: 5, error: null });
+    expect(transport).toHaveBeenCalledWith(host, "/tmp/train.log", expect.anything());
   });
   it("coalesces reads, caches 10 seconds, marks stale and prefers parser ETA", async () => {
     let now = at;

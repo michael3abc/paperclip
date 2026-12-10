@@ -809,11 +809,15 @@ template parser (200 characters). Templates accept `{current}`, `{total}` and
 supports decimal counts, ANSI/CR bars and unknown remaining duration (`?`).
 mmengine supports Iter(train) and epoch-local counts, including day durations.
 JSON sources accept only current, total, state, etaSeconds/etaAt, next and note;
-files larger than 64 KiB are rejected, rather than parsed as truncated JSON.
+a numeric next or note (such as the next item number) is shown as text. Files
+larger than 64 KiB are rejected, rather than parsed as truncated JSON.
 
 Only hosts scoped to the issue company in the v1 registry
 `PAPERCLIP_CCPOCKET_HOSTS_FILE` (default
 `~/.config/paperclip-ccpocket/hosts.json`) can be read. No `sshAlias` means local.
+`watch.host` matches a host id exactly, then a unique case-insensitive id or SSH
+alias. `localhost`, `127.0.0.1` and the server's hostname name the company's single
+local host; with zero or several local hosts they stay `host_not_available`.
 Readers resolve symlinks and revalidate absolute paths before exposing values.
 Paths cannot contain `..`, hidden segments (except `.lmas` and `.paperclip`) or
 sensitive filenames (`.env*`, `.pem`, `.key`, `id_*`, token/secret/credential).

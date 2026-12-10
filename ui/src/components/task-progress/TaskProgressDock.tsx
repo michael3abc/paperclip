@@ -14,7 +14,8 @@ export function TaskProgressDock({ issueRef, onOpenProgress }: { issueRef: strin
   const sourceComplete = progressSourceComplete(first.live);
   const eta = progressEta(first.live.etaAt, now);
   const stale = first.live.state === "running" && first.live.sourceUpdatedAt !== null && now - Date.parse(first.live.sourceUpdatedAt) > first.staleMinutes * 60000;
-  const Icon = expanded ? ChevronUp : ChevronDown;
+  // The dock sits above the composer and opens upward: up expands, down collapses.
+  const Icon = expanded ? ChevronDown : ChevronUp;
   return <div className="min-w-0 rounded-xl border bg-card px-3 py-2" data-testid="progress-dock">
     <div className="flex min-w-0 items-center gap-2">
       <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs focus-visible:outline-ring"
