@@ -42,6 +42,15 @@ human-Owner-managed permission grant. Outside an independently authorized projec
 new worker questions route through their task project's main; a main's own
 questions and Agent Chat questions stay with the Owner. Omit `resolverPolicy`
 for ordinary delegated questions.
+
+A task run can place a suggestion card in the requesting agent's own Chat,
+including another conversation person or slot of that agent. The source run and
+target Chat must belong to the same company, and the source run must belong to
+the requesting agent. The card stays with the conversation person without
+delegation. Mismatches with other tasks or another agent's Chat return 403.
+`ask_user_questions` still requires a same-issue source run, including in the
+agent's own Chat.
+
 Use the assigned request's current revision with the controlled resolve/escalate
 tools. Preserve worker checkout and the original provider callback. Never replay
 old pending cards or revive cancelled work when enabling delegation. Only the

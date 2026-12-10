@@ -746,6 +746,55 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     )).rejects.toMatchObject({ status: 403, message: "Decision source run is outside the requester" });
   });
 
+  async function seedChatFromOtherTask(useOtherAgent = false) {
+    const fixture = await seedSourceQuestionFixture({});
+    const chatId = randomUUID();
+    const chatAgentId = useOtherAgent ? randomUUID() : fixture.agentId;
+    if (useOtherAgent) {
+      await db.insert(agents).values(activeCodexAgentRow(chatAgentId, fixture.companyId, "Other Chat agent", "engineer"));
+    }
+    const chatUserId = "chat-owner";
+    await seedQuestionUser(fixture.companyId, chatUserId);
+    await db.insert(issues).values({
+      id: chatId,
+      companyId: fixture.companyId,
+      title: "Agent Chat",
+      status: "in_progress",
+      assigneeAgentId: chatAgentId,
+      conversationAgentId: chatAgentId,
+      conversationUserId: chatUserId,
+      conversationState: "active",
+    });
+    return {
+      chat: { id: chatId, companyId: fixture.companyId },
+      actor: { agentId: fixture.agentId, runId: fixture.runId },
+      suggestion: {
+        kind: "suggest_tasks" as const,
+        sourceRunId: fixture.runId,
+        payload: { version: 1 as const, tasks: [{ clientKey: "follow-up", title: "Check the routine result" }] },
+      },
+    };
+  }
+
+  it("rejects a task run's suggestion in another agent's Chat", async () => {
+    const { chat, actor, suggestion } = await seedChatFromOtherTask(true);
+    await expect(interactionsSvc.create(chat, suggestion, actor))
+      .rejects.toMatchObject({ status: 403, message: "Decision task differs from the source run" });
+  });
+
+  it("creates a task run's suggestion in the agent's own Chat without delegation", async () => {
+    const { chat, actor, suggestion } = await seedChatFromOtherTask();
+    const created = await interactionsSvc.create(chat, suggestion, actor);
+    expect(created).toMatchObject({ status: "pending", kind: "suggest_tasks", sourceRunId: actor.runId, delegation: null });
+    expect(created.effectiveResolverPolicySource).not.toBe("company_delegation");
+  });
+
+  it("rejects a task run's question in the agent's own Chat", async () => {
+    const { chat, actor } = await seedChatFromOtherTask();
+    await expect(interactionsSvc.create(chat, questionCreateInput(actor.runId), actor))
+      .rejects.toMatchObject({ status: 422, message: "sourceRunId must belong to the same issue" });
+  });
+
   it("expires a question when a comment transaction started earlier inserts after it commits", async () => {
     const fixture = await seedSourceQuestionFixture({});
     let transactionStarted!: () => void;

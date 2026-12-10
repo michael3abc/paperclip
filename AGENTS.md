@@ -358,6 +358,11 @@ their own running run and current grant. Reply on the original card with
 `delegationRevision`: questions use `summaryMarkdown`, accept/reject and item
 verdicts use `reason`, approvals use `decisionNote`. See `docs/api/agents.md`.
 
+Cross-task cards from a verified same-company source run may target the source
+agent's own Chat without delegation. Other mismatched targets still return 403.
+Chat questions keep their same-issue source-run check. See
+`docs/agents/decisions-and-review.md`.
+
 Every route under `server/src/routes/` that reads or writes company data checks
 company access and actor permissions, logs mutations to the activity log, and
 returns consistent HTTP errors. See [`rules/api-route-expectations.mdc`](rules/api-route-expectations.mdc).
