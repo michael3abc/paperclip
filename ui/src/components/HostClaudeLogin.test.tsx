@@ -58,10 +58,40 @@ it.each(["unknown", "error"])("does not treat %s status as a logged-out host", a
   if (kind === "unknown") api.checkHostClaude.mockResolvedValue({ loggedIn: null });
   else api.checkHostClaude.mockRejectedValue(new Error("fixture"));
   mount();
-  await vi.waitFor(() => expect(host.textContent).toContain("無法確認 Claude 主機登入狀態"));
+  await vi.waitFor(() => expect(host.textContent).toContain("無法確認 Remote-host-A 的 Claude 登入狀態"));
   expect(host.textContent).toContain("Current session");
   expect(button("登入 Claude")).toBeUndefined();
   expect(api.checkHostClaude).toHaveBeenCalledTimes(1);
+  api.checkHostClaude.mockResolvedValue({ loggedIn: true });
+  flushSync(() => button("重新檢查").click());
+  await vi.waitFor(() => expect(host.textContent).not.toContain("無法確認"));
+  expect(api.checkHostClaude).toHaveBeenCalledTimes(2);
+  expect(host.textContent).toContain("Current session");
+});
+it("names only the unreachable host beside a signed-in host and rechecks only that host", async () => {
+  api.claudeHosts.mockResolvedValue([
+    { id: "remote-host-a", label: "Remote-host-A", available: true },
+    { id: "remote-host-b", label: "Remote-host-B", available: true },
+  ]);
+  api.checkHostClaude.mockImplementation(async (_company: string, id: string) => ({ loggedIn: id === "remote-host-a" ? true : null }));
+  mount();
+  await vi.waitFor(() => expect(host.textContent).toContain("無法確認 Remote-host-B 的 Claude 登入狀態"));
+  expect(host.textContent).not.toContain("Remote-host-A");
+  expect(host.textContent).toContain("Current session");
+  expect(api.checkHostClaude).toHaveBeenCalledTimes(2);
+  flushSync(() => button("重新檢查").click());
+  await vi.waitFor(() => expect(api.checkHostClaude).toHaveBeenCalledTimes(3));
+  expect(api.checkHostClaude).toHaveBeenLastCalledWith("company", "remote-host-b");
+});
+it("reports a host list failure and rechecks the list", async () => {
+  api.claudeHosts.mockRejectedValueOnce(new Error("fixture"));
+  mount();
+  await vi.waitFor(() => expect(host.textContent).toContain("無法取得 Claude 主機清單"));
+  expect(host.textContent).toContain("Current session");
+  flushSync(() => button("重新檢查").click());
+  await vi.waitFor(() => expect(button("登入 Claude")).toBeDefined());
+  expect(api.claudeHosts).toHaveBeenCalledTimes(2);
+  expect(host.textContent).not.toContain("無法取得");
 });
 it("offers every logged-out company host and omits authenticated or unavailable hosts", async () => {
   api.claudeHosts.mockResolvedValue([

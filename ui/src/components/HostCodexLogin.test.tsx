@@ -59,10 +59,30 @@ it.each(["unknown", "error"])("does not treat %s status as a logged-out host", a
   if (kind === "unknown") api.checkHostCodex.mockResolvedValue({ loggedIn: null });
   else api.checkHostCodex.mockRejectedValue(new Error("fixture"));
   mount();
-  await vi.waitFor(() => expect(host.textContent).toContain("無法確認 Codex 主機登入狀態"));
+  await vi.waitFor(() => expect(host.textContent).toContain("無法確認 Remote-host-A 的 Codex 登入狀態"));
   expect(host.textContent).toContain("Current session");
   expect(button("登入 Codex")).toBeUndefined();
   expect(api.checkHostCodex).toHaveBeenCalledTimes(1);
+  api.checkHostCodex.mockResolvedValue({ loggedIn: true });
+  flushSync(() => button("重新檢查").click());
+  await vi.waitFor(() => expect(host.textContent).not.toContain("無法確認"));
+  expect(api.checkHostCodex).toHaveBeenCalledTimes(2);
+  expect(host.textContent).toContain("Current session");
+});
+it("names only the unreachable host beside a signed-in host and rechecks only that host", async () => {
+  api.codexHosts.mockResolvedValue([
+    { id: "remote-host-a", label: "Remote-host-A", available: true },
+    { id: "remote-host-b", label: "Remote-host-B", available: true },
+  ]);
+  api.checkHostCodex.mockImplementation(async (_company: string, id: string) => ({ loggedIn: id === "remote-host-a" ? true : null }));
+  mount();
+  await vi.waitFor(() => expect(host.textContent).toContain("無法確認 Remote-host-B 的 Codex 登入狀態"));
+  expect(host.textContent).not.toContain("Remote-host-A");
+  expect(host.textContent).toContain("Current session");
+  expect(api.checkHostCodex).toHaveBeenCalledTimes(2);
+  flushSync(() => button("重新檢查").click());
+  await vi.waitFor(() => expect(api.checkHostCodex).toHaveBeenCalledTimes(3));
+  expect(api.checkHostCodex).toHaveBeenLastCalledWith("company", "remote-host-b");
 });
 it("offers every logged-out company host and omits authenticated or unavailable hosts", async () => {
   api.codexHosts.mockResolvedValue([

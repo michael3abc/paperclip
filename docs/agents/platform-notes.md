@@ -125,6 +125,8 @@ read the matching topic before changing it. Repository policy precedence is unch
 
 Host Claude sign-in replaces the Claude quota card body only for hosts whose native
 status explicitly reports logged out; signed-in/unknown states keep quota content.
+The unknown-status alert names each unreachable host (or a failed host list) and
+offers a manual re-check of only those hosts; it never shows a sign-in form.
 Check company hosts while Dashboard is visible and refresh quota after sign-in.
 Sign-in is human-only and instance-admin-only. Use the
 company-scoped CC Pocket host registry and its explicit `claudeLogin.command`

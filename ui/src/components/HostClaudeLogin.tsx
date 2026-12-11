@@ -3,6 +3,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { dashboardApi, type HostClaudeSession } from "@/api/dashboard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { HostLoginUnknownAlert } from "./HostLoginUnknownAlert";
 
 function HostLogin({ companyId, host, onAuthenticated }: {
   companyId: string;
@@ -75,12 +76,14 @@ export function HostClaudeLogin({ companyId, children }: { companyId: string; ch
     retry: false, staleTime: 60_000, refetchInterval: 60_000, refetchIntervalInBackground: false,
   })) });
   const loggedOut = enabledHosts.filter((_, index) => statuses[index].data?.loggedIn === false && !statuses[index].isError);
-  const unknown = hosts.isError || statuses.some(status => status.isError || status.data?.loggedIn === null);
+  const unknown = statuses.flatMap((status, index) => status.isError || status.data?.loggedIn === null ? [index] : []);
   return <>
     {loggedOut.length ? <div className="space-y-6">{loggedOut.map(host => <HostLogin key={host.id} companyId={companyId} host={host} onAuthenticated={() => {
       client.setQueryData(["host-claude-status", companyId, host.id], { loggedIn: true });
       void client.invalidateQueries({ queryKey: ["dashboard-subscription-quotas", companyId] });
     }} />)}</div> : children}
-    {unknown && <p role="alert" className="text-xs text-destructive">無法確認 Claude 主機登入狀態，請重新整理。</p>}
+    <HostLoginUnknownAlert provider="Claude" listFailed={hosts.isError} hosts={unknown.map(index => enabledHosts[index])}
+      checking={hosts.isError ? hosts.isFetching : unknown.some(index => statuses[index].isFetching)}
+      onRecheck={() => { if (hosts.isError) void hosts.refetch(); else unknown.forEach(index => void statuses[index].refetch()); }} />
   </>;
 }
