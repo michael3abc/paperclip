@@ -3,6 +3,8 @@ export interface BrowserRfb {
   viewOnly: boolean;
   scaleViewport: boolean;
   resizeSession: boolean;
+  /** Shows a local dot while the server cursor is absent or fully transparent. */
+  showDotCursor: boolean;
   /** Sends one key press or release; ignored by noVNC while view-only or disconnected. */
   sendKey(keysym: number, code: string | null, down: boolean): void;
   disconnect(): void;

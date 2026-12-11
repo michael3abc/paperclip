@@ -309,6 +309,10 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       socket = new Rfb(target.current, url.toString());
       socket.viewOnly = true; socket.scaleViewport = true; socket.resizeSession = false;
+      // Tiny11's QEMU sends no cursor shape, so noVNC hides the local pointer and the guest's
+      // drawn cursor trails each move by a frame round trip. The dot marks the hotspot locally
+      // until the server sends a visible shape (HOM-1256).
+      socket.showDotCursor = tiny11;
       rfb.current = socket;
       socket.addEventListener("connect", connected);
       socket.addEventListener("disconnect", failed);
@@ -328,7 +332,7 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
       // A disconnected canvas must not linger as a stale frame while hidden.
       target.current?.replaceChildren();
     };
-  }, [connect, enabled, issueId, viewerId, session?.id, session?.state, attempt]);
+  }, [connect, enabled, issueId, viewerId, session?.id, session?.state, tiny11, attempt]);
   useEffect(() => { if (rfb.current) rfb.current.viewOnly = !canInput; }, [canInput]);
   useEffect(() => {
     if (!firstClick || !canInput) return;

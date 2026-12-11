@@ -126,6 +126,12 @@ its label until it ends. The viewer shows offline and lock holder state and
 explains a refused takeover. An offline Tiny11 viewer reconnects to its own
 session. The same viewer-bound lease and handback rules apply to both backends.
 
+HOM-1256: QEMU sends no cursor shape for the Tiny11 guest, so the Tiny11 viewer
+sets noVNC `showDotCursor`. A local dot follows the pointer in the same frame
+while the guest redraws. A visible guest cursor shape replaces the dot, and the
+drag capture overlay copies the current cursor. Linux viewers keep their existing
+cursor behavior. An open viewer gets the dot after a page reload.
+
 ### Per-agent Chrome profiles (HOM-1197)
 
 When the companion policy credential is configured, board users can edit
