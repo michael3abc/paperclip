@@ -23,6 +23,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   isArtifactReviewDocumentKey,
   PROGRESS_DOCUMENT_KEY,
+  TASK_BROWSER_LINUX_LABEL,
   type Issue,
   type IssueDocument,
 } from "@paperclipai/shared";
@@ -461,6 +462,9 @@ function TaskSidePanelForScope({
   const taskBrowserActive = isActiveTaskBrowserSession(taskBrowserSession);
   const personalProfile = taskBrowserEnabled && taskBrowserStatus.data?.configured ? taskBrowserStatus.data.personalProfile : null;
   const personalSession = !!personalProfile && taskBrowserActive && taskBrowserSession.consent && taskBrowserSession.profile === personalProfile.name;
+  const sessionLabel = taskBrowserSession?.label;
+  const personalBrowserLabel = (personalSession ? sessionLabel : personalProfile?.holder?.label)
+    ?? personalProfile?.label ?? TASK_BROWSER_LINUX_LABEL;
   const openTaskBrowser = useOpenTaskBrowser(issue.id, taskBrowserStatus);
   const taskBrowserTakeover = taskBrowserActive ? taskBrowserSession.takeoverRequest : null;
   useEffect(() => {
@@ -473,10 +477,10 @@ function TaskSidePanelForScope({
     if (!arrivedSession && !arrivedTakeover) return;
     if (coordinatorWorkspaceEnabled) userInteractedRef.current = true;
     setLauncherOpen(false);
-    const tab = taskPanelTaskBrowserTab(personalSession);
+    const tab = taskPanelTaskBrowserTab(personalSession, personalSession ? personalBrowserLabel : sessionLabel ?? undefined);
     controller.openTab(tab, arrivedTakeover);
     if (arrivedTakeover || personalSession) controller.updateTab(tab.id, tab);
-  }, [taskBrowserEnabled, taskBrowserSession, personalSession, accountScope, issue.companyId, issue.id, coordinatorWorkspaceEnabled, controller.openTab, controller.updateTab]);
+  }, [taskBrowserEnabled, taskBrowserSession, personalSession, personalBrowserLabel, sessionLabel, accountScope, issue.companyId, issue.id, coordinatorWorkspaceEnabled, controller.openTab, controller.updateTab]);
   useEffect(() => {
     if (!taskBrowserEnabled || location.hash !== TASK_BROWSER_TAB_HASH) return;
     const tab = taskPanelTaskBrowserTab(true);
@@ -734,7 +738,7 @@ function TaskSidePanelForScope({
     const browserIndex = browsersQuery.data?.findIndex((browser) => tab.payload.kind === "browser" && (browser.id === tab.payload.browserId || browser.sessionId === tab.payload.browserId)) ?? -1;
     const browserLabel = browserIndex >= 0 && (browsersQuery.data?.length ?? 0) > 1 ? `Browser ${browserIndex + 1}` : null;
     const taskBrowserLabel = tab.payload.kind === "task-browser"
-      ? (personalSession || tab.payload.personal ? "Linux Chrome" : "瀏覽器")
+      ? (personalSession || tab.payload.personal ? personalBrowserLabel : sessionLabel ?? "瀏覽器")
       : null;
     const takeoverLabel = tab.payload.kind === "task-browser" && taskBrowserTakeover && (personalSession || !tab.payload.personal)
       ? `${taskBrowserLabel} · 請你接手` : null;
@@ -747,7 +751,7 @@ function TaskSidePanelForScope({
       contentMode: tab.contentMode,
       icon: tabIcon(tab),
     };
-  }), [controller.tabs, documentByKey, taskCount, taskLabel, tasksTab, browsersQuery.data, issue.id, taskBrowserTakeover, personalSession]);
+  }), [controller.tabs, documentByKey, taskCount, taskLabel, tasksTab, browsersQuery.data, issue.id, taskBrowserTakeover, personalSession, personalBrowserLabel, sessionLabel]);
 
   const launcherSections = useMemo<SidePanelLauncherSection[]>(() => {
     const primary: SidePanelLauncherItem[] = conversationAgentId ? [
@@ -765,8 +769,8 @@ function TaskSidePanelForScope({
       const description = personalSession ? "執行中・接回"
         : holder ? `正在 ${holder.identifier ?? holder.title} 使用中`
           : taskBrowserSession ? "此任務已有瀏覽器" : "可開啟";
-      primary.push({ id: "linux-chrome", label: "Linux Chrome", description, icon: <Monitor />,
-        searchText: `linux chrome browser 瀏覽器 ${personalProfile.name}`,
+      primary.push({ id: "linux-chrome", label: personalBrowserLabel, description, icon: <Monitor />,
+        searchText: `chrome browser 瀏覽器 ${personalProfile.backend} ${personalProfile.name}`,
         alreadyOpen: controller.tabs.some(tab => tab.payload.kind === "task-browser" && (personalSession || tab.payload.personal)) });
     }
     if (taskBrowserEnabled && taskBrowserActive && !personalSession) {
@@ -836,13 +840,13 @@ function TaskSidePanelForScope({
       });
     }
     return sections;
-  }, [taskBrowserEnabled, taskBrowserActive, taskBrowserTakeover, taskBrowserSession, personalProfile, personalSession, terminalUserId, terminalHosts.data, terminalHosts.error, openTerminals, issue.companyId, pluginPanels, browsersQuery.data, conversationAgentId, taskCount, taskLabel, tasksTab?.hasError, controller.tabs, documents, fileTabsEnabled, planDocument, recentFilesQuery.data, recentFilesView.kind, recentFilesQuery.isLoading, subtasksAvailable]);
+  }, [taskBrowserEnabled, taskBrowserActive, taskBrowserTakeover, taskBrowserSession, personalProfile, personalSession, personalBrowserLabel, terminalUserId, terminalHosts.data, terminalHosts.error, openTerminals, issue.companyId, pluginPanels, browsersQuery.data, conversationAgentId, taskCount, taskLabel, tasksTab?.hasError, controller.tabs, documents, fileTabsEnabled, planDocument, recentFilesQuery.data, recentFilesView.kind, recentFilesQuery.isLoading, subtasksAvailable]);
 
   function selectLauncherItem(item: SidePanelLauncherItem) {
     markInteracted();
     if (item.id === TASK_BROWSER_TAB_ID || item.id === "linux-chrome") {
       const personal = item.id === "linux-chrome";
-      const tab = taskPanelTaskBrowserTab(personal);
+      const tab = taskPanelTaskBrowserTab(personal, item.label);
       controller.openTab(tab);
       controller.updateTab(tab.id, tab);
       if (personal) openTaskBrowser.open();
@@ -964,7 +968,8 @@ function TaskSidePanelForScope({
           to={`/issues/${encodeURIComponent(holder.identifier ?? holder.issueId)}${TASK_BROWSER_TAB_HASH}`} disableIssueQuicklook>
           前往 {holder.identifier ?? holder.title} 的瀏覽器分頁
         </Link>
-        <TaskBrowserTabContent key={holder.issueId} issueId={holder.issueId} enabled={taskBrowserEnabled} expectedProfile={personalProfile.name} />
+        <TaskBrowserTabContent key={holder.issueId} issueId={holder.issueId} enabled={taskBrowserEnabled}
+          expectedProfile={personalProfile.name} expectedLabel={personalBrowserLabel} />
       </div>
     ) : <TaskBrowserTabContent key={issue.id} issueId={issue.id} enabled={taskBrowserEnabled}
       onOpen={personal ? openTaskBrowser.open : undefined} opening={personal && openTaskBrowser.isPending}

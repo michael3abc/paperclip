@@ -27,6 +27,8 @@ let responseMode: "normal" | "hang" | "malformed" | "error";
 let session: Record<string, any> | null;
 let listedSessions: Record<string, unknown>[] | null;
 let openingError: { status: number; code: string } | null;
+let controlError: { status: number; code: string } | null;
+let profileChoice: { profile: string | null; label?: string | null; backend?: string };
 let holderCompany: string;
 let calls: { method: string; path: string; body: unknown }[];
 let clients: InstanceType<typeof WebSocket>[];
@@ -59,7 +61,8 @@ beforeEach(async () => {
   admin = true; member = true; clock = Date.now(); calls = []; clients = []; responseMode = "normal"; audit.mockClear();
   autoRelease.mockReset(); autoError.mockReset();
   options = { graceMs: 80, audit: autoRelease, onError: autoError };
-  listedSessions = null; openingError = null; holderCompany = scope.companyId;
+  listedSessions = null; openingError = null; controlError = null; holderCompany = scope.companyId;
+  profileChoice = { profile: "assigned-profile" };
   session = { id: "session-1", ...scope, state: "ready", control: { mode: "agent", since: "now" },
     takeoverRequest: { reason: "請登入", at: "now" }, createdAt: "now", pageTitle: "Fixture",
     cdpEndpoint: "private-cdp", profile: "private-profile" };
@@ -75,7 +78,7 @@ beforeEach(async () => {
     if (responseMode === "error") { res.writeHead(500).end(); return; }
     res.setHeader("Content-Type", "application/json");
     if (req.url!.startsWith("/v1/profiles/personal?")) {
-      res.end(JSON.stringify({ profile: "assigned-profile" })); return;
+      res.end(JSON.stringify(profileChoice)); return;
     }
     if (req.url!.startsWith("/v1/profiles?")) {
       res.end(JSON.stringify([{ profile: "assigned-profile", chromeProfile: "Default", label: "Fixture user" }])); return;
@@ -89,11 +92,12 @@ beforeEach(async () => {
     }
     if (req.method === "POST" && req.url === "/v1/sessions") {
       if (openingError) { res.writeHead(openingError.status).end(JSON.stringify({ error: openingError.code })); return; }
-      res.end(JSON.stringify({ ...session, ...body, ...(body.policySelect ? { profile: "assigned-profile" } : {}) }));
+      res.end(JSON.stringify({ ...session, ...body, ...(body.policySelect ? { profile: profileChoice.profile } : {}) }));
       return;
     }
     if (req.url!.startsWith("/v1/novnc/")) { res.end("export default class RFB {}"); return; }
     if (req.method === "POST" && req.url!.endsWith("/control") && session) {
+      if (controlError) { res.writeHead(controlError.status).end(JSON.stringify({ error: controlError.code })); return; }
       session.control = { ...body, since: "later" }; session.takeoverRequest = null;
     }
     if (req.method === "DELETE") { session = null; for (const ws of upstreamWss.clients) ws.close(); }
@@ -218,7 +222,8 @@ it("projects a no-store session without private fields, supplies identity and au
   const status = await test.get(base);
   expect(status.headers["cache-control"]).toBe("no-store");
   expect(status.body.session).toEqual({ id: "session-1", state: "ready", control: { mode: "agent", isMe: false, since: "now" },
-    takeoverRequest: { reason: "請登入", at: "now" }, createdAt: "now", pageTitle: "Fixture", profile: "private-profile", consent: false });
+    takeoverRequest: { reason: "請登入", at: "now" }, createdAt: "now", pageTitle: "Fixture", profile: "private-profile", consent: false,
+    backend: "linux", label: null, backendStatus: null });
   expect((await test.post(`${base}/control`).send({ mode: "human", userId: "evil" })).status).toBe(400);
   expect((await test.post(`${base}/control`).send({ mode: "human" })).status).toBe(400);
   expect((await test.post(`${base}/viewer-ticket`).send({ viewerId: "short" })).status).toBe(400);
@@ -258,6 +263,22 @@ it("refuses another human's control and, without a lease, releases only this use
   expect(session!.control).toMatchObject({ mode: "human", userId: "owner" });
   expect((await release(lease)).body.released).toBe(true);
 });
+it.each([
+  ["tiny11_agent_active", 409, "Agent 正在操作 Tiny11 Chrome，請等它完成後再點一次畫面。"],
+  ["tiny11_lock_busy", 409, "Tiny11 Chrome 正由其他入口（桌面或本機工具）使用，現在無法接手。"],
+  ["tiny11_unavailable", 503, "Tiny11 Chrome 目前離線（VM 或接手服務未執行），不會改用其他瀏覽器。"],
+])("returns the companion's %s refusal without granting control", async (code, status, error) => {
+  session = { ...session, profile: "tiny11", backend: "tiny11", consent: true };
+  await openViewer(viewerA);
+  controlError = { code, status };
+  const result = await take(viewerA);
+  expect(result.status).toBe(status);
+  expect(result.body).toEqual({ error, code, details: { code } });
+  expect(posts()).toEqual([{ mode: "human", userId: "owner" }]);
+  expect(session!.control.mode).toBe("agent");
+  expect(audit).not.toHaveBeenCalled();
+});
+
 it("returns control to the agent when the controlling viewer stays disconnected for the grace period", async () => {
   const viewer = await openViewer(viewerA);
   const { lease } = (await take(viewerA)).body;
@@ -341,7 +362,7 @@ it("opens the configured consent profile with a cold-start deadline and audits t
   expect(opened.body).toMatchObject({
     configured: true,
     session: { profile: "owner-fixture", consent: true, control: { mode: "agent", isMe: false } },
-    personalProfile: { name: "owner-fixture", holder: null },
+    personalProfile: { name: "owner-fixture", backend: "linux", label: "Linux Chrome", holder: null },
   });
   expect(opened.body.session).not.toHaveProperty("cdpEndpoint");
   expect(timeout).toHaveBeenCalledWith(45_000);
@@ -359,7 +380,7 @@ it("uses the companion's task policy for explicit opens and board-only company d
   expect(available.body).toMatchObject({ session: { profile: "assigned-profile", consent: true }, personalProfile: { name: "assigned-profile" } });
   expect(posts()).toEqual([{ ...scope, policySelect: true, consent: true }]);
   session = null;
-  expect((await api.get(base)).body.personalProfile).toEqual({ name: "assigned-profile", holder: null });
+  expect((await api.get(base)).body.personalProfile).toEqual({ name: "assigned-profile", backend: "linux", label: "Linux Chrome", holder: null });
 
   const companyId = "33333333-3333-4333-8333-333333333333";
   const url = `/api/companies/${companyId}/task-browser/profiles`;
@@ -369,9 +390,45 @@ it("uses the companion's task policy for explicit opens and board-only company d
   expect((await editor.get(url)).body).toEqual({ profiles: [{ profile: "assigned-profile", chromeProfile: "Default", label: "Fixture user" }] });
 });
 
+it("projects the Tiny11 choice and the company-scoped holder or newly opened session", async () => {
+  const api = request(app(owner, scopedBrowser));
+  profileChoice = { profile: "tiny11", backend: "tiny11", label: "Tiny11 Chrome (fixture)" };
+  const backend = { backend: "tiny11", label: "Tiny11 Chrome", backendStatus: { state: "online", holder: "external" } };
+  listedSessions = [{ ...session, ...backend, profile: "tiny11", consent: true, issueId: foreignId }];
+  const available = await api.get(base);
+  expect(available.status).toBe(200);
+  expect(available.body.personalProfile).toEqual({
+    name: "tiny11", backend: "tiny11", label: profileChoice.label,
+    holder: { issueId: foreignId, identifier: "HOM-2", title: "Holder task", state: "ready", ...backend },
+  });
+  holderCompany = "foreign";
+  expect((await api.get(base)).body.personalProfile.holder).toBeNull();
+  listedSessions = null;
+  session = { ...session, ...backend, profile: "tiny11", consent: true };
+  const opened = await api.post(base).send({});
+  expect(opened.status).toBe(200);
+  const personalProfile = { name: "tiny11", backend: "tiny11", label: backend.label, holder: null };
+  expect(opened.body).toMatchObject({ session: backend, personalProfile });
+  expect((await api.get(base)).body).toMatchObject({ session: backend, personalProfile });
+});
+
+it("keeps the existing Linux consent session selected until it ends", async () => {
+  const api = request(app(owner, scopedBrowser));
+  profileChoice = { profile: "tiny11", backend: "tiny11", label: "Tiny11 Chrome" };
+  session = { ...session, profile: "owner-chrome", consent: true };
+  expect((await api.get(base)).body.personalProfile).toEqual({
+    name: "owner-chrome", backend: "linux", label: "Linux Chrome", holder: null,
+  });
+  expect(calls.map(call => call.path)).toEqual([`/v1/sessions?issueId=${issueId}&companyId=company`]);
+  session = null;
+  expect((await api.get(base)).body.personalProfile).toEqual({
+    name: "tiny11", backend: "tiny11", label: "Tiny11 Chrome", holder: null,
+  });
+});
+
 it.each([
   ["session_mode_conflict", 409, 409], ["automation_profile", 409, 409], ["consent_profile", 409, 409],
-  ["session_limit", 429, 429], ["service_stopping", 503, 503], ["forbidden_role", 403, 502],
+  ["session_limit", 429, 429], ["service_stopping", 503, 503], ["tiny11_unavailable", 503, 503], ["forbidden_role", 403, 502],
 ])("reports companion open error %s and never retries", async (code, upstreamStatus, expectedStatus) => {
   openingError = { status: upstreamStatus, code };
   const result = await request(app(owner, personalBrowser)).post(base).send({});
@@ -384,10 +441,10 @@ it.each([
 
 it("reports the other holder only when both the companion and database match the company", async () => {
   const test = request(app(owner, personalBrowser));
-  const holder = { issueId: foreignId, identifier: "HOM-2", title: "Holder task", state: "ready" };
+  const holder = { issueId: foreignId, identifier: "HOM-2", title: "Holder task", state: "ready", backend: "linux", label: null, backendStatus: null };
   const upstreamHolder = { ...session, issueId: foreignId, companyId: scope.companyId, profile: "owner-fixture", consent: true };
   listedSessions = [upstreamHolder];
-  expect((await test.get(base)).body.personalProfile).toEqual({ name: "owner-fixture", holder });
+  expect((await test.get(base)).body.personalProfile).toEqual({ name: "owner-fixture", backend: "linux", label: "Linux Chrome", holder });
   expect(calls.map(call => call.path)).toEqual([
     `/v1/sessions?issueId=${issueId}&companyId=company`, "/v1/sessions?companyId=company&profile=owner-fixture",
   ]);
