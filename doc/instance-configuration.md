@@ -42,6 +42,12 @@ policy reads refuse named opens. To revert, set `agentPolicySource` to `host`.
 See `docs/api/issues.md` and `docs/agents/ui-features.md` for the human-only API
 and viewer behavior.
 
+HOM-1219 lets the companion select the singleton `tiny11` consent profile through
+`GET /v1/profiles/personal`. Its `backend` and display label drive the entry in
+Paperclip. An older response with missing backend metadata uses Linux defaults.
+The companion and Tiny11 gateway own readiness and exclusive access. An offline
+Tiny11 open returns 503 without launching a Linux browser.
+
 ## Internal Connection Token Brokers
 
 Paperclip Cloud connector identities support `development`, `test`, `staging`,

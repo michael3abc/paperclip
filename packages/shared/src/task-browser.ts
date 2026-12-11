@@ -36,6 +36,10 @@ export function taskBrowserProfileKey(choice: TaskBrowserAgentProfile): string {
   return choice.chromeProfile ? `${choice.profile}/${choice.chromeProfile}` : choice.profile;
 }
 const taskBrowserStateSchema = z.enum(["starting", "ready", "closing", "closed"]);
+export const TASK_BROWSER_LINUX_LABEL = "Linux Chrome";
+export const taskBrowserTiny11ControlErrorCodeSchema = z.enum([
+  "tiny11_agent_active", "tiny11_lock_busy", "tiny11_unavailable",
+]);
 export const taskBrowserSessionSchema = z.object({
   id: z.string(),
   state: taskBrowserStateSchema,
@@ -49,8 +53,13 @@ export const taskBrowserSessionSchema = z.object({
   pageTitle: z.string().nullable(),
   profile: taskBrowserProfileNameSchema.nullable().default(null),
   consent: z.boolean().default(false),
+  backend: z.enum(["linux", "tiny11"]).default("linux"),
+  label: z.string().nullable().default(null),
+  backendStatus: z.object({
+    state: z.enum(["online", "offline"]), holder: z.enum(["none", "agent", "human", "external"]),
+  }).nullable().default(null),
 });
-export const taskBrowserHolderSchema = z.object({
+export const taskBrowserHolderSchema = taskBrowserSessionSchema.pick({ backend: true, label: true, backendStatus: true }).extend({
   issueId: z.string().uuid(),
   identifier: z.string().nullable(),
   title: z.string(),
@@ -62,6 +71,8 @@ export const taskBrowserStatusSchema = z.object({
   personalProfile: z.object({
     name: taskBrowserProfileNameSchema,
     holder: taskBrowserHolderSchema.nullable(),
+    label: z.string().default(TASK_BROWSER_LINUX_LABEL),
+    backend: taskBrowserSessionSchema.shape.backend,
   }).nullable().default(null),
 });
 export const taskBrowserViewerTicketSchema = z.object({ ticket: z.string(), wsPath: z.string(), expiresAt: z.string() });

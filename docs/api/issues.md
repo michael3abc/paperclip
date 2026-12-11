@@ -14,7 +14,7 @@ are `Cache-Control: no-store`; session company/task mismatches appear absent.
 
 | Method/path | Contract |
 | --- | --- |
-| `GET /api/issues/:id/browser-session` | `{configured, session, personalProfile}`. The session also exposes `profile` (nullable) and `consent` (boolean). `control` is `{mode,isMe,since,lease?}`; `lease` is present only for the controlling user while a viewer-bound take is current. `personalProfile` is null when disabled, otherwise `{name, holder}`. The nullable holder is another task with that profile in this company, projected as `{issueId, identifier, title, state}`. The current task's own session never becomes its holder. |
+| `GET /api/issues/:id/browser-session` | `{configured, session, personalProfile}`. The session also exposes `profile` (nullable) and `consent` (boolean). `control` is `{mode,isMe,since,lease?}`. `lease` is present only for the controlling user while a viewer-bound take is current. `personalProfile` is null when unavailable, otherwise `{name, label, backend, holder}`. The nullable holder is another task with that profile in this company. It includes `{issueId, identifier, title, state}` and the backend fields described below. |
 | `POST /api/issues/:id/browser-session` | Strict `{}`. Opens or reuses the task agent's first allowed consent profile, returns the status above, and audits `task_browser.open`. Before policy cutover it uses the deployment-configured profile. Returns 404 when no consent choice is available. A successful open leaves controller ownership as observed in the companion. |
 | `POST /api/issues/:id/browser-session/viewer-ticket` | Optional strict body `{viewerId?}` (16–64 of `A-Za-z0-9_-`, stable for one mounted viewer). Returns `{ticket,wsPath,expiresAt}` for the current ready session; memory-only ticket binds task/session/user/viewer, expires in 60 seconds and is consumed once. |
 | `POST /api/issues/:id/browser-session/control` | Strict `{mode:"human",viewerId}` or `{mode:"agent",lease?}`. Server supplies user identity. A take needs a connected viewer with that `viewerId` and is refused (409) while another person controls; it returns `{ok:true,lease}` and audits takeover. A release returns `{ok:true,released}`: only the current lease releases; a stale lease is a no-op. Without a lease it releases only control that no viewer holds. Audits only an actual release. |
@@ -43,6 +43,15 @@ With per-agent policy enabled, `profile_policy_unavailable` (503) means the
 companion couldn't obtain policy from Paperclip. `profile_not_configured` (404)
 means there is no allowed consent profile. The status and viewer endpoints can
 still attach to an existing consent session with the same viewer authorization.
+
+HOM-1219 adds `backend` (`linux` or `tiny11`) and `label` to sessions and
+holders, with defaults `linux` and null. `backendStatus` defaults to null.
+Tiny11 can report `{state, holder}` with state `online` or `offline` and holder
+`none`, `agent`, `human` or `external`. An existing consent session supplies
+the personal choice's label and backend when selected. Tiny11 open and control
+return 503 with `tiny11_unavailable` when offline. Control returns 409 with
+`tiny11_agent_active` or `tiny11_lock_busy` when the gateway refuses the take.
+Each refusal includes `details.code` and a user-facing message in `error`.
 
 `POST /api/issues/:id/task-browser-profile-authorization` accepts a strict
 `{challenge}` containing the 64-character hexadecimal digest returned by the

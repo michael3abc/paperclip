@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskBrowserStatus } from "@paperclipai/shared";
+import { ApiError } from "@/api/api-error";
 import { taskBrowserApi } from "@/api/task-browser";
 import { loadBrowserRfb } from "@/lib/task-browser-rfb";
 import { isKeyboardShortcutTextInputTarget } from "@/lib/keyboardShortcuts";
@@ -45,7 +46,8 @@ beforeEach(() => {
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   value = { configured: true, personalProfile: null, session: { id: "session-1", state: "ready", control: { mode: "agent", isMe: false, since: "now" },
-    takeoverRequest: { reason: "請登入", at: "now" }, createdAt: "now", pageTitle: "測試頁面", profile: null, consent: false } };
+    takeoverRequest: { reason: "請登入", at: "now" }, createdAt: "now", pageTitle: "測試頁面", profile: null, consent: false,
+    backend: "linux", label: null, backendStatus: null } };
   vi.mocked(taskBrowserApi.status).mockImplementation(async () => structuredClone(value));
   vi.mocked(taskBrowserApi.ticket).mockResolvedValue({ ticket: "one-use", wsPath: "/api/issues/task/browser-session/vnc?ticket=one-use", expiresAt: "later" });
   vi.mocked(loadBrowserRfb).mockResolvedValue(Rfb);
@@ -76,8 +78,8 @@ async function click(text: string) {
   await act(async () => button(text).click());
   await settle();
 }
-async function open() {
-  await mount(); await click("查看瀏覽器");
+async function open(label = "查看瀏覽器") {
+  await mount(); await click(label);
   expect(sockets).toHaveLength(1);
   await act(async () => sockets[0].dispatchEvent(new Event("connect")));
 }
@@ -142,6 +144,43 @@ it.each(["take", "status", "denied"])("does not replay a first click after %s fa
   }
   if (failure === "status") expect(document.body.querySelector("[role='alert']")?.textContent).toContain("無法取得瀏覽器狀態");
 });
+function setTiny11(backendStatus: NonNullable<NonNullable<TaskBrowserStatus["session"]>["backendStatus"]>) {
+  value.session = { ...value.session!, profile: "tiny11", consent: true, backend: "tiny11", label: "Tiny11 Chrome", backendStatus };
+  value.personalProfile = { name: "tiny11", backend: "tiny11", label: "Tiny11 Chrome", holder: null };
+}
+
+it.each([
+  ["tiny11_agent_active", 409, "Agent 正在操作 Tiny11 Chrome，請等它完成後再點一次畫面。"],
+  ["tiny11_lock_busy", 409, "Tiny11 Chrome 正由其他入口（桌面或本機工具）使用，現在無法接手。"],
+  ["tiny11_unavailable", 503, "Tiny11 Chrome 目前離線（VM 或接手服務未執行），不會改用其他瀏覽器。"],
+])("shows the server's %s message and suppresses the refused click", async (code, status, message) => {
+  setTiny11({ state: "online", holder: "none" });
+  await open("查看 Tiny11 Chrome");
+  vi.mocked(taskBrowserApi.take).mockRejectedValueOnce(new ApiError(message, status, { error: message, details: { code } }));
+  await press();
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.querySelector('[role="alert"]')?.textContent).toBe(message);
+  expect(sockets[0].viewOnly).toBe(true);
+  expect(sockets[0].inputs).toHaveLength(0);
+  expect(taskBrowserApi.open).not.toHaveBeenCalled();
+});
+
+it("shows Tiny11's offline state and the viewer's own connection failure", async () => {
+  setTiny11({ state: "offline", holder: "none" });
+  await open("查看 Tiny11 Chrome");
+  expect(document.body.textContent).toContain("Tiny11 Chrome 目前離線（VM 或接手服務未執行）。");
+  await press();
+  expect(taskBrowserApi.take).not.toHaveBeenCalled();
+  for (const [holder, text] of [["agent", "Agent 正在操作 Tiny11 Chrome。"], ["external", "Tiny11 Chrome 正由其他入口使用。"]] as const) {
+    setTiny11({ state: "online", holder });
+    await refetchStatus();
+    expect(document.body.textContent).toContain(text);
+  }
+  await act(async () => sockets[0].dispatchEvent(new Event("disconnect")));
+  expect(document.body.textContent).toContain("Tiny11 Chrome 畫面離線，正在重新連線…");
+  expect(taskBrowserApi.open).not.toHaveBeenCalled();
+});
+
 it("has no bottom control rows; a press on the screen is the only control", async () => {
   await open();
   const dialog = document.querySelector("[role='dialog']")!;
@@ -562,7 +601,7 @@ describe("side-panel tab content (HOM-1101)", () => {
     expect(sockets[0].disconnect).toHaveBeenCalled(); expect(container.textContent).toContain("瀏覽器已關閉");
   });
   it("shows the personal-profile error and opens only when the button is pressed", async () => {
-    value = { configured: true, personalProfile: { name: "owner-fixture", holder: null }, session: null };
+    value = { configured: true, personalProfile: { name: "owner-fixture", backend: "linux", label: "Linux Chrome", holder: null }, session: null };
     const onOpen = vi.fn();
     const openError = new Error("瀏覽器服務尚未支援從 Paperclip 開啟。");
     await renderPanel(true, null, { onOpen, openError });

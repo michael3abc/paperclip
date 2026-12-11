@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { Monitor } from "lucide-react";
-import type { TaskBrowserSession, TaskBrowserStatus } from "@paperclipai/shared";
+import { TASK_BROWSER_LINUX_LABEL, taskBrowserTiny11ControlErrorCodeSchema, type TaskBrowserSession, type TaskBrowserStatus } from "@paperclipai/shared";
+import { errorCodes } from "@/api/errors";
 import { taskBrowserApi } from "@/api/task-browser";
 import { usePageVisibility } from "@/lib/page-visibility";
 import { loadBrowserRfb, type BrowserRfb } from "@/lib/task-browser-rfb";
@@ -16,6 +17,10 @@ export type TaskBrowserStatusQuery = UseQueryResult<TaskBrowserStatus, Error>;
 
 export function isActiveTaskBrowserSession(session: TaskBrowserSession | null | undefined): session is TaskBrowserSession {
   return !!session && (session.state === "starting" || session.state === "ready");
+}
+
+function viewerLabel(status: TaskBrowserStatus | undefined) {
+  return status?.session?.label ?? (status?.session?.consent ? status.personalProfile?.label ?? TASK_BROWSER_LINUX_LABEL : "瀏覽器");
 }
 
 export function useOpenTaskBrowser(issueId: string, status: TaskBrowserStatusQuery) {
@@ -197,7 +202,7 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
   const [viewerId] = useState(newViewerId);
   const [attempt, setAttempt] = useState(0);
   const [connection, setConnection] = useState<"connecting" | "connected" | "failed">("connecting");
-  const [takeFailed, setTakeFailed] = useState(false);
+  const [takeError, setTakeError] = useState<{ sessionId: string; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [lease, setLease] = useState<string | null>(null);
   const [pasteNotice, setPasteNotice] = useState("");
@@ -221,7 +226,10 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
   const rfb = useRef<BrowserRfb | null>(null);
   const session = status.data?.session;
   const active = isActiveTaskBrowserSession(session);
-  const inputReady = enabled && connect && connection === "connected" && !status.error && !busy
+  const label = viewerLabel(status.data);
+  const tiny11 = session?.backend === "tiny11";
+  const backendStatus = tiny11 ? session.backendStatus : null;
+  const inputReady = enabled && connect && connection === "connected" && !status.error && !busy && backendStatus?.state !== "offline"
     && session?.state === "ready";
   const holding = !!lease && session?.control.mode === "human" && session.control.isMe && session.control.lease === lease;
   const canInput = inputReady && holding;
@@ -439,17 +447,24 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
   });
 
   async function takeControl(click: NonNullable<typeof firstClick>) {
-    if (operationPending.current) return;
-    operationPending.current = true; setFirstClick(null); setTakeFailed(false);
+    if (operationPending.current || !session) return;
+    operationPending.current = true; setFirstClick(null); setTakeError(null);
     if (rfb.current) rfb.current.viewOnly = true;
     setBusy(true);
     const started = episode.current;
-    const sessionId = session?.id;
+    const sessionId = session.id;
+    const genericError = "無法接手，請再點一次畫面。";
     try {
       let granted: string | undefined;
       try { granted = (await taskBrowserApi.take(issueId, viewerId)).lease; }
-      catch { if (episode.current === started) setTakeFailed(true); return; }
-      if (!granted) { setTakeFailed(true); return; }
+      catch (error) {
+        if (episode.current === started) {
+          const known = errorCodes(error).some(code => taskBrowserTiny11ControlErrorCodeSchema.safeParse(code).success);
+          setTakeError({ sessionId, message: known && error instanceof Error ? error.message : genericError });
+        }
+        return;
+      }
+      if (!granted) { setTakeError({ sessionId, message: genericError }); return; }
       if (episode.current !== started) { void releaseTaskBrowserLease(issueId, granted); return; }
       held.current = { issueId, lease: granted };
       leaseAt.current = Date.now();
@@ -463,20 +478,27 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
       }
     } finally { operationPending.current = false; setBusy(false); }
   }
-  const statusText = !active ? "瀏覽器已關閉。" : session.state === "starting" ? "瀏覽器啟動中。"
-    : !connect ? "已暫停連線；回到此分頁會重新連線。"
-      : connection === "connecting" ? "正在連線…" : connection === "failed" ? "連線中斷，正在重新連線…"
-        : busy ? "正在接手…"
-          : canInput ? "你正在操作；點畫面外或離開此面板會自動交回 Agent。"
-            : session.control.mode === "human" && !session.control.isMe ? "另一位使用者正在操作；目前僅供觀看。"
-              : canTakeOver ? (session.control.mode === "human" ? "你在其他畫面持有控制權；點擊畫面即可改在此操作。" : "點擊畫面即可接手操作。")
-                : "目前僅供觀看。";
+  let statusText = "目前僅供觀看。";
+  if (!active) statusText = `${label}已關閉。`;
+  else if (backendStatus?.state === "offline") statusText = `${label} 目前離線（VM 或接手服務未執行）。`;
+  else if (session.state === "starting") statusText = `${label}啟動中。`;
+  else if (!connect) statusText = "已暫停連線；回到此分頁會重新連線。";
+  else if (connection === "connecting") statusText = "正在連線…";
+  else if (connection === "failed") statusText = tiny11 ? `${label} 畫面離線，正在重新連線…` : "連線中斷，正在重新連線…";
+  else if (busy) statusText = "正在接手…";
+  else if (canInput) statusText = "你正在操作；點畫面外或離開此面板會自動交回 Agent。";
+  else if (session.control.mode === "human" && !session.control.isMe) statusText = "另一位使用者正在操作；目前僅供觀看。";
+  else if (backendStatus?.holder === "agent") statusText = `Agent 正在操作 ${label}。`;
+  else if (backendStatus?.holder === "external") statusText = `${label} 正由其他入口使用。`;
+  else if (backendStatus?.holder === "human" && session.control.mode !== "human") statusText = `有使用者正在操作 ${label}。`;
+  else if (canTakeOver) statusText = session.control.mode === "human"
+    ? "你在其他畫面持有控制權；點擊畫面即可改在此操作。" : "點擊畫面即可接手操作。";
   return <>
     {session?.takeoverRequest && <p className="text-sm font-medium">Agent 請你接手：{session.takeoverRequest.reason}</p>}
     <p role="status" className="text-sm text-muted-foreground">{statusText}</p>
     {status.error
       ? <p role="alert" className="text-sm text-destructive">無法取得瀏覽器狀態，已停止輸入；正在重試。</p>
-      : takeFailed && <p role="alert" className="text-sm text-destructive">無法接手，請再點一次畫面。</p>}
+      : takeError && takeError.sessionId === session?.id && <p role="alert" className="text-sm text-destructive">{takeError.message}</p>}
     {pasteNotice && <p role="status" className="text-sm text-muted-foreground">{pasteNotice}</p>}
     {canInput && <div className="relative hidden w-fit any-pointer-coarse:inline-flex">
       <Button variant="outline" type="button" className="h-11" onClick={() => mobileInput.current?.focus({ preventScroll: true })}>鍵盤</Button>
@@ -493,6 +515,7 @@ export function TaskBrowser({ issueId, enabled }: { issueId: string; enabled: bo
   const [open, setOpen] = useState(false);
   const status = useTaskBrowserStatus(issueId, enabled);
   const session = status.data?.session;
+  const label = viewerLabel(status.data);
   const active = isActiveTaskBrowserSession(session);
   async function refreshStatus() { await status.refetch(); }
   if (!enabled) return null;
@@ -502,13 +525,13 @@ export function TaskBrowser({ issueId, enabled }: { issueId: string; enabled: bo
   if (!active && !open) return null;
   return <div className="flex flex-col gap-2">
     <Button variant={session?.takeoverRequest ? "default" : "outline"} size="sm" onClick={() => setOpen(true)}>
-      <Monitor className="size-4" />{session?.takeoverRequest ? "Agent 請你接手 · 查看瀏覽器" : "查看瀏覽器"}
+      <Monitor className="size-4" />{session?.takeoverRequest && "Agent 請你接手 · "}{label === "瀏覽器" ? "查看瀏覽器" : `查看 ${label}`}
     </Button>
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="task-browser-dialog" aria-modal="true" data-task-browser-region="">
         <DialogHeader>
-          <DialogTitle>任務瀏覽器</DialogTitle>
-          <DialogDescription>{session?.pageTitle || "觀看 Agent 目前的瀏覽器；點擊畫面即可操作，關閉後自動交回 Agent。"}</DialogDescription>
+          <DialogTitle>{label === "瀏覽器" ? "任務瀏覽器" : label}</DialogTitle>
+          <DialogDescription>{session?.pageTitle || `觀看 Agent 目前的 ${label}，點擊畫面即可操作。關閉後自動交回 Agent。`}</DialogDescription>
         </DialogHeader>
         <TaskBrowserViewer issueId={issueId} enabled={enabled} status={status} connect={open} viewportClassName="task-browser-viewport" />
       </DialogContent>
@@ -521,10 +544,11 @@ export function TaskBrowser({ issueId, enabled }: { issueId: string; enabled: bo
  * away unmounts and disconnects the viewer; a hidden page also disconnects.
  * HOM-1173: a press anywhere outside this tab body returns control to the agent.
  */
-export function TaskBrowserTabContent({ issueId, enabled, expectedProfile, onOpen, opening = false, openError }: {
+export function TaskBrowserTabContent({ issueId, enabled, expectedProfile, expectedLabel, onOpen, opening = false, openError }: {
   issueId: string;
   enabled: boolean;
   expectedProfile?: string;
+  expectedLabel?: string;
   onOpen?: () => void;
   opening?: boolean;
   openError?: Error | null;
@@ -532,6 +556,8 @@ export function TaskBrowserTabContent({ issueId, enabled, expectedProfile, onOpe
   const status = useTaskBrowserStatus(issueId, enabled);
   const visibility = usePageVisibility();
   const session = status.data?.session;
+  const personalLabel = status.data?.personalProfile?.label ?? TASK_BROWSER_LINUX_LABEL;
+  const label = session?.label ?? (onOpen || expectedProfile ? personalLabel : viewerLabel(status.data));
   const notice = (text: string) => <p role="status" className="p-4 text-sm text-muted-foreground">{text}</p>;
   if (!enabled) return notice("此帳號無法使用任務瀏覽器。");
   if (!status.data || (onOpen && status.error && !isActiveTaskBrowserSession(session))) {
@@ -542,19 +568,21 @@ export function TaskBrowserTabContent({ issueId, enabled, expectedProfile, onOpe
       : notice("正在載入瀏覽器狀態…");
   }
   if (status.data.configured === false) return notice("任務瀏覽器未啟用。");
-  if (opening) return notice("Linux Chrome 啟動中…");
-  if (expectedProfile && session?.profile !== expectedProfile) return notice("此設定檔的瀏覽器工作階段已關閉。");
+  if (opening) return notice(`${label} 啟動中…`);
+  if (expectedProfile && session?.profile !== expectedProfile) {
+    return notice(expectedLabel ? `${expectedLabel} 工作階段已關閉。` : "此設定檔的瀏覽器工作階段已關閉。");
+  }
   if (onOpen && status.data.personalProfile) {
-    if (session && session.state === "closing") return notice("瀏覽器正在關閉。");
+    if (session && session.state === "closing") return notice(`${label}正在關閉。`);
     if (session && (!session.consent || session.profile !== status.data.personalProfile.name)) {
-      return notice("此任務已有其他瀏覽器工作階段。請關閉該瀏覽器後再開啟 Linux Chrome。");
+      return notice(`此任務已有其他瀏覽器工作階段。請關閉該瀏覽器後再開啟 ${personalLabel}。`);
     }
     if (!session) return <div className="flex flex-col items-start gap-2 p-4">
       {openError && <p role="alert" className="text-sm text-destructive">{openError.message}</p>}
-      <Button onClick={onOpen}>開啟 Linux Chrome</Button>
+      <Button onClick={onOpen}>開啟 {label}</Button>
     </div>;
   }
-  if (!isActiveTaskBrowserSession(session)) return notice("瀏覽器已關閉。");
+  if (!isActiveTaskBrowserSession(session)) return notice(`${label}已關閉。`);
   return <div className="flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-y-auto p-2" data-task-browser-region="">
     {session.pageTitle && <p className="truncate text-sm font-medium" title={session.pageTitle}>{session.pageTitle}</p>}
     <TaskBrowserViewer issueId={issueId} enabled={enabled} status={status} connect={visibility.visible}
