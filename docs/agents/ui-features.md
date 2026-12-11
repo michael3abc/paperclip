@@ -105,7 +105,7 @@ see it. The dialog and the tab share `TaskBrowserViewer` and one status query
   `KEYBOARD_SHORTCUT_TEXT_INPUT_SELECTOR`; keystrokes there never trigger task or
   inbox shortcuts, including while view-only.
 
-### Linux Chrome (HOM-1171)
+### Personal browser (HOM-1171)
 
 With the instance personal profile configured, **Linux Chrome** stays in the
 task and Agent Chat resource menu for eligible signed-in admins. It opens the
@@ -119,6 +119,18 @@ that task through its current viewer authorization and links to its
 `#task-browser` tab. The companion retains the current controller. Closing a
 tab disconnects the viewer. Closing the browser releases the session but keeps
 the named profile and its consent marker for the next open.
+
+HOM-1219 uses **Tiny11 Chrome** for the same menu item and saved tab when the
+companion selects the Tiny11 backend. An existing Linux consent session keeps
+its label until it ends. The viewer shows offline and lock holder state and
+explains a refused takeover. An offline Tiny11 viewer reconnects to its own
+session. The same viewer-bound lease and handback rules apply to both backends.
+
+HOM-1256: QEMU sends no cursor shape for the Tiny11 guest, so the Tiny11 viewer
+sets noVNC `showDotCursor`. A local dot follows the pointer in the same frame
+while the guest redraws. A visible guest cursor shape replaces the dot, and the
+drag capture overlay copies the current cursor. Linux viewers keep their existing
+cursor behavior. An open viewer gets the dot after a page reload.
 
 ### Per-agent Chrome profiles (HOM-1197)
 

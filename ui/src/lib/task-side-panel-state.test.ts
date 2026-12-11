@@ -20,6 +20,11 @@ import {
 describe("task side-panel persistence", () => {
   beforeEach(() => window.localStorage.clear());
 
+  it("changes the personal browser title without changing its saved identity or payload", () => {
+    const legacy = taskPanelTaskBrowserTab(true);
+    expect(taskPanelTaskBrowserTab(true, "Tiny11 Chrome")).toEqual({ ...legacy, label: "Tiny11 Chrome" });
+  });
+
   it("round-trips the singleton task-browser tab without session data and keeps the companion browser kind separate", () => {
     const tab = taskPanelTaskBrowserTab();
     expect(tab).toMatchObject({ id: "task-browser", label: "瀏覽器", contentMode: "full-bleed", payload: { kind: "task-browser" } });

@@ -1,35 +1,46 @@
 import { randomBytes } from "node:crypto";
 import { open } from "node:fs/promises";
 import { z } from "zod";
-import { taskBrowserProfileChoiceSchema, taskBrowserProfileNameSchema, type TaskBrowserSession } from "@paperclipai/shared";
+import {
+  TASK_BROWSER_LINUX_LABEL, taskBrowserProfileChoiceSchema, taskBrowserProfileNameSchema, taskBrowserSessionSchema,
+  taskBrowserTiny11ControlErrorCodeSchema, type TaskBrowserSession,
+} from "@paperclipai/shared";
 import { conflict, HttpError, notFound, tooManyRequests } from "../errors.js";
 
-const upstreamSession = z.object({
+const upstreamSession = taskBrowserSessionSchema.omit({ control: true }).extend({
   id: z.string().min(1), issueId: z.string(), companyId: z.string(),
-  state: z.enum(["starting", "ready", "closing", "closed"]),
   control: z.object({ mode: z.enum(["agent", "human"]), userId: z.string().optional(), since: z.string() }),
-  takeoverRequest: z.object({ reason: z.string(), at: z.string() }).nullable(),
-  createdAt: z.string(), pageTitle: z.string().nullable(),
-  profile: taskBrowserProfileNameSchema.nullable().default(null),
-  consent: z.boolean().default(false),
+});
+const upstreamPersonalProfile = taskBrowserSessionSchema.pick({ profile: true, label: true, backend: true }).extend({
+  profile: taskBrowserProfileNameSchema.nullable(),
 });
 const upstreamError = z.object({ error: z.string(), profile: taskBrowserProfileNameSchema.optional() });
+const tiny11ControlErrors = {
+  tiny11_agent_active: [409, "Agent 正在操作 Tiny11 Chrome，請等它完成後再點一次畫面。"],
+  tiny11_lock_busy: [409, "Tiny11 Chrome 正由其他入口（桌面或本機工具）使用，現在無法接手。"],
+  tiny11_unavailable: [503, "Tiny11 Chrome 目前離線（VM 或接手服務未執行），不會改用其他瀏覽器。"],
+} as const;
 const openErrors = {
-  profile_in_use: [409, "Linux Chrome 正在其他任務使用中。"],
-  session_mode_conflict: [409, "此任務已有其他瀏覽器工作階段。請關閉該瀏覽器後再開啟 Linux Chrome。"],
+  profile_in_use: [409, "此瀏覽器設定檔正在其他任務使用中。"],
+  session_mode_conflict: [409, "此任務已有其他瀏覽器工作階段。請先關閉該瀏覽器。"],
   automation_profile: [409, "這個設定檔已有自動化瀏覽器資料，無法以同意模式開啟。"],
   consent_profile: [409, "這個設定檔只能以同意模式開啟。"],
   session_closing: [409, "瀏覽器正在關閉，請稍後再開啟。"],
-  session_limit: [429, "Linux Chrome 工作階段已達上限。請關閉一個瀏覽器後再試。"],
+  session_limit: [429, "瀏覽器工作階段已達上限。請關閉一個瀏覽器後再試。"],
   service_stopping: [503, "瀏覽器服務正在停止，請稍後再試。"],
   forbidden_role: [403, "瀏覽器服務尚未支援從 Paperclip 開啟。"],
-  profile_not_configured: [404, "此任務的 agent 沒有可用的 Linux Chrome 設定檔。"],
-  profile_not_found: [404, "Linux Chrome 資料目錄已不存在。"],
+  profile_not_configured: [404, "此任務的 Agent 沒有可用的瀏覽器設定檔。"],
+  profile_not_found: [404, "瀏覽器設定檔資料目錄已不存在。"],
   chrome_profile_not_found: [404, "Chrome 使用者目錄已不存在。"],
   session_chrome_profile_conflict: [409, "此任務已開啟另一個 Chrome 使用者。請先關閉瀏覽器。"],
   agent_profile_not_configured: [503, "瀏覽器主機設定檔無法使用。"],
   profile_policy_unavailable: [503, "無法向 Paperclip 查詢此任務的瀏覽器設定檔。"],
+  tiny11_unavailable: tiny11ControlErrors.tiny11_unavailable,
 } as const;
+
+export function taskBrowserPersonalProfile(name: string, backend: TaskBrowserSession["backend"] = "linux", label?: string | null) {
+  return { name, backend, label: backend === "tiny11" ? label ?? "Tiny11 Chrome" : TASK_BROWSER_LINUX_LABEL };
+}
 type UpstreamSession = z.infer<typeof upstreamSession>;
 export type BrowserScope = { issueId: string; companyId: string };
 type Ticket = BrowserScope & { sessionId: string; userId: string; viewerId: string; expiresAt: number };
@@ -100,6 +111,7 @@ export class TaskBrowser {
     const token = await this.credentials();
     const opening = path === "/v1/sessions" && init.method === "POST";
     const profileLookup = path.startsWith("/v1/profiles/personal?");
+    const control = init.method === "POST" && /^\/v1\/sessions\/[^/]+\/control$/.test(path);
     const headers = new Headers(init.headers);
     headers.set("Authorization", `Bearer ${token}`);
     if (init.body) headers.set("Content-Type", "application/json");
@@ -118,6 +130,13 @@ export class TaskBrowser {
                 parsed.data.profile ? { profile: parsed.data.profile } : {}
               ) });
             }
+          }
+        } else if (control) {
+          const body = await response.json().catch(() => null);
+          const code = taskBrowserTiny11ControlErrorCodeSchema.safeParse(body?.error);
+          if (code.success) {
+            const [expectedStatus, message] = tiny11ControlErrors[code.data];
+            if (response.status === expectedStatus) throw new HttpError(expectedStatus, message, { code: code.data });
           }
         } else {
           await response.body?.cancel();
@@ -162,15 +181,16 @@ export class TaskBrowser {
     await response.body?.cancel();
   }
   async resolvePersonalProfile(scope: BrowserScope) {
-    if (!this.scopedProfiles) return this.personalProfile;
+    if (!this.scopedProfiles) return this.personalProfile ? taskBrowserPersonalProfile(this.personalProfile) : null;
     const response = await this.request(`/v1/profiles/personal?${new URLSearchParams(scope)}`);
-    const parsed = z.object({ profile: taskBrowserProfileNameSchema.nullable() }).safeParse(await response.json().catch(() => null));
-    if (!parsed.success) throw new HttpError(502, "Task browser returned an invalid Linux Chrome profile");
-    return parsed.data.profile;
+    const parsed = upstreamPersonalProfile.safeParse(await response.json().catch(() => null));
+    if (!parsed.success) throw new HttpError(502, "Task browser returned an invalid personal browser profile");
+    const { profile, backend, label } = parsed.data;
+    return profile ? taskBrowserPersonalProfile(profile, backend, label) : null;
   }
   async openPersonalProfile(scope: BrowserScope) {
     const profile = this.personalProfile;
-    if (!this.scopedProfiles && !profile) throw notFound("Linux Chrome is not configured");
+    if (!this.scopedProfiles && !profile) throw notFound("Personal browser profile is not configured");
     const response = await this.request("/v1/sessions", {
       method: "POST", body: JSON.stringify({ ...scope, ...(this.scopedProfiles ? { policySelect: true } : { profile }), consent: true }),
     });
@@ -178,7 +198,7 @@ export class TaskBrowser {
     if (!parsed.success || parsed.data.issueId !== scope.issueId || parsed.data.companyId !== scope.companyId
       || !parsed.data.profile || (!this.scopedProfiles && parsed.data.profile !== profile)
       || !parsed.data.consent || parsed.data.state !== "ready") {
-      throw new HttpError(502, "Task browser returned an invalid Linux Chrome session");
+      throw new HttpError(502, "Task browser returned an invalid personal browser session");
     }
     return { ...parsed.data, profile: parsed.data.profile };
   }
@@ -189,7 +209,8 @@ export class TaskBrowser {
       control: { mode: session.control.mode, isMe, since: session.control.since,
         ...(isMe && binding?.userId === userId ? { lease: binding.lease } : {}) },
       takeoverRequest: session.takeoverRequest, createdAt: session.createdAt, pageTitle: session.pageTitle,
-      profile: session.profile, consent: session.consent };
+      profile: session.profile, consent: session.consent,
+      backend: session.backend, label: session.label, backendStatus: session.backendStatus };
   }
   async readySession(scope: BrowserScope) {
     const session = await this.session(scope);
@@ -318,6 +339,8 @@ export class TaskBrowser {
       if (!this.live(binding)) throw conflict("Connect this browser viewer before taking control");
       try { await this.setControl(id, { mode: "human", userId }); }
       catch (error) {
+        const details = error instanceof HttpError ? error.details as { code?: string } | undefined : undefined;
+        if (taskBrowserTiny11ControlErrorCodeSchema.safeParse(details?.code).success) throw error;
         // Unknown outcome. A previous episode of this user stays current; otherwise
         // control may now be human without any viewer, so schedule its return.
         if (!this.bindings.has(id) && !this.timers.has(id)) this.scheduleRelease(id, null);

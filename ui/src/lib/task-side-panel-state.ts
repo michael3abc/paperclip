@@ -1,4 +1,4 @@
-import type { WorkspaceFileSelector } from "@paperclipai/shared";
+import { TASK_BROWSER_LINUX_LABEL, type WorkspaceFileSelector } from "@paperclipai/shared";
 import type { SidePanelTabRecord, SidePanelTabsState } from "@/components/side-panel";
 
 const STORAGE_VERSION = 1;
@@ -322,11 +322,11 @@ export function taskPanelBrowserTab(browserId: string): SidePanelTabRecord<TaskS
   return { id: `browser:${browserId}`, type: "browser", label: "Browser", closable: true, contentMode: "full-bleed", payload: { kind: "browser", browserId } };
 }
 
-/** The Linux task browser (HOM-1057 viewer, HOM-1101 tab): a singleton that stores no session, URL or ticket. */
+/** The task browser (HOM-1057 viewer, HOM-1101 tab): a singleton that stores no session, URL or ticket. */
 export const TASK_BROWSER_TAB_ID = "task-browser";
 export const TASK_BROWSER_TAB_HASH = "#task-browser";
-export function taskPanelTaskBrowserTab(personal = false): SidePanelTabRecord<TaskSidePanelTabPayload> {
-  return { id: TASK_BROWSER_TAB_ID, type: "task-browser", label: personal ? "Linux Chrome" : "瀏覽器", closable: true,
+export function taskPanelTaskBrowserTab(personal = false, label = personal ? TASK_BROWSER_LINUX_LABEL : "瀏覽器"): SidePanelTabRecord<TaskSidePanelTabPayload> {
+  return { id: TASK_BROWSER_TAB_ID, type: "task-browser", label, closable: true,
     contentMode: "full-bleed", payload: personal ? { kind: "task-browser", personal: true } : { kind: "task-browser" } };
 }
 
