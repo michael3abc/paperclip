@@ -17,7 +17,7 @@ vi.mock("@/lib/page-visibility", () => ({ usePageVisibility: () => ({ visible: p
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 class Rfb extends EventTarget {
-  viewOnly = false; scaleViewport = false; resizeSession = true;
+  viewOnly = false; scaleViewport = false; resizeSession = true; showDotCursor = false;
   disconnect = vi.fn();
   readonly canvas = document.createElement("canvas");
   inputs: Array<{ type: string; x: number; y: number }> = [];
@@ -243,7 +243,15 @@ it("highlights the agent's request and starts view-only and fitted to the viewpo
   await open(); const socket = sockets[0];
   expect(document.body.textContent).toContain("Agent 請你接手");
   expect(socket.viewOnly).toBe(true); expect(socket.scaleViewport).toBe(true); expect(socket.resizeSession).toBe(false);
+  expect(socket.showDotCursor).toBe(false);
   expect(socket.url).toMatch(/^ws.*\/api\/issues\/task\/browser-session\/vnc\?ticket=one-use$/);
+});
+it("shows a local dot cursor on Tiny11 before and while this viewer holds control (HOM-1256)", async () => {
+  setTiny11({ state: "online", holder: "none" });
+  await open("查看 Tiny11 Chrome");
+  expect(sockets).toHaveLength(1); expect(sockets[0].showDotCursor).toBe(true);
+  await press(); expect(sockets[0].viewOnly).toBe(false); expect(sockets[0].showDotCursor).toBe(true);
+  expect(sockets).toHaveLength(1);
 });
 it("returns control once when the user presses outside the viewer region, but not inside it", async () => {
   await open(); await press();
