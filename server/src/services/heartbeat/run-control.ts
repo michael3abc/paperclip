@@ -1,9 +1,15 @@
-import { writeDeferredExecutionWait } from "../deferred-execution-wait.js";
+import { PersistedExecutionWaitRefusal, writeDeferredExecutionWait } from "../deferred-execution-wait.js";
 import type { DeferredReceiptRecoveryOptions } from "../deferred-execution-notifications.js";
 import { observeStoppedWorkspaceRecovery } from "../workspace-recovery.js";
 import { notifyScheduledRetryCancellation } from "../scheduled-retry-cancellation-notifications.js";
 import { notifyChatInboundWakeNotices } from "../chat-inbound-wake-notice-notifications.js";
-import { resumeDeferredChatWake } from "../durable-chat-wakeup.js";
+import {
+  clearDeferredChatWakeRetry,
+  deferredChatWakeDeclineForError,
+  DEFERRED_CHAT_WAKE_RETRY_KEY,
+  recordDeferredChatWakeDecline,
+  resumeDeferredChatWake,
+} from "../durable-chat-wakeup.js";
 import { notifyEnvironmentCleanup } from "../environment-cleanup-notifications.js";
 import { readNativeStopExecutionEvidence } from "./native-stop-evidence-read.js";
 import { LEASE_RELEASE_DEFERRAL_KEY, nativeRunNeverLaunchedRunner, readLeaseReleaseDeferral,
@@ -1061,6 +1067,40 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
     }
   }
 
+  async function resumeInboundChatAfterSuccess(companyId: string, issueId: string) {
+    const wakes = await db.select({ id: agentWakeupRequests.id, agentId: agentWakeupRequests.agentId,
+      payload: agentWakeupRequests.payload }).from(agentWakeupRequests)
+      .innerJoin(issues, and(eq(issues.companyId, companyId), sql`${issues.id}::text = ${issueId}`,
+        eq(issues.assigneeAgentId, agentWakeupRequests.agentId)))
+      .where(and(eq(agentWakeupRequests.companyId, companyId),
+        eq(agentWakeupRequests.status, "deferred_issue_execution"), isNull(agentWakeupRequests.runId),
+        isNull(issues.executionRunId), isNull(issues.checkoutRunId),
+        sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+        sql`${agentWakeupRequests.idempotencyKey} like 'chat-inbound:%'`,
+        sql`coalesce((${agentWakeupRequests.payload} #>> ${`{${DEFERRED_CHAT_WAKE_RETRY_KEY},nextAttemptAt}`})::timestamptz <= now(), true)`,
+        sql`not exists (select 1 from heartbeat_runs live_run
+          where live_run.company_id = ${companyId}
+            and (live_run.native_issue_id = ${issues.id} or live_run.context_snapshot->>'issueId' = ${issueId})
+            and live_run.status in ('queued', 'running', 'scheduled_retry'))`))
+      .orderBy(asc(agentWakeupRequests.requestedAt), asc(agentWakeupRequests.id)).limit(50);
+    for (const wake of wakes) {
+      const scope = { companyId, issueId, agentId: wake.agentId, requestId: wake.id };
+      try {
+        const decline = await resumeDeferredChatWake(db, { ...scope, recoverySweep: true })
+          .catch(err => err instanceof PersistedExecutionWaitRefusal ? undefined : deferredChatWakeDeclineForError(err));
+        if (decline) {
+          const recorded = await recordDeferredChatWakeDecline(db, scope, decline);
+          if (recorded) logger.warn({ requestId: wake.id, reason: recorded.reason, outcome: recorded.outcome },
+            "saved chat source could not resume after successful execution");
+        } else if (wake.payload?.[DEFERRED_CHAT_WAKE_RETRY_KEY]) {
+          await clearDeferredChatWakeRetry(db, scope);
+        }
+      } catch (err) {
+        logger.warn({ err, requestId: wake.id }, "saved chat source could not record its resume outcome");
+      }
+    }
+  }
+
   async function releaseIssueExecutionAndPromote(
     run: Pick<typeof heartbeatRuns.$inferSelect, "id" | "companyId">,
     options: { suppressImmediateRecovery?: boolean; resumeStrandedQueue?: boolean; deferredPostCommitEffects?: WakeQueuePostCommitEffect[] } = {},
@@ -1106,6 +1146,11 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
         await wakeReleasedCaseHandoff(db, { runId: completed.id, issueId });
       }
       if (completed?.status === "succeeded" && issueId) {
+        // The release transaction has committed. The inbound owner rechecks
+        // source authority and ordinary admission before using the receipt.
+        await resumeInboundChatAfterSuccess(run.companyId, issueId).catch(err => {
+          logger.warn({ err, runId: run.id }, "saved chat wake could not resume after successful execution");
+        });
         await settleSlackConversation(db, run.companyId, issueId).catch((err) => {
           logger.warn({ err, runId: run.id }, "Slack conversation settlement deferred to reconciliation");
         });
