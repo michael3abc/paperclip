@@ -102,9 +102,33 @@ const SETUP_FAILURE_NOTICES: Record<string, StrandedRecoveryNoticeSeed> = {
     nextAction: "Check that the remote Runner received the update for this release, then retry the task.",
     tone: "danger",
   },
+  binding_not_allowed: {
+    title: "Secret not allowed by the low-trust boundary",
+    body: "This task runs under a low-trust boundary, and its agent, project, routine or environment settings use a secret "
+      + "that the boundary does not allow, so the agent was not started. Running it again with the same settings is refused again.",
+    nextAction: "Remove that secret from the settings, allow it in the low-trust boundary, or change the trust preset, then retry the task.",
+    tone: "danger",
+  },
 };
 
 export const NO_RUNNING_EXECUTION_NOTICE_TITLE = "Task could not continue";
+
+export function buildLowTrustBindingNotice(sourceRun: { id: string; status: string }): StrandedRecoveryEscalationNotice {
+  const seed = SETUP_FAILURE_NOTICES.binding_not_allowed!;
+  return {
+    body: [seed.body, seed.nextAction].join(" "),
+    presentation: systemNoticePresentation({ tone: seed.tone, title: seed.title }),
+    metadata: {
+      version: 1,
+      recoveryResponsibility: "user",
+      sourceRunId: sourceRun.id,
+      sections: [{ title: "Run evidence", rows: [
+        runLinkRow("Source run", sourceRun),
+        keyValueRow("Failure code", "binding_not_allowed"),
+      ] }],
+    },
+  };
+}
 
 export type StrandedWorkspaceProviderFailureInput =
   | WorkspaceProviderFailureSummary
@@ -468,7 +492,7 @@ export function buildStrandedRecoveryEscalationNotice(input: {
     metadata: {
       version: 1,
       recoveryResponsibility: input.recoveryCause === "configuration_incomplete" ||
-        ["provider_quota", "claude_auth_required", "acpx_auth_required"].includes(input.sourceRun?.errorCode ?? "")
+        ["provider_quota", "claude_auth_required", "acpx_auth_required", "binding_not_allowed"].includes(input.sourceRun?.errorCode ?? "")
         ? "user" : "system",
       sourceRunId: input.sourceRun?.id ?? null,
       sections,

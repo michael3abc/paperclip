@@ -2714,7 +2714,7 @@ export function AgentConfigForm(props: AgentConfigFormProps) {
                     className={inputClass}
                   />
                 </Field>
-              )) : !isBridgeMain ? (
+              )) : !isBridgeMain && !isExternalRunner ? (
                 <Field label="Max concurrent runs" hint={help.maxConcurrentRuns}>
                   <DraftNumberInput
                     value={eff(

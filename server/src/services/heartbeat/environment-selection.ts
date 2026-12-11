@@ -112,7 +112,8 @@ function readNonEmptyString(value: unknown): string | null {
 
 export async function selectHeartbeatEnvironment(db: Db, input: HeartbeatEnvironmentSelectionInput) {
   const { run, agent } = input;
-  const { issueRef, issueContext, issueId, context, executionProjectId, workspaceProjectContext, boundSourceWorkspace, hasSelectedWorkspaceSource, taskWorkspaceIntent, responsibleUserId } = input.task;
+  const { issueRef, issueContext, issueId, context, executionProjectId, workspaceProjectContext, boundSourceWorkspace, hasSelectedWorkspaceSource, responsibleUserId } = input.task;
+  let taskWorkspaceIntent = input.task.taskWorkspaceIntent;
   const {
     trustPreset, requestedExecutionWorkspaceMode, isolatedWorkspacesEnabled: runtimeWorkspaceSelectionEnabled,
     projectExecutionWorkspacePolicy, issueExecutionWorkspaceSettings,
@@ -139,7 +140,7 @@ export async function selectHeartbeatEnvironment(db: Db, input: HeartbeatEnviron
     providerApiPlacement ? null : persistedNativeExecutionInput?.binding.executionWorkspaceId ?? null;
   const fresh = input.task.freshWorkspace?.mode === "fresh_isolated_workspace";
   const explicitSessionOnly = issueExecutionWorkspaceSettings?.sessionOnly === true && !persistedNativeExecutionInput;
-  const requestedExecutionWorkspaceId = controllerOnly || explicitSessionOnly ? null :
+  let requestedExecutionWorkspaceId = controllerOnly || explicitSessionOnly ? null :
     persistedNativeExecutionWorkspaceId ??
     readNonEmptyString(issueRef?.executionWorkspaceId);
   let existingExecutionWorkspace = requestedExecutionWorkspaceId
@@ -177,7 +178,20 @@ export async function selectHeartbeatEnvironment(db: Db, input: HeartbeatEnviron
         workspaceId: existingExecutionWorkspace.id, issue: boundIssue, actor, expectedGeneration: reopened.generation,
       });
     }
-    existingExecutionWorkspace = await executionWorkspacesSvc.getStoredById(agent.companyId, existingExecutionWorkspace.id);
+    if (!reopened.reopened && reopened.detached) {
+      const detachedWorkspaceId = existingExecutionWorkspace.id;
+      existingExecutionWorkspace = null;
+      requestedExecutionWorkspaceId = null;
+      if (issueRef) {
+        issueRef.executionWorkspaceId = null;
+        issueRef.executionWorkspacePreference = null;
+      }
+      if (taskWorkspaceIntent?.selection.kind === "existing" && taskWorkspaceIntent.selection.workspaceId === detachedWorkspaceId) {
+        taskWorkspaceIntent = null;
+      }
+    } else {
+      existingExecutionWorkspace = await executionWorkspacesSvc.getStoredById(agent.companyId, existingExecutionWorkspace.id);
+    }
   }
   let retainedDirectory = input.task.freshWorkspace?.mode === "reuse_current_workspace" ? input.task.freshWorkspace : null;
   let retainedWorkspace = input.task.freshWorkspace?.mode === "resume_stopped_native_workspace"

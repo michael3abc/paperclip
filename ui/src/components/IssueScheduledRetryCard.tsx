@@ -45,7 +45,9 @@ export function IssueScheduledRetryCard({
       </InlineBanner>
     );
   }
-  if (scheduledRetry.scheduledRetryReason === "environment_provider_wait") return null;
+  if (scheduledRetry.scheduledRetryReason === "environment_provider_wait"
+    || scheduledRetry.scheduledRetryReason === "runtime_update_wait"
+    || scheduledRetry.scheduledRetryReason === "runner_revision_wait") return null;
 
   const continuation = isContinuationReason(scheduledRetry.scheduledRetryReason);
   const dueAtIso = scheduledRetry.scheduledRetryAt

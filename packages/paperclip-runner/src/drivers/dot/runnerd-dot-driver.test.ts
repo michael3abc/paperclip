@@ -201,8 +201,11 @@ it.each(["local", "local pending finish", "custom local directory", "external la
     action, input: args, digest: externalOperationDigest(action, args),
   });
   try {
-    await session.startTurn({ message: { role: "user", text: message } });
-    await vi.waitFor(() => expect(dispatches[0]).toMatchObject({ payload: { text: message } }), { timeout: 10000 });
+    const credentialLine = "Authorization: Bearer synthetic-provider-secret";
+    const prompt = longPayload ? message + "\n" + credentialLine : message;
+    await session.startTurn({ message: { role: "user", text: prompt } });
+    const expectedText = longPayload ? message + "\nAuthorization: Bearer [REDACTED]" : message;
+    await vi.waitFor(() => expect(dispatches[0]).toMatchObject({ payload: { text: expectedText } }), { timeout: 10000 });
     if (longPayload) expect(dispatches[0]).toMatchObject({ payload: { instructions: expect.stringContaining("INSTRUCTIONS-TAIL") } });
     await send!(operation("accept", {}));
     const call = operation("tool", { name: "synthetic_counter", arguments: {} });

@@ -92,6 +92,8 @@ legacy predecessor's stale checkout. Active or unrelated claims still gate promo
 Sandbox provider outages keep one probe per environment and retry with backoff
 up to 30 minutes between attempts. The fifth consecutive failure posts one
 notice with the saved retry time. See `docs/agents/execution-semantics.md`.
+Low-trust secret binding denial is deterministic. Record one notice per task
+and failure code without creating a recovery action or changing task state.
 Scheduled disposition-repair supersession proofs cover slots 2 through the saved
 episode's 2/5-attempt limit and bind the immediately preceding source slot.
 

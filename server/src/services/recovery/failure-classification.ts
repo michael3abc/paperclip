@@ -126,6 +126,7 @@ export const DETERMINISTIC_RUN_FAILURE_CODES: ReadonlySet<string> = new Set<stri
   "low_trust_boundary_mismatch",
   "low_trust_requires_sandbox_environment",
   "low_trust_runtime_services_denied",
+  "binding_not_allowed",
   ...TRUST_PRESET_DENY_REASONS,
   // ccpocket adapter 0.5.0 deterministic codes.
   "worktree_unavailable",

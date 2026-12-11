@@ -233,6 +233,29 @@ describe("durable Dot Runner integration", () => {
       await f.broker.revoke(f.company.id, f.agent.id, f.userId);
       await expect(f.broker.read(f.principal, assignment.id)).rejects.toThrow();
     } finally { await f.events.stop(); }
+  });
+
+  it.each(["paperclip", "dot_conversation"] as const)("labels a current %s assignment before Dot accepts it", async requestOrigin => {
+    const f = await fixture(), { run, assignment } = await offeredWork(f);
+    const originId = requestOrigin === "dot_conversation"
+      ? `dot-intake:${f.snapshot.bindingId}:${f.snapshot.bindingGeneration}:${randomUUID()}`
+      : undefined;
+    const [task] = await db.insert(issues).values({ companyId: f.company.id, title: "Current assignment",
+      assigneeAgentId: f.agent.id, executionRunId: run.id, status: "in_progress", originId }).returning();
+    await db.update(heartbeatRuns).set({ status: "running", runtimeMode: "native", nativeIssueId: task!.id,
+      nativeSessionId: assignment.normalizedSessionId }).where(eq(heartbeatRuns.id, run.id));
+    await db.insert(nativeRunFinalizations).values({ runId: run.id, companyId: f.company.id, issueId: task!.id,
+      phase: "observed", controllerGeneration: assignment.controllerGeneration, leaseExpiresAt: new Date(Date.now() + 60_000) });
+    try {
+      const work = await f.broker.read(f.principal, assignment.id);
+      expect(work).toMatchObject({ status: "offered", requestOrigin,
+        assignmentInstructions: requestOrigin === "paperclip"
+          ? expect.stringContaining("Accepting an offer starts work on the current assignment")
+          : expect.stringContaining("request from your Dot conversation"),
+      });
+      await db.update(issues).set({ assigneeAgentId: null }).where(eq(issues.id, task!.id));
+      await expect(f.broker.read(f.principal, assignment.id)).rejects.toThrow("execution authority");
+    } finally { await f.events.unsubscribe(f.principal, f.subscription); await f.events.stop(); }
   }, 30000);
 
   function gateway(oauth: ReturnType<typeof createPublicMcpOAuth>, actor: Request["actor"]) {
@@ -1276,11 +1299,16 @@ describe("durable Dot Runner integration", () => {
       const [contract] = await db.select().from(completionContracts).where(eq(completionContracts.id, boundRun!.completionContractId!));
       const runtimeContext = nativeRuntimeContextFixture();
       const agentInstructions = "Use Paperclip tools to save the report.";
-      await writeFile(join(root, "AGENTS.md"), provider === "openai_dot" ? `${agentInstructions}\n`.repeat(130) : agentInstructions);
+      const lastInstruction = "File the report on the current task.";
+      const longInstructions = `${agentInstructions}\n`.repeat(130) + lastInstruction;
+      await writeFile(join(root, "AGENTS.md"), provider === "openai_dot" ? longInstructions : agentInstructions);
+      const taskPrompt = provider === "openai_dot"
+        ? `${"Earlier synthetic context. ".repeat(180)}\n\n${issue!.description}`
+        : issue!.description!;
       runtimeContext.instructions.bundle.rootPath = root;
       runtimeContext.aggregateDigest = canonicalNativeRuntimeContextDigest(runtimeContext);
       const execution = buildNativeExecutionInput({ companyId: f.company.id, agentId: f.agent.id, runId: run!.id, issue: issue!,
-        taskPrompt: issue!.description!, normalizedSessionId: prepared.normalizedSessionId, provider, dotBinding: f.snapshot,
+        taskPrompt, normalizedSessionId: prepared.normalizedSessionId, provider, dotBinding: f.snapshot,
         workspace: { id: randomUUID(), cwd: root, repoUrl: null, repoRef: null, branchName: null }, runtimeContext,
         completionContract: { id: contract!.id, sha256: contract!.canonicalSha256,
           schemaVersion: contract!.schemaVersion, contract: contract!.contractJson as unknown as StrictCompletionContractInput } });
@@ -1329,6 +1357,8 @@ describe("durable Dot Runner integration", () => {
           expect(instructions.length).toBeGreaterThan(4096);
           expect(instructions).not.toContain("…[truncated]");
           expect(work).toMatchObject({
+            instructions: expect.stringContaining(lastInstruction),
+            text: expect.stringContaining(issue!.description!),
             completionInstructions: expect.stringMatching(/paperclip_dot_tool.*paperclip_finish.*paperclip_block.*paperclip_dot_finish/),
           });
           expect(work.completionInstructions).not.toContain("…[truncated]");
@@ -1538,7 +1568,10 @@ describe("durable Dot Runner integration", () => {
           phase: "workspace_finalize", status: "succeeded", exitCode: 0, cwd: root, finishedAt: new Date() });
         await finalizeNativeRun({ db, runId: run!.id, workspaceFinalizeStatus: "succeeded" });
         await finalizeNativeRun({ db, runId: run!.id, workspaceFinalizeStatus: "succeeded" });
-        expect(await db.select().from(nativeRunResults).where(eq(nativeRunResults.runId, run!.id))).toHaveLength(1);
+        expect(await db.select().from(nativeRunResults).where(eq(nativeRunResults.runId, run!.id)))
+          .toMatchObject([{ resultJson: {
+            result: { summary: result.summary }, terminal: { runTerminalState: "succeeded" },
+          } }]);
         expect((await db.select().from(issues).where(eq(issues.id, issue!.id)))[0]?.status).toBe("done");
         expect(await db.select().from(dotRunnerOperations).where(eq(dotRunnerOperations.requestId, writeId))).toHaveLength(1);
         expect(startupOutcome).toMatchObject({ exitCode: 0, model: null, nativeFinalization: { providerSessionId: null, driverKind: provider === "grok_bot" ? "grok_bot_mcp" : "openai_dot_mcp" } });

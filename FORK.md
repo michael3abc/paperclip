@@ -40,6 +40,8 @@ cache keys include company and source, without local fallback. See doc/DEVELOPIN
 Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `cd12dda9ba957c63898cc30af87259dce677e726` (2026-12-08 integration branch only). Previous sync base: `52a1dfb598`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
 
+2026-12-12 HOM-1287 accumulates main `95e8a35c10` (+5) and fixed upstream `cab3913ebb` (+58) on HOM-1209 `d8494a24ae`. The DB tree and 537-entry journal are inherited. [Decisions and verification](/HOM/issues/HOM-1287#document-sync-decisions).
+
 2026-12-11 HOM-1209 accumulates main `faff84615d` (+18) and upstream `99d445b0c3` (+23) on HOM-1177 `bbe726082d`, keeps upstream 0523 and moves byte-identical fork migrations to 0524–0538. The sync branch remains off main and undeployed. [Decisions and verification](/HOM/issues/HOM-1209#document-sync-decisions).
 The #24453 test checks the full authoritative PRP assignment and separate `completionInstructions`. Local Dot and Grok passed with the release Runner. Fixed upstream failed the new fixture count with 34 of 130 copies.
 
