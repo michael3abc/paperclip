@@ -61,7 +61,6 @@ import { reportRunFailure } from "../run-failure-report.js";
 import { RepositoryCatalogUnavailableError } from "../repository-catalog-unavailable-error.js";
 import { issueService } from "../issues.js";
 import { createDurableChatWakeupRequest, registerDeferredChatWakeOwner } from "../durable-chat-wakeup.js";
-import { queueIssueAssignmentWakeup } from "../issue-assignment-wakeup.js";
 import { EXTERNAL_CHAT_MESSAGE_WAKE_MUTATION, EXTERNAL_CHAT_MESSAGE_WAKE_REASON } from "../queued-comment-delivery.js";
 import { createPostgresWakeQueueAdapter } from "../../modules/wake-queue/adapters/postgres.js";
 import { createReleaseIssueExecution } from "../../modules/wake-queue/application/use-cases.js";
@@ -744,7 +743,7 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     expect(f.deps.finalizeAgentStatus).not.toHaveBeenCalled();
   });
 
-  it.each(["legacy", "native"] as const)("reauthorizes a deferred inbound wake during %s success release", async runtimeMode => {
+  it.each(["legacy", "native"] as const)("promotes deferred inbound input during %s success release", async runtimeMode => {
     const f = await fixture({ runtimeMode, runtimeModeResolvedAt: new Date() });
     const companyId = f.run.companyId;
     const agentId = f.agent.id;
@@ -753,15 +752,14 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     const actorId = "local-board";
     const [comment] = await db.insert(issueComments).values({ companyId, issueId: issue.id, authorType: "user",
       authorUserId: actorId, body: "Please continue with this follow-up." }).returning();
-    const authorize = vi.fn(async (tx: Db) => {
-      const [task] = await tx.select().from(issues).where(eq(issues.id, issue.id));
-      expect(task).toMatchObject({ executionRunId: null, checkoutRunId: null, assigneeAgentId: agentId });
-    });
     const request = createDurableChatWakeupRequest({ id: randomUUID(), companyId, agentId, issueId: issue.id,
       commentId: comment.id, requestedAt: comment.createdAt, requestedByActorType: "user",
-      requestedByActorId: actorId, resumeDeferred: true, authorize });
+      requestedByActorId: actorId, authorize: async () => {} });
+    const conversationId = randomUUID();
     const [wake] = await db.insert(agentWakeupRequests).values({ id: request.id, companyId, agentId, source: "assignment",
-      status: "deferred_issue_execution", payload: withQueuedCommentIdsInWakePayload({ issueId: issue.id }, [comment.id]),
+      reason: EXTERNAL_CHAT_MESSAGE_WAKE_REASON, status: "deferred_issue_execution",
+      payload: withQueuedCommentIdsInWakePayload({ issueId: issue.id, mutation: EXTERNAL_CHAT_MESSAGE_WAKE_MUTATION,
+        _paperclipWakeContext: { source: "chat:github", chatConversationId: conversationId } }, [comment.id]),
       idempotencyKey: request.idempotencyKey, requestedByActorType: "user", requestedByActorId: actorId }).returning();
     const [run] = await db.update(heartbeatRuns).set({ contextSnapshot: { issueId: issue.id },
       nativeIssueId: runtimeMode === "native" ? issue.id : null }).where(eq(heartbeatRuns.id, f.run.id)).returning();
@@ -778,26 +776,19 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     } });
     const control = createHeartbeatRunControl(db, { ...controlCallbacks(db), wakeQueue: { releaseIssueExecution: release } });
     f.deps.releaseIssueExecutionAndPromote.mockImplementation(control.releaseIssueExecutionAndPromote);
-    const heartbeat = heartbeatService(db, { runStartHandover: { isYielding: () => true, refreshIfStale: async () => {} } });
-    const owner = vi.fn(async () => {
-      const [pending] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
-      expect(pending).toMatchObject({ status: "deferred_issue_execution", runId: null });
-      await queueIssueAssignmentWakeup({ heartbeat, issue, reason: EXTERNAL_CHAT_MESSAGE_WAKE_REASON,
-        mutation: EXTERNAL_CHAT_MESSAGE_WAKE_MUTATION,
-        contextSource: "chat:github", requestedByActorType: "user", requestedByActorId: actorId,
-        responsibleUserId: actorId, wakeCommentId: comment.id, durableChatRequest: request, rethrowOnError: true });
-    });
+    const owner = vi.fn();
     onTestFinished(registerDeferredChatWakeOwner(db, owner));
 
     await f.completion.completeRun(f.input);
 
     expect(await read(run.id)).toMatchObject({ status: "succeeded", runtimeMode });
-    expect(owner).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ companyId, agentId, issueId: issue.id, requestId: wake.id }));
-    expect(authorize).toHaveBeenCalled();
+    expect(owner).not.toHaveBeenCalled();
     const [consumed] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
     expect(consumed).toMatchObject({ status: "queued", runId: expect.any(String) });
     expect(await read(consumed.runId!)).toMatchObject({ status: "queued", wakeupRequestId: wake.id,
-      contextSnapshot: { issueId: issue.id, wakeCommentId: comment.id } });
+      contextSnapshot: { issueId: issue.id, source: "chat:github", chatConversationId: conversationId, wakeCommentIds: [comment.id] } });
+    const [task] = await db.select().from(issues).where(eq(issues.id, issue.id));
+    expect(task).toMatchObject({ executionRunId: consumed.runId, checkoutRunId: null });
   });
 
   it("retains native completion metadata when reconciliation already committed the same terminal status", async () => {

@@ -1561,11 +1561,17 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
     expect(preserved.runId).toBeNull();
   });
 
-  it("releases the execution lock and leaves inbound chat to its owner without holding later wakes", async () => {
+  it.each([
+    { status: "cancelled", errorCode: "github_review_superseded", reserveInbound: true },
+    { status: "cancelled", errorCode: "cancelled", reserveInbound: false },
+    { status: "succeeded", errorCode: null, reserveInbound: false },
+    { status: "failed", errorCode: null, reserveInbound: false },
+    { status: "timed_out", errorCode: null, reserveInbound: false },
+  ])("releases locks and reserves inbound chat only for its Stop caller ($status, $errorCode)", async ({ status, errorCode, reserveInbound }) => {
     const companyId = await seedCompany();
     const agentId = await seedAgent({ companyId });
     const issueId = await seedIssue({ companyId, assigneeAgentId: agentId });
-    const runId = await seedRun({ companyId, agentId, contextSnapshot: { issueId }, status: "succeeded" });
+    const runId = await seedRun({ companyId, agentId, contextSnapshot: { issueId }, status, errorCode });
     await db.update(issues).set({ executionRunId: runId, checkoutRunId: runId }).where(eq(issues.id, issueId));
     const inbound = await seedDeferredWake({ companyId, agentId, issueId });
     const ordinary = await seedDeferredWake({ companyId, agentId, issueId });
@@ -1573,8 +1579,10 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
       .where(eq(agentWakeupRequests.id, inbound));
     const adapter = createPostgresWakeQueueAdapter(db, stubDeps);
     await adapter.withIssueExecutionLock({ companyId, runId, now: new Date() }, async (_locked, ports) => {
-      expect((await ports.transaction.findNextDeferredWake({ companyId, issueId }))?.id).toBe(ordinary);
-      expect(await ports.transaction.findNextDeferredWake({ companyId, issueId, excludedWakeIds: [ordinary] })).toBeNull();
+      const first = await ports.transaction.findNextDeferredWake({ companyId, issueId });
+      expect(first?.id).toBe(reserveInbound ? ordinary : inbound);
+      const second = await ports.transaction.findNextDeferredWake({ companyId, issueId, excludedWakeIds: [first!.id] });
+      expect(second?.id ?? null).toBe(reserveInbound ? null : ordinary);
       return { outcome: { kind: "released" as const }, postCommitEffects: [] };
     });
     const [task] = await db.select().from(issues).where(eq(issues.id, issueId));

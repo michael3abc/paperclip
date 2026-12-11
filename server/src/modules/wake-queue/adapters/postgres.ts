@@ -294,8 +294,12 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
             and(
               eq(agentWakeupRequests.companyId, companyId),
               eq(agentWakeupRequests.status, DEFERRED_WAKE_STATUS),
-              // Saved inbound chat must pass the live owner's authorization again.
-              sql`coalesce(${agentWakeupRequests.idempotencyKey}, '') not like 'chat-inbound:%'`,
+              // The GitHub review Stop caller resumes the replacement as the
+              // inbound owner once cancellation commits. Leave its receipts for that caller.
+              run.status === "cancelled" && run.errorCode === "github_review_superseded"
+                ? or(ne(agentWakeupRequests.agentId, run.agentId),
+                  sql`coalesce(${agentWakeupRequests.idempotencyKey}, '') not like 'chat-inbound:%'`)
+                : undefined,
               excludedWakeIds?.length ? notInArray(agentWakeupRequests.id, excludedWakeIds) : undefined,
               sql`${agentWakeupRequests.payload} ->> 'issueId' = ${issueId}`,
               interruptQueueId ? eq(agentWakeupRequests.id, interruptQueueId) : undefined,
