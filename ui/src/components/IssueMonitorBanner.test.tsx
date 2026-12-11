@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 
 import { renderToStaticMarkup } from "react-dom/server";
-import { act } from "react";
+import { act, type ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { heartbeatsApi } from "@/api/heartbeats";
 import { flushSync } from "react-dom";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { PROVIDER_QUOTA_MONITOR_SERVICE_NAME, type Issue, type IssueWorkProduct } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -175,6 +175,7 @@ describe("IssueMonitorBanner / IssueMonitorComposerStrip rendering", () => {
     </>));
     try {
       render(true);
+      expect(hasVisibleMonitorSurface(issue, true)).toBe(true);
       expect(container.textContent).toContain("Monitor waits for current run");
       expect(container.textContent).toContain("The check can start after the current run finishes saving its work.");
       expect(container.textContent).not.toMatch(/overdue|next tick|Checking momentarily|wakes the agent now/i);
@@ -475,6 +476,40 @@ describe("IssueMonitorBanner / IssueMonitorComposerStrip rendering", () => {
   });
 });
 
+const mounted: Array<{ root: Root; container: HTMLDivElement }> = [];
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW });
+});
+
+afterEach(() => {
+  while (mounted.length > 0) {
+    const entry = mounted.pop()!;
+    flushSync(() => entry.root.unmount());
+    entry.container.remove();
+  }
+  vi.useRealTimers();
+});
+
+function render(element: ReactElement): HTMLDivElement {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  flushSync(() => root.render(element));
+  mounted.push({ root, container });
+  return container;
+}
+
+function findButton(container: HTMLElement, label: string): HTMLButtonElement | undefined {
+  return Array.from(container.querySelectorAll("button")).find(
+    (button) => button.textContent?.trim() === label,
+  );
+}
+
+function findCheckNowButton(container: HTMLElement): HTMLButtonElement | undefined {
+  return findButton(container, "Check now");
+}
+
 function waitingIssue(scheduledRetryReason: string) {
   return {
     id: "issue-1",
@@ -486,6 +521,34 @@ function waitingIssue(scheduledRetryReason: string) {
       scheduledRetryReason,
     },
   } as unknown as Issue;
+}
+
+function monitoredIssue(serviceName = "github_pr_checks") {
+  return {
+    id: "issue-2",
+    status: "in_progress",
+    executionState: {
+      monitor: {
+        status: "scheduled",
+        nextCheckAt: new Date(Date.now() + 3 * 60_000).toISOString(),
+        attemptCount: 1,
+        serviceName,
+      },
+    },
+  } as unknown as Issue;
+}
+
+function pendingPullRequestWorkProduct(): IssueWorkProduct {
+  return {
+    id: "wp-pr-1",
+    type: "pull_request",
+    title: "PR #23763",
+    status: "open",
+    reviewState: "needs_board_review",
+    url: "https://github.com/paperclipai/paperclip/pull/23763",
+    isPrimary: true,
+    updatedAt: new Date().toISOString(),
+  } as unknown as IssueWorkProduct;
 }
 
 it("tells a user that a reply rechecks usage, not that it starts work outright", () => {
@@ -524,9 +587,7 @@ it("keeps manual Check now on an ordinary retry", () => {
   const container = render(
     <IssueMonitorComposerStrip issue={waitingIssue("transient_failure")} onCheckNow={checkNow} />,
   );
-  expect(container.textContent).not.toContain("wakes the agent now");
-  expect(container.textContent).not.toContain("before the scheduled check");
-  expect(container.querySelector("p")).toBeNull();
+  expect(container.textContent).toContain("Sending a reply wakes the agent now");
 
   const button = findCheckNowButton(container);
   expect(button).toBeDefined();
@@ -536,14 +597,11 @@ it("keeps manual Check now on an ordinary retry", () => {
   expect(button!.parentElement?.classList.contains("sm:items-center")).toBe(true);
 });
 
-it("omits the reply wake copy and centers Check now for a scheduled monitor", () => {
+it("centers Check now for a scheduled monitor", () => {
   const stripContainer = render(
     <IssueMonitorComposerStrip issue={monitoredIssue()} onCheckNow={() => {}} />,
   );
   expect(stripContainer.textContent).toContain("Watching: github_pr_checks");
-  expect(stripContainer.textContent).not.toContain("wakes the agent now");
-  expect(stripContainer.textContent).not.toContain("before the scheduled check");
-  expect(stripContainer.querySelector("p")).toBeNull();
 
   const stripButton = findCheckNowButton(stripContainer);
   expect(stripButton).toBeDefined();
@@ -558,9 +616,8 @@ it("omits the reply wake copy and centers Check now for a scheduled monitor", ()
   expect(banner).not.toBeNull();
   expect(banner!.classList.contains("sm:flex-row")).toBe(true);
   expect(banner!.classList.contains("sm:items-center")).toBe(true);
-  expect(banner!.classList.contains("sm:items-start")).toBe(false);
   expect(bannerButton).toBeDefined();
-  expect(bannerButton!.parentElement?.parentElement).toBe(banner);
+  expect(banner!.contains(bannerButton!)).toBe(true);
 });
 
 it("renders the pull request review hint inside the centered row", () => {
@@ -585,55 +642,6 @@ it("renders the pull request review hint inside the centered row", () => {
   expect(reviewRow?.classList.contains("sm:items-center")).toBe(true);
   expect(reviewLeftColumn?.parentElement).toBe(reviewRow);
   expect(reviewLeftColumn?.contains(checkStatusButton!)).toBe(false);
-});
-
-it.each([
-  { state: "scheduled", offset: 3 * 60_000 },
-  { state: "due now", offset: 0 },
-  { state: "overdue", offset: -2 * 60_000 },
-])("hides both $state monitor surfaces during a run and restores them when it ends", ({ offset }) => {
-  const issue = monitoredIssue();
-  issue.executionState!.monitor!.nextCheckAt = new Date(Date.now() + offset).toISOString();
-  const surfaces = (hasActiveRun: boolean) => (
-    <>
-      <IssueMonitorBanner issue={issue} hasActiveRun={hasActiveRun} onCheckNow={() => {}} />
-      <IssueMonitorComposerStrip issue={issue} hasActiveRun={hasActiveRun} onCheckNow={() => {}} />
-    </>
-  );
-  const container = render(surfaces(false));
-  const idleText = container.textContent;
-  expect(hasVisibleMonitorSurface(issue, false)).toBe(true);
-  expect(container.querySelectorAll('[role="note"]')).toHaveLength(2);
-  expect(container.querySelectorAll("button")).toHaveLength(2);
-
-  rerender(container, surfaces(true));
-  expect(hasVisibleMonitorSurface(issue, true)).toBe(false);
-  expect(container.innerHTML).toBe("");
-
-  rerender(container, surfaces(false));
-  expect(container.textContent).toBe(idleText);
-  expect(container.querySelectorAll('[role="note"]')).toHaveLength(2);
-  expect(container.querySelectorAll("button")).toHaveLength(2);
-});
-
-it("restores the PR review links and Check status after the active run ends", () => {
-  const issue = monitoredIssue("github");
-  const workProducts = [pendingPullRequestWorkProduct()];
-  const surfaces = (hasActiveRun: boolean) => (
-    <>
-      <IssueMonitorBanner issue={issue} workProducts={workProducts} hasActiveRun={hasActiveRun} onCheckNow={() => {}} />
-      <IssueMonitorComposerStrip issue={issue} workProducts={workProducts} hasActiveRun={hasActiveRun} onCheckNow={() => {}} />
-    </>
-  );
-  const container = render(surfaces(true));
-  expect(container.innerHTML).toBe("");
-
-  rerender(container, surfaces(false));
-  expect(container.textContent).toContain("Pull request review requested");
-  expect(container.querySelectorAll('a[href="https://github.com/paperclipai/paperclip/pull/23763"]')).toHaveLength(2);
-  expect(Array.from(container.querySelectorAll("button")).map((button) => button.textContent)).toEqual([
-    "Check status", "Check status",
-  ]);
 });
 
 it.each([

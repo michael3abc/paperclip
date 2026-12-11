@@ -4436,7 +4436,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     queryKey: queryKeys.issues.activity(issueId!),
     queryFn: () => activityApi.forIssue(issueId!),
     enabled: Boolean(
-      issueId && currentUserId && issue?.assigneeUserId === currentUserId && mentionPoolReady,
+      issueId && currentUserId && issue?.assigneeUserId === currentUserId && secondaryReadsReady,
     ),
   });
 
