@@ -5,7 +5,7 @@ import { z } from "zod";
 import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
 import { assertBoard, assertCompanyAccess, assertInstanceAdmin } from "./authz.js";
 import { requireTaskBrowserAgentRun, taskBrowserHolderIssue, taskBrowserIssue, taskBrowserMember, taskBrowserProfilePolicy } from "../services/task-browser-access.js";
-import type { BrowserScope, TaskBrowser } from "../services/task-browser.js";
+import { taskBrowserPersonalProfile, type BrowserScope, type TaskBrowser } from "../services/task-browser.js";
 import { logActivity } from "../services/activity-log.js";
 
 export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
@@ -42,7 +42,8 @@ export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
     const session = await browser.personalProfileHolder(scope, profile);
     if (!session || !z.string().uuid().safeParse(session.issueId).success) return null;
     const issue = await taskBrowserHolderIssue(db, session.issueId, scope.companyId);
-    return issue ? { ...issue, state: session.state } : null;
+    const { state, backend, label, backendStatus } = session;
+    return issue ? { ...issue, state, backend, label, backendStatus } : null;
   }
   router.use(["/issues/:id/browser-session", "/task-browser/novnc"], async (req, res, next) => {
     res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
@@ -63,12 +64,15 @@ export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
     const scope = res.locals.browserScope;
     const session = await browser.session(scope);
     if (session) browser.observe(session);
-    const name = browser.scopedProfiles && session ? (session.consent ? session.profile : null)
+    const sessionProfile = session?.consent && session.profile
+      ? taskBrowserPersonalProfile(session.profile, session.backend, session.label) : null;
+    const profile = session && browser.scopedProfiles ? sessionProfile
+      : sessionProfile && sessionProfile.name === browser.personalProfile ? sessionProfile
       : await browser.resolvePersonalProfile(scope);
     res.json({
       configured: true,
       session: session ? browser.publicSession(session, req.actor.userId!) : null,
-      personalProfile: name ? { name, holder: session?.profile === name ? null : await getHolder(scope, name) } : null,
+      personalProfile: profile ? { ...profile, holder: session?.profile === profile.name ? null : await getHolder(scope, profile.name) } : null,
     });
   });
   router.post("/issues/:id/browser-session", async (req, res) => {
@@ -85,7 +89,8 @@ export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
     browser.observe(session);
     await logActivity(db, { companyId: scope.companyId, actorType: "user", actorId: req.actor.userId!,
       action: "task_browser.open", entityType: "issue", entityId: scope.issueId, details: { sessionId: session.id } });
-    res.json({ configured: true, session: browser.publicSession(session, req.actor.userId!), personalProfile: { name: session.profile, holder: null } });
+    res.json({ configured: true, session: browser.publicSession(session, req.actor.userId!),
+      personalProfile: { ...taskBrowserPersonalProfile(session.profile, session.backend, session.label), holder: null } });
   });
   router.post("/issues/:id/browser-session/viewer-ticket", async (req, res) => {
     const parsed = taskBrowserViewerTicketRequestSchema.safeParse(req.body ?? {});

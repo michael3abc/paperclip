@@ -1491,6 +1491,7 @@ describe("openapi routes", () => {
     const { spec } = loadSpecRoutes();
     for (const [path, method] of [
       ["/api/issues/{id}/browser-session", "get"],
+      ["/api/issues/{id}/browser-session", "post"],
       ["/api/issues/{id}/browser-session", "delete"],
       ["/api/issues/{id}/browser-session/viewer-ticket", "post"],
       ["/api/issues/{id}/browser-session/control", "post"],
@@ -1503,7 +1504,8 @@ describe("openapi routes", () => {
       if (path.startsWith("/api/issues/")) expect(operation["x-paperclip-authorization"].activeCompanyMember).toBe(true);
     }
     // HOM-1173: a take names its connected viewer; a release names the lease of its take.
-    const body = spec.paths["/api/issues/{id}/browser-session/control"].post.requestBody.content["application/json"].schema;
+    const control = spec.paths["/api/issues/{id}/browser-session/control"].post;
+    const body = control.requestBody.content["application/json"].schema;
     expect(body.oneOf).toHaveLength(2);
     for (const variant of body.oneOf) expect(variant.additionalProperties).toBe(false);
     expect(body.oneOf.map((variant: { properties: object; required?: string[] }) => [Object.keys(variant.properties), variant.required]))
@@ -1511,6 +1513,12 @@ describe("openapi routes", () => {
     const ticket = spec.paths["/api/issues/{id}/browser-session/viewer-ticket"].post.requestBody;
     expect(ticket.required).toBe(false);
     expect(Object.keys(ticket.content["application/json"].schema.properties)).toEqual(["viewerId"]);
+    expect(control.responses["409"].description).toContain("tiny11_agent_active and tiny11_lock_busy");
+    for (const operation of [control, spec.paths["/api/issues/{id}/browser-session"].post]) {
+      const unavailable = operation.responses["503"];
+      expect(unavailable.description).toContain("tiny11_unavailable");
+      expect(unavailable.content["application/json"].schema.properties.details.properties.code.type).toBe("string");
+    }
   });
 
   it("covers the mounted server routes exactly", () => {

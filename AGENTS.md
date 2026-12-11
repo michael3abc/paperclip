@@ -362,6 +362,8 @@ reads policy through its separate credential with no host fallback on failure.
 The human open selects the first allowed consent profile and retains viewer and
 controller authorization. See `docs/api/agents.md` and `doc/instance-configuration.md`.
 
+HOM-1219 uses the companion label and lock state for Tiny11 Chrome under the existing viewer lease. An offline Tiny11 session stays on Tiny11.
+
 Conversation Tasks includes TODO (HOM-1103 / HOM-411 prototype; Owner 2026-12-09):
 keep PROGRESS, NEEDS YOU, WORKING, TODO and RECENTLY FINISHED in order with one shared
 uppercase heading style, no GOAL card, reuse TODO mutations and one live-work query
