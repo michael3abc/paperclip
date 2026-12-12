@@ -496,6 +496,16 @@ recalculate locally each minute. Empty documents, invalid records and read
 failures remain explicit in the Progress tab. No custom HTML, notifications,
 sidebar badges, migrations or automatic LRH declarations are added.
 
+## Chat attachment uploads (HOM-1332)
+
+The board reads the effective attachment limit before uploading a task
+attachment. Oversized files display the file size and the limit. If the limit
+request fails, the attachment endpoint enforces the limit on upload. Chat
+shows upload progress for images and files and aborts the request when the
+user removes its chip. The upload is aborted after 30 seconds without byte
+progress or 120 seconds waiting for the response after sending the body. A
+`413` displays the file size and the upload path's size-limit error.
+
 ## Agent Chat switching (HOM-889)
 
 The already-loaded personal agent-chat list feeds the existing recent-task warmup.

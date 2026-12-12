@@ -81,6 +81,10 @@ const CODE_COPY: Record<string, { title: string; body: string }> = {
     title: "Plugin unavailable",
     body: "This plugin is restarting. Please try again in a moment.",
   },
+  attachment_upload_stalled: {
+    title: "Upload stalled",
+    body: "Upload stalled. Check the connection and try again.",
+  },
   TIMEOUT: {
     title: "Request timed out",
     body: "This took too long to respond. Please try again in a moment.",

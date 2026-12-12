@@ -1,3 +1,4 @@
+import type { AttachmentUploadOptions } from "@/api/issues";
 import { createUuid } from "@/lib/uuid";
 import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
 import { useCurrentAccountGuard } from "../hooks/useAccountBoundMutation";
@@ -543,8 +544,8 @@ interface IssueChatComposerProps {
   onStop?: () => Promise<void>;
   stopPending?: boolean;
   stopScope?: "leaf" | "subtree";
-  onImageUpload?: (file: File) => Promise<string>;
-  onAttachImage?: (file: File) => Promise<IssueAttachment | void>;
+  onImageUpload?: (file: File, options?: AttachmentUploadOptions) => Promise<string>;
+  onAttachImage?: (file: File, options?: AttachmentUploadOptions) => Promise<IssueAttachment | void>;
   draftKey?: string;
   enableReassign?: boolean;
   reassignOptions?: InlineEntityOption[];
@@ -664,7 +665,7 @@ interface IssueChatThreadProps {
   stopRunVariant?: "stop" | "pause";
   runFinalizationActions?: readonly IssueChatRunFinalizationAction[];
   imageUploadHandler?: (file: File) => Promise<string>;
-  onAttachImage?: (file: File) => Promise<IssueAttachment | void>;
+  onAttachImage?: (file: File, options?: AttachmentUploadOptions) => Promise<IssueAttachment | void>;
   draftKey?: string;
   enableReassign?: boolean;
   reassignOptions?: InlineEntityOption[];
