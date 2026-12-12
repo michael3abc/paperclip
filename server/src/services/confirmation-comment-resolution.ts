@@ -63,7 +63,7 @@ export async function resolveConfirmationFromComment(db: Db, args: {
       eq(issueComments.id, input.commentId), eq(issueComments.companyId, args.companyId),
       eq(issueComments.issueId, issue.id),
     )).for("share");
-    if (!comment || comment.deletedAt || comment.authorType !== "user"
+    if (!comment || comment.deletedAt || comment.metadata?.replacedByCommentId || comment.authorType !== "user"
       || !comment.authorUserId || comment.authorAgentId || comment.createdByRunId
       || comment.sourceTrust?.disposition === "quarantined"
       || comment.createdAt < card.createdAt || comment.body.trim() === "/new") {

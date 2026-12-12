@@ -1,3 +1,5 @@
+import { editResendIssueCommentSchema } from "@paperclipai/shared";
+import { editResendIssueComment } from "../services/issue-comment-edit-resend.js";
 import { withCommentNonDelivery } from "../services/comment-non-delivery.js";
 import { isMultiChatAgent } from "@paperclipai/shared";
 import { closeAgentConversation, conversationCloseReasons } from "../services/agent-chat-slots.js";
@@ -20621,6 +20623,60 @@ export function issueRoutes(
       await runRedactions.redactForIssue(issue.companyId, issue.id, marked),
     );
   });
+
+  router.post(
+    "/issues/:id/comments/:commentId/edit-resend",
+    (req, _res, next) => { assertBoard(req); next(); },
+    validate(editResendIssueCommentSchema),
+    async (req, res) => {
+      const userId = req.actor.userId;
+      if (!userId) throw forbidden("Board user access required");
+      const commentId = req.params.commentId as string;
+      if (!isUuidLike(commentId) || commentId !== commentId.trim()) throw badRequest("Invalid comment ID");
+      const issue = await getAccessibleResource(req, res, getIssueById(req, req.params.id as string), "Issue not found");
+      if (!issue || !(await assertAgentIssueCommentAllowed(req, res, issue))) return;
+      const decision = await decideIssueAccess(req, issue, "issue:mutate");
+      if (!decision.allowed) throw forbidden(decision.explanation, authorizationDeniedDetails(decision));
+      if (!(await assertBoardCommentNotPaused(req, res, issue))) return;
+
+      const actor = getActorInfo(req);
+      const saved = await editResendIssueComment(db, {
+        issueId: issue.id, companyId: issue.companyId, commentId, userId,
+        body: req.body.body, clientRequestId: req.body.clientRequestId,
+      }, {
+        cancelRun: heartbeat.cancelRun,
+        isQueued: async (executor, current, id) => {
+          const queue = await queuedCommentQueue.readBoardQueue({
+            executor, issue: current, actor,
+            activeRun: await resolveActiveIssueRun(current, { queueStateOnly: true }),
+          });
+          return queue.entries.some(entry => entry.comment.id === id);
+        },
+      });
+      await issueReferencesSvc.syncComment(saved.id);
+
+      const current = await svc.getById(issue.id);
+      if (current?.conversationAgentId) {
+        await deliverConversationComments(db, current, heartbeat.wakeup);
+      } else if (current?.assigneeAgentId && shouldWakeAssigneeForIssueComment({
+        selfComment: false, resumeRequested: false, commentCreatedByRunId: null,
+        issueAtCommentStart: issue, reopened: false, currentStatus: current.status,
+      }) && !(await agentWakeHeldByWorkspace(db, {
+        actorType: actor.actorType, companyId: current.companyId, issueId: current.id,
+        assigneeAgentId: current.assigneeAgentId,
+      }))) {
+        await heartbeat.wakeup(current.assigneeAgentId, {
+          source: "automation", triggerDetail: "system", reason: "issue_commented",
+          idempotencyKey: `comment-edit-resend:${saved.id}`,
+          requestedByActorType: "user", requestedByActorId: userId,
+          payload: { issueId: current.id, commentId: saved.id, mutation: "comment" },
+          contextSnapshot: { issueId: current.id, taskId: current.id, commentId: saved.id,
+            wakeCommentId: saved.id, source: "issue.comment", wakeReason: "issue_commented" },
+        });
+      }
+      res.json(await runRedactions.redactForIssue(issue.companyId, issue.id, saved));
+    },
+  );
 
   router.delete("/issues/:id/comments/:commentId", async (req, res) => {
     const id = req.params.id as string;

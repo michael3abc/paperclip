@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { applyRunnerGoalPrpEvent } from "../services/runner-goals.js";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -11,10 +11,12 @@ import { issueRoutes } from "../routes/issues.js";
 import { errorHandler } from "../middleware/index.js";
 import { actorMiddleware } from "../middleware/auth.js";
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   activityLog,
+  assets,
+  issueAttachments,
   chatTaskHandoffs,
   authUsers,
   agents,
@@ -35,6 +37,10 @@ import {
   recoveryPostgresSupport as support,
   startRecoveryPostgres,
 } from "./helpers/recovery-postgres.js";
+import { editResendIssueCommentSchema, type IssueComment } from "@paperclipai/shared";
+import { runCommentIds } from "../lib/queued-comment-context.js";
+import { selectOwnerRetryInput } from "../services/owner-retry-input.js";
+import { readQueuedRunInputInvalidity } from "../services/issue-queued-comment-authority.js";
 import { issueService } from "../services/issues.js";
 import { documentService } from "../services/documents.js";
 import { getTaskPlanContext } from "../services/task-plan-context.js";
@@ -290,6 +296,235 @@ import {
       await db.update(issues).set({ status: "cancelled" }).where(eq(issues.id, handedOff.id));
       expect((await request(app).post(`${route}/close`)).status).toBe(200);
     });
+    const editFixtureUrl = new URL("./fixtures/issue-comment-edit-resend.json", import.meta.url);
+    const editInput = { body: "Corrected draft", clientRequestId: "8a00b3e0-5642-4b2e-93fd-586ecc5395e9" };
+    async function editFixture(sourceStatus: "succeeded" | "running") {
+      const editorAgentId = randomUUID();
+      await db.insert(agents).values({ companyId, id: editorAgentId, name: "Edit fixture agent",
+        status: "idle", adapterType: "process", runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } });
+      const chat = await issueService(db).create(companyId, {
+        title: "Edit fixture Chat", conversationAgentId: editorAgentId, conversationUserId: "local-board",
+        assigneeAgentId: editorAgentId, status: "in_review", conversationState: "active",
+      });
+      const initial = new Date("2026-06-01T08:00:00.000Z");
+      const original = await issueService(db).addComment(chat.id, "Original draft", { userId: "local-board" }, { createdAt: initial });
+      const [originalWake] = await db.insert(agentWakeupRequests).values({
+        companyId, agentId: editorAgentId, source: "on_demand", triggerDetail: "manual",
+        reason: "issue_commented", payload: { issueId: chat.id, commentId: original.id },
+        status: sourceStatus === "running" ? "claimed" : "succeeded",
+        idempotencyKey: `conversation-comment:${original.id}`, requestedByActorType: "user", requestedByActorId: "local-board",
+      }).returning();
+      const [run] = await db.insert(heartbeatRuns).values({
+        companyId, agentId: editorAgentId, issueId: chat.id, status: sourceStatus, startedAt: new Date(initial.getTime() + 1000),
+        finishedAt: sourceStatus === "succeeded" ? new Date(initial.getTime() + 2000) : null,
+        responsibleUserId: "local-board", wakeupRequestId: originalWake!.id,
+        contextSnapshot: { issueId: chat.id, conversationMode: true, conversationSessionGeneration: 0,
+          commentId: original.id, wakeCommentId: original.id, wakeCommentIds: [original.id] },
+      }).returning();
+      await db.update(agentWakeupRequests).set({ runId: run!.id }).where(eq(agentWakeupRequests.id, originalWake!.id));
+      if (sourceStatus === "running") {
+        await db.update(issues).set({ executionRunId: run!.id }).where(eq(issues.id, chat.id));
+      } else {
+        await db.insert(issueComments).values({
+          companyId, issueId: chat.id, authorType: "agent", authorAgentId: editorAgentId,
+          createdByRunId: run!.id, body: "Earlier agent reply",
+          createdAt: new Date(initial.getTime() + 2000), updatedAt: new Date(initial.getTime() + 2000),
+        });
+      }
+      // A separate occupied slot keeps these acceptance tests at queue admission.
+      // This test never needs to invoke a provider or wait on a real agent.
+      await db.insert(heartbeatRuns).values({
+        companyId, agentId: editorAgentId, status: "running", startedAt: initial,
+      });
+      function appFor(actor?: Record<string, unknown>) {
+        const app = express();
+        app.use(express.json());
+        if (actor) app.use((req, _res, next) => { req.actor = actor as never; next(); });
+        else app.use(actorMiddleware(db, { deploymentMode: "local_trusted" }));
+        app.use("/api", issueRoutes(db, {} as never));
+        app.use(errorHandler);
+        return request(app);
+      }
+      const client = appFor();
+      const commentsPath = `/api/issues/${chat.id}/comments`;
+      const edit = (id = original.id, endpoint = client) => endpoint.post(`${commentsPath}/${id}/edit-resend`)
+        .send(editResendIssueCommentSchema.parse(editInput));
+      const wakes = () => db.select().from(agentWakeupRequests).where(and(
+        eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.agentId, editorAgentId),
+        sql`${agentWakeupRequests.payload}->>'issueId' = ${chat.id}`,
+      ));
+      const getRun = async () => (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run!.id)))[0]!;
+      return { chat, client, appFor, original, run: run!, editorAgentId, commentsPath, edit, wakes, getRun };
+    }
+
+    function normalizeEditFixture(comments: IssueComment[]) {
+      const ids = new Map<string, string>();
+      for (const [index, comment] of comments.entries()) ids.set(comment.id, `comment-${index}`);
+      return comments.map(comment => ({
+        ...comment,
+        companyId: "company",
+        issueId: "chat",
+        id: ids.get(comment.id),
+        authorAgentId: comment.authorAgentId ? "agent" : null,
+        createdByRunId: comment.createdByRunId ? "run" : null,
+        ...(comment.createdByRunId ? { updatedAt: null } : { createdAt: null, updatedAt: null }),
+        metadata: comment.metadata ? {
+          ...comment.metadata,
+          ...(comment.metadata.editOf ? { editOf: ids.get(comment.metadata.editOf) } : {}),
+          ...(comment.metadata.replacedByCommentId ? { replacedByCommentId: ids.get(comment.metadata.replacedByCommentId) } : {}),
+        } : null,
+      }));
+    }
+
+    it("accepts a correction to the latest delivered board message once and saves the read fixture", async () => {
+      const f = await editFixture("succeeded");
+      const first = await f.edit();
+      expect(first.status, JSON.stringify(first.body)).toBe(200);
+      expect(first.body).toMatchObject({ body: editInput.body, metadata: { editOf: f.original.id } });
+      const duplicate = await f.edit().expect(200);
+      expect(duplicate.body.id).toBe(first.body.id);
+      const response = await f.client.get(f.commentsPath).expect(200);
+      expect(response.body).toHaveLength(3);
+      expect(response.body.find((row: IssueComment) => row.id === f.original.id)).toMatchObject({
+        body: f.original.body, metadata: { replacedByCommentId: first.body.id },
+      });
+      expect(response.body.find((row: IssueComment) => row.body === "Earlier agent reply")).toBeDefined();
+      const wakes = (await f.wakes()).filter(wake => wake.payload?.commentId !== f.original.id);
+      expect(wakes).toHaveLength(1);
+      expect(wakes[0]?.payload).toMatchObject({ commentId: first.body.id });
+      const [nextRun] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.wakeupRequestId, wakes[0]!.id));
+      const context = nextRun?.contextSnapshot ?? wakes[0]?.payload?._paperclipWakeContext ?? {};
+      expect([...runCommentIds(context as Record<string, unknown>)]).toEqual([first.body.id]);
+      const audit = await db.select().from(activityLog).where(and(eq(activityLog.companyId, companyId),
+        eq(activityLog.entityId, f.chat.id), eq(activityLog.action, "issue.comment_edit_resent")));
+      expect(audit).toHaveLength(1);
+      expect(audit[0]?.details).toMatchObject({ originalCommentId: f.original.id, commentId: first.body.id, stoppedRunId: null });
+      if (process.env.PAPERCLIP_WRITE_COMMENT_EDIT_FIXTURE === "1") {
+        writeFileSync(editFixtureUrl, JSON.stringify({ request: editInput, comments: response.body }, null, 2) + "\n");
+      }
+      const fixture = JSON.parse(readFileSync(editFixtureUrl, "utf8"));
+      expect(editResendIssueCommentSchema.parse(fixture.request)).toEqual(editInput);
+      expect(normalizeEditFixture(response.body)).toEqual(normalizeEditFixture(fixture.comments));
+    });
+
+    it("stops the running reply before correction and fences its original from personal Retry", async () => {
+      const f = await editFixture("running");
+      const sent = await f.edit();
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+      const stopped = await f.getRun();
+      expect(stopped).toMatchObject({ status: "cancelled", resultJson: { cancelledByUserId: "local-board",
+        cancellation: { source: "operator", initiator: { type: "user", id: "local-board" } } } });
+      expect(Date.parse(sent.body.createdAt)).toBeGreaterThan(Date.parse(
+        (stopped.resultJson!.cancellation as { recordedAt: string }).recordedAt));
+      const wakes = (await f.wakes()).filter(wake => wake.payload?.commentId !== f.original.id);
+      expect(wakes).toHaveLength(1);
+      const wake = wakes[0]!;
+      expect(["queued", "deferred_issue_execution", "claimed"]).toContain(wake.status);
+      const [nextRun] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.wakeupRequestId, wake.id));
+      const contextSnapshot = (nextRun?.contextSnapshot ?? wake.payload?._paperclipWakeContext) as Record<string, unknown>;
+      expect([...runCommentIds(contextSnapshot)]).toEqual([sent.body.id]);
+      const payload = await buildPaperclipWakePayload({ db, companyId, agentId: f.editorAgentId, contextSnapshot });
+      const prompt = renderPaperclipWakePrompt(payload);
+      expect(prompt).toContain("這則訊息是修改後重送，取代 2026-06-01T08:00:00.000Z 的上一則訊息。以這則為準");
+      expect(prompt).toContain("上一次可能已部分執行，先檢查現況再做");
+      expect(prompt).not.toContain("Original draft");
+
+      const retry = await f.client.post(`/api/issues/${f.chat.id}/retry`)
+        .send({ idempotencyKey: randomUUID(), observedRunId: stopped.id }).expect(200);
+      expect(retry.body.accepted).toBe(false);
+      expect(await selectOwnerRetryInput(db, { companyId, issueId: f.chat.id, agentId: f.editorAgentId,
+        sourceRunId: stopped.id, actorId: "local-board" })).toBeNull();
+      expect(await readQueuedRunInputInvalidity(db, stopped, f.chat.id)).toMatchObject({ reason: "comment_superseded" });
+
+      await db.insert(heartbeatRuns).values({ companyId, agentId: f.editorAgentId, issueId: f.chat.id,
+        status: "cancelled", finishedAt: new Date(Date.now() + 100),
+        contextSnapshot: { issueId: f.chat.id }, resultJson: { commentNonDelivery: {
+          reason: "input_before_owner_stop", commentIds: [f.original.id],
+        } },
+      });
+      const history = await f.client.get(f.commentsPath).expect(200);
+      expect(history.body.find((row: IssueComment) => row.id === f.original.id)).not.toHaveProperty("nonDelivery");
+    });
+
+    it("carries retained files to the edited message and leaves removed links in the original", async () => {
+      const f = await editFixture("succeeded");
+      const files = await db.insert(assets).values(["keep.txt", "remove.txt", "implicit.txt"].map(filename => ({
+        companyId, provider: "local_disk", objectKey: `test/${f.chat.id}/${filename}`, contentType: "text/plain",
+        byteSize: 1, sha256: "1".repeat(64), originalFilename: filename, createdByUserId: "local-board",
+      }))).returning();
+      const attachments = await db.insert(issueAttachments).values(files.map(file => ({
+        companyId, issueId: f.chat.id, issueCommentId: f.original.id, assetId: file.id,
+      }))).returning();
+      const [keep, remove, implicit] = attachments;
+      const keepLink = `[Keep](/api/attachments/${keep!.id}/content)`;
+      const removeLink = `[Remove](/api/attachments/${remove!.id}/content)`;
+      const originalBody = `Original draft\n\n${keepLink}\n\n${removeLink}`;
+      await db.update(issueComments).set({ body: originalBody }).where(eq(issueComments.id, f.original.id));
+      const replacement = await f.client.post(`${f.commentsPath}/${f.original.id}/edit-resend`)
+        .send({ ...editInput, body: `Corrected draft\n\n${keepLink}` }).expect(200);
+      const rows = await db.select().from(issueAttachments).where(eq(issueAttachments.issueId, f.chat.id));
+      expect(rows.find(row => row.id === remove!.id)?.issueCommentId).toBe(f.original.id);
+      expect(rows.filter(row => row.issueCommentId === replacement.body.id).map(row => row.id).sort())
+        .toEqual([keep!.id, implicit!.id].sort());
+      expect((await f.client.get(`${f.commentsPath}/${f.original.id}`).expect(200)).body.body).toBe(originalBody);
+      const payload = await buildPaperclipWakePayload({ db, companyId, agentId: f.editorAgentId,
+        contextSnapshot: { issueId: f.chat.id, wakeCommentIds: [replacement.body.id] } });
+      expect(payload?.comments).toHaveLength(1);
+      expect(payload?.comments[0]?.attachments).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: keep!.id, filename: "keep.txt" }),
+        expect.objectContaining({ id: implicit!.id, filename: "implicit.txt" }),
+      ]));
+      expect(payload?.comments[0]?.attachments).toHaveLength(2);
+    });
+
+    it("rejects ineligible targets before Stop and rolls back an injected correction write failure", async () => {
+      const f = await editFixture("running");
+      async function add(values: Partial<typeof issueComments.$inferInsert>) {
+        const [comment] = await db.insert(issueComments).values({
+          companyId, issueId: f.chat.id, body: "Ineligible message", ...values,
+        }).returning();
+        return comment!;
+      }
+      const old = new Date("2026-05-31T08:00:00.000Z");
+      const other = await add({ authorUserId: "other", authorType: "user", createdAt: old });
+      const agent = await add({ authorAgentId: f.editorAgentId, authorType: "agent", createdAt: old });
+      const earlier = await add({ authorUserId: "local-board", authorType: "user", createdAt: old });
+      const deleted = await add({ authorUserId: "local-board", authorType: "user", createdAt: old, deletedAt: old });
+      const foreign = f.appFor({ type: "board", userId: "foreign", source: "session", companyIds: [], memberships: [] });
+      const agentActor = f.appFor({ type: "agent", agentId: f.editorAgentId, runId: f.run.id, companyId, source: "agent_jwt" });
+      for (const target of [other, agent, earlier, deleted]) await f.edit(target.id).expect(409);
+      await f.edit(randomUUID()).expect(404);
+      await f.edit(f.original.id, agentActor).expect(403);
+      await agentActor.post(`${f.commentsPath}/${f.original.id}/edit-resend`).send({}).expect(403);
+      await f.edit(f.original.id, foreign).expect(404);
+      const queued = await add({ authorUserId: "local-board", authorType: "user", clientRequestId: randomUUID() });
+      const refusal = await f.edit(queued.id).expect(409);
+      expect(refusal.body).toMatchObject({ details: { code: "comment_still_queued" } });
+      // Remove this synthetic outbox input so the original is the latest again.
+      await db.delete(issueComments).where(eq(issueComments.id, queued.id));
+      const before = await f.client.get(f.commentsPath).expect(200);
+      expect(before.body).toHaveLength(5);
+      expect(await f.getRun()).toMatchObject({ status: "running", resultJson: null });
+      expect(await f.wakes()).toHaveLength(1);
+
+      await db.execute(sql.raw(`create function reject_test_edit() returns trigger language plpgsql as
+        $$begin if NEW.metadata ? 'editOf' then raise exception 'injected correction write failure'; end if; return NEW; end;$$`));
+      await db.execute(sql.raw(`create trigger reject_test_edit before insert on issue_comments
+        for each row execute function reject_test_edit()`));
+      try {
+        const failed = await f.edit().expect(500);
+        expect(failed.body).toMatchObject({ details: { stoppedRunId: f.run.id, stopState: "stopped" } });
+        expect(failed.body.error).toContain("The original reply was stopped");
+        expect(await f.getRun()).toMatchObject({ status: "cancelled" });
+        const after = await f.client.get(f.commentsPath).expect(200);
+        expect(after.body).toEqual(before.body);
+        expect(await f.wakes()).toHaveLength(1);
+      } finally {
+        await db.execute(sql.raw("drop trigger reject_test_edit on issue_comments"));
+        await db.execute(sql.raw("drop function reject_test_edit()"));
+      }
+    });
+
     it("enforces actor, company and owner isolation for main Chat slots", async () => {
       const mainId = randomUUID();
       await db.insert(agents).values({ id: mainId, companyId, name: "Private slots", status: "idle", adapterType: "ccpocket_bridge", adapterConfig: { role: "main" }, runtimeConfig: { heartbeat: { maxConcurrentRuns: 2 } } });

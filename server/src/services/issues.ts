@@ -14361,6 +14361,8 @@ export function issueService(db: Db) {
         presentation?: IssueCommentPresentation | null;
         metadata?: IssueCommentMetadata | null;
         attachmentIds?: string[];
+        /** Server-only lineage for a new message created by edit and resend. */
+        editResend?: { originalCommentId: string; originalCreatedAt: Date; stoppedStartedRun: boolean };
         kvLabels?: Record<string, string>;
         schemaBlocks?: SchemaBlock[];
         authorizationReason?: string | null;
@@ -14468,6 +14470,10 @@ export function issueService(db: Db) {
           if (existing.body !== redactedBody) throw conflict("Message request ID was already used for different content");
           return existing;
         }
+      }
+      if (options?.metadata && ("editOf" in options.metadata || "editOfCreatedAt" in options.metadata ||
+        "editStoppedStartedRun" in options.metadata || "replacedByCommentId" in options.metadata)) {
+        throw forbidden("Comment edit provenance is server-owned");
       }
       if (options?.metadata?.chatMessage && !options.proactiveChatMessage) {
         throw forbidden("Chat message provenance is server-owned");
@@ -14650,7 +14656,12 @@ export function issueService(db: Db) {
                 options?.metadata ?? null,
                 options?.authorizationReason,
               ), ...(voiceReply ? { voiceReply } : {}) }
-            : (options?.metadata ?? null),
+            : options?.editResend ? {
+                version: 1, sections: [],
+                editOf: options.editResend.originalCommentId,
+                editOfCreatedAt: options.editResend.originalCreatedAt.toISOString(),
+                ...(options.editResend.stoppedStartedRun ? { editStoppedStartedRun: true } : {}),
+              } : (options?.metadata ?? null),
         );
       if (metadata && options?.completionReply && actor.agentId && createdByRunId) {
         const notice = detectUnexecutedToolCallText(redactedBody);

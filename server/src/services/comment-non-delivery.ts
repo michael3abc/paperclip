@@ -1,3 +1,4 @@
+import { commentNotSuperseded } from "../lib/issue-comment-input.js";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { heartbeatRuns, issueComments, type Db } from "@paperclipai/db";
 import { commentNonDeliverySchema, type CommentNonDelivery } from "@paperclipai/shared";
@@ -28,7 +29,7 @@ export async function withCommentNonDelivery<T extends {
     sql`${heartbeatRuns.resultJson}->'commentNonDelivery'->'commentIds' ? ${issueComments.id}::text`,
     sql`${heartbeatRuns.finishedAt} >= ${issueComments.updatedAt}`,
   )).where(and(eq(issueComments.companyId, companyId), eq(issueComments.issueId, issueId),
-    isNull(issueComments.deletedAt), inArray(issueComments.id, pageIds)))
+    isNull(issueComments.deletedAt), commentNotSuperseded(), inArray(issueComments.id, pageIds)))
     .orderBy(issueComments.id, desc(heartbeatRuns.finishedAt), desc(heartbeatRuns.id));
   const notices = new Map<string, CommentNonDelivery>();
   for (const agentId of new Set(rows.map(row => row.agentId))) {

@@ -302,8 +302,8 @@ function readNonEmptyString(value: unknown): string | null {
 export type CancelRunOptions = {
     /** Internal HTTP acknowledgement after the durable fence, before provider Stop. */
     onCancellationRecorded?: () => void;
-    /** Return null if a pending retry changed status before this cancellation. */
-    expectedStatus?: "scheduled_retry" | "queued";
+    /** Return null if the target changed status before this cancellation. */
+    expectedStatus?: "scheduled_retry" | "queued" | "running";
     budgetEnforcement?: BudgetEnforcementScope;
     /** Optional board request identity, atomically reserved for native Stop. */
     cancellationRequestId?: string;

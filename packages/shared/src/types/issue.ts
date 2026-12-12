@@ -1349,6 +1349,11 @@ export interface IssueCommentMetadataSection {
 export interface IssueCommentMetadata {
   /** Server-generated for materialized final replies only; never replay authority. */
   unexecutedToolCallText?: import("../unexecuted-tool-call.js").UnexecutedToolCallText;
+  /** Server-owned lineage of a board comment edited and resent as a new message. */
+  editOf?: string;
+  editOfCreatedAt?: string;
+  editStoppedStartedRun?: true;
+  replacedByCommentId?: string;
   sessionBridge?: { state: "delivering" | "delivered"; claimId: string; nativeSessionId: string; keyId: string; updatedAt: string };
   version: 1;
   onboardingWelcomeAgentId?: string;

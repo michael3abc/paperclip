@@ -2416,7 +2416,7 @@ export async function buildPaperclipWakePayload(input: {
   simplifiedEnglishInteractions?: boolean;
 }) {
   const executionStage = parseObject(input.contextSnapshot.executionStage);
-  const commentIds = extractWakeCommentIds(input.contextSnapshot);
+  const requestedCommentIds = extractWakeCommentIds(input.contextSnapshot);
   const annotationCommentId = readNonEmptyString(
     input.contextSnapshot.annotationCommentId,
   );
@@ -2457,7 +2457,7 @@ export async function buildPaperclipWakePayload(input: {
           .then((rows) => rows[0] ?? null)
       : null);
   if (
-    commentIds.length === 0 &&
+    requestedCommentIds.length === 0 &&
     Object.keys(executionStage).length === 0 &&
     !issueSummary &&
     !agentMessageText
@@ -2465,8 +2465,10 @@ export async function buildPaperclipWakePayload(input: {
     return null;
 
   const commentRows = input.wakeCommentRows
-    ? input.wakeCommentRows.filter(row => row.companyId === input.companyId && (!issueId || row.issueId === issueId) && commentIds.includes(row.id))
-    : await readHeartbeatWakeComments(input.db, input.companyId, issueId, commentIds);
+    ? input.wakeCommentRows.filter(row => row.companyId === input.companyId && (!issueId || row.issueId === issueId) && requestedCommentIds.includes(row.id))
+    : await readHeartbeatWakeComments(input.db, input.companyId, issueId, requestedCommentIds);
+  const replacedIds = new Set(commentRows.filter(row => row.metadata?.replacedByCommentId).map(row => row.id));
+  const commentIds = requestedCommentIds.filter(id => !replacedIds.has(id));
 
   const commentsById = new Map(
     commentRows.map((comment) => [comment.id, comment]),

@@ -1,4 +1,4 @@
-import { commentNonDeliverySchema, unexecutedToolCallTextSchema } from "@paperclipai/shared";
+import { commentNonDeliverySchema, editResendIssueCommentSchema, unexecutedToolCallTextSchema } from "@paperclipai/shared";
 import type { IssueProgressResponse, IssueInboxArchiveFilter, SetIssueTitle } from "@paperclipai/shared";
 import { ISSUE_CHAT_BOOTSTRAP_MAX_IDS, ISSUE_SUMMARIES_MAX_IDS, type IssueChatBootstrap } from "@paperclipai/shared";
 import type { RunForIssue } from "./activity";
@@ -27,6 +27,7 @@ import type {
   IssueAttachment,
   IssueCostSummary,
   IssueComment,
+  EditResendIssueComment,
   IssueRecentComments,
   IssueQueuedCommentQueue,
   IssueDocument,
@@ -589,6 +590,9 @@ export const issuesApi = {
       options,
     ).then(comments => comments.map(readComment));
   },
+  editResendComment: (id: string, commentId: string, data: EditResendIssueComment) =>
+    api.post<IssueComment>(`/issues/${id}/comments/${commentId}/edit-resend`,
+      editResendIssueCommentSchema.parse(data)).then(readComment),
   getQueuedComments: (id: string) =>
     api.get<IssueQueuedCommentQueue>(`/issues/${id}/queued-comments`),
   editQueuedComment: (

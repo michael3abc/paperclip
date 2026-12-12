@@ -1,3 +1,4 @@
+import { commentNotSuperseded } from "../lib/issue-comment-input.js";
 import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { agentWakeupRequests, heartbeatRuns, issueComments, type Db } from "@paperclipai/db";
 import { z } from "zod";
@@ -41,7 +42,7 @@ export async function selectOwnerRetryInput(db: Db, scope: Scope & { sourceRunId
   const comments = await db.select({ id: issueComments.id, createdAt: issueComments.createdAt }).from(issueComments).where(and(
     eq(issueComments.companyId, scope.companyId), eq(issueComments.issueId, scope.issueId),
     inArray(issueComments.id, [...candidates]), eq(issueComments.authorType, "user"),
-    eq(issueComments.authorUserId, scope.actorId), isNull(issueComments.createdByRunId), isNull(issueComments.deletedAt),
+    eq(issueComments.authorUserId, scope.actorId), isNull(issueComments.createdByRunId), isNull(issueComments.deletedAt), commentNotSuperseded(),
     lt(issueComments.createdAt, boundary), sql`length(trim(${issueComments.body})) > 0`,
   ));
   if (!comments.length) return null;

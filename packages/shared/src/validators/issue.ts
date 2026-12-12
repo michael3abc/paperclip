@@ -1264,6 +1264,10 @@ export const issueCommentMetadataSectionSchema = z
 export const issueCommentMetadataSchema = z
   .object({
     unexecutedToolCallText: unexecutedToolCallTextSchema.optional(),
+    editOf: z.uuid().optional(),
+    editOfCreatedAt: z.iso.datetime().optional(),
+    editStoppedStartedRun: z.literal(true).optional(),
+    replacedByCommentId: z.uuid().optional(),
     version: z.literal(1),
     chatMessage: z.object({
       sourceTaskId: z.uuid(),
@@ -1297,7 +1301,8 @@ export const issueCommentMetadataSchema = z
     sections: z.array(issueCommentMetadataSectionSchema).max(20),
   })
   .strict()
-  .refine(metadata => metadata.onboardingWelcomeAgentId !== undefined || metadata.sections.length > 0, {
+  .refine(metadata => metadata.onboardingWelcomeAgentId !== undefined || metadata.editOf !== undefined ||
+    metadata.replacedByCommentId !== undefined || metadata.sections.length > 0, {
     path: ["sections"],
     message: "Comment metadata requires at least one section",
   });
@@ -1333,6 +1338,12 @@ export const addIssueCommentSchema = z.object({
 });
 
 export type AddIssueComment = z.infer<typeof addIssueCommentSchema>;
+
+export const editResendIssueCommentSchema = z.object({
+  body: addIssueCommentSchema.shape.body.refine(body => body.trim().length > 0, "Message cannot be empty"),
+  clientRequestId: z.uuid(),
+}).strict();
+export type EditResendIssueComment = z.infer<typeof editResendIssueCommentSchema>;
 
 /** `POST /api/issues/:id/continue`: reopen a closed issue if needed and wake its assignee. */
 export const continueIssueSchema = z.object({
