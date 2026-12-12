@@ -49,6 +49,7 @@ import {
   type AttachmentRef,
 } from "./task-chat-attachments";
 import { TaskChatBubbleActions } from "./TaskChatBubbleActions";
+import { TaskChatEditContext, TaskChatMessageEditor } from "./TaskChatMessageEditor";
 import { TaskChatSystemNotice } from "./TaskChatSystemNotice";
 import { RunFileCardsContext } from "./RunFileCardsContext";
 import { ActorProfileIdentity, CommentKvLabelsBar } from "../CommentStructuredMeta";
@@ -189,6 +190,8 @@ function TaskChatBubbleContent({
   const runFileCards = useContext(RunFileCardsContext);
   // Task attachments share the page gallery; standalone images retain the bubble viewer.
   const openIssueGallery = useContext(IssueGalleryContext);
+  const editAction = useContext(TaskChatEditContext);
+  const [editing, setEditing] = useState(false);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   // Keep MarkdownBody's memo boundary intact when only the live tail changes.
   // A fresh callback here reparses every historical response on every update.
@@ -216,6 +219,7 @@ function TaskChatBubbleContent({
 
   const isHuman = item.author === "human";
   const isOwnMessage = isHuman && item.isCurrentUser === true;
+  const canEdit = isOwnMessage && !item.optimistic && editAction?.commentId === item.id;
   const sentFromIMessage = isHuman && item.sourceChannel === "imessage-photon";
   // Short notes before the timestamp: the message ran as a swarm, or came from iMessage.
   const footerNotes = [
@@ -279,6 +283,26 @@ function TaskChatBubbleContent({
     lightboxSrc === null
       ? -1
       : Math.max(0, mediaRefs.findIndex((ref) => ref.url === lightboxSrc));
+  if (item.replacedByCommentId) {
+    return (
+      <details className={cn("w-fit max-w-full rounded-lg border border-border px-3 py-2 text-sm", isOwnMessage && "ml-auto")}>
+        <summary className="cursor-pointer text-muted-foreground">Edited</summary>
+        <MarkdownBody className="paperclip-chat-markdown" softBreaks deferImages>{item.text}</MarkdownBody>
+      </details>
+    );
+  }
+  if (editing && editAction) {
+    return (
+      <div className="flex w-full justify-end">
+        <TaskChatMessageEditor
+          original={item.text}
+          replyRunning={canEdit && editAction.replyRunning}
+          send={data => editAction.send(item.id, data)}
+          onClose={() => setEditing(false)}
+        />
+      </div>
+    );
+  }
   return (
     <div
       data-conversation-message={isHuman ? "human" : "agent"}
@@ -489,7 +513,7 @@ function TaskChatBubbleContent({
       ) : isOwnMessage ? (
         <div className="group/message-toolbar flex items-center gap-1">
           <div className="transition-opacity motion-reduce:transition-none sm:opacity-0 sm:group-hover/message-toolbar:opacity-100 sm:group-focus-within/message-toolbar:opacity-100 pointer-coarse:opacity-100">
-            <TaskChatBubbleActions copyText={item.text} />
+            <TaskChatBubbleActions copyText={item.text} onEdit={canEdit ? () => setEditing(true) : undefined} />
           </div>
           <span className="px-1 text-(length:--text-micro) text-muted-foreground">
             {footerLine}

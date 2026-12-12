@@ -456,6 +456,28 @@ The swarm runs with the agent's own instructions, as an ordinary turn does: its 
 
 Deleting a request comment withdraws it: the swarm does not run and later work is ordinary. A later `/swarm` on the same task replaces an earlier request that has not completed. The earlier request never runs, neither as a swarm nor as ordinary work. Other comments sent in the meantime reach the agent in an ordinary turn, never inside the swarm's request.
 
+### Edit and Resend a Sent Message
+
+`POST /api/issues/:id/comments/:commentId/edit-resend` accepts
+`{ "body": "Revised message", "clientRequestId": "<uuid>" }`. A board user
+with write access can replace their latest sent message when there is no later
+human message. Agent-authored messages, deleted originals and messages already
+used to answer an interaction are ineligible. Queued messages return `409`
+with `comment_still_queued` and use the queued message editor. A directly
+linked native session uses its own editor.
+
+The response is `200` with the new comment. Reusing the same request ID and
+body returns the saved comment. The new comment's `metadata.editOf` references
+the original ID. The original preserves its text and exposes
+`metadata.replacedByCommentId` in comment reads. The server owns these fields.
+Attachments retain their IDs and move to the new comment when their link
+remains in the text or they were attached without a link.
+
+If a running turn received the original, its operator Stop is recorded before the
+replacement transaction. The comment pair and `issue.comment_edit_resent`
+activity commit together. A failed replacement rolls them back and reports
+whether the Stop was recorded or its outcome is unknown.
+
 ### Discard a Queued Comment
 
 ```

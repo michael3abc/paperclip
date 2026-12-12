@@ -361,10 +361,10 @@ export async function buildExecutionContinuation(input: {
         (row.authorUserId ? "user" : row.authorAgentId ? "agent" : "system"),
       authorId: row.authorUserId ?? row.authorAgentId,
       createdByRunId: row.createdByRunId,
-      body: row.deletedAt ? "" : safe.body,
+      body: row.deletedAt || row.metadata?.replacedByCommentId ? "" : safe.body,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
-      deleted: row.deletedAt !== null,
+      deleted: row.deletedAt !== null || !!row.metadata?.replacedByCommentId,
       sourceTrust: row.sourceTrust,
     };
   });
@@ -559,7 +559,7 @@ export async function buildExecutionContinuation(input: {
                     object(object(queue.payload).queuedCommentInterrupt).actorId === value.actorId &&
                     queuedCommentIdsFromWakePayload(queue.payload).includes(comment.id))
                 : comment.authorUserId === value.actorId) &&
-              !comment.createdByRunId && !comment.deletedAt));
+              !comment.createdByRunId && !comment.deletedAt && !comment.metadata?.replacedByCommentId));
     const workspaceAuthorization = await workspaceRecoveryContinuation(db, input);
     const verifiedWorkspace = workspaceAuthorization?.previousRunId === explicitUserSource &&
       workspaceAuthorization?.commentId === explicitContinuation.commentId;

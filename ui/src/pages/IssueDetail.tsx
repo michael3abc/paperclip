@@ -1,3 +1,4 @@
+import type { EditResendIssueComment } from "@paperclipai/shared";
 import { recordAgentChatVisit } from "@/lib/recent-agent-chats";
 import { AgentChatHeader } from "@/components/AgentChatTabs";
 import { createUuid } from "@/lib/uuid";
@@ -1296,6 +1297,7 @@ type IssueDetailChatTabProps = {
   commentsOlderError?: boolean;
   onLoadOlderComments: () => void;
   onRefreshLatestComments: () => Promise<unknown> | void;
+  onEditResendComment?: (commentId: string, data: EditResendIssueComment) => Promise<void>;
   onWorkModeChange?: (workMode: IssueWorkMode) => Promise<void> | void;
   composerRef: Ref<IssueChatComposerHandle>;
   /** Optional node rendered inline directly above the reply composer (e.g. the monitor strip). */
@@ -1457,6 +1459,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
   commentsOlderError = false,
   onLoadOlderComments,
   onRefreshLatestComments,
+  onEditResendComment,
   onWorkModeChange,
   composerRef,
   composerAccessory,
@@ -2871,6 +2874,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
             onInterruptQueued={interruptQueuedComments}
             queuedCommentQueue={visibleQueuedCommentQueue}
             onEditQueuedComment={editQueuedComment}
+            onEditResendComment={onEditResendComment}
             onReorderQueuedComments={reorderQueuedComments}
             onSteerQueuedComment={steerQueuedComment}
             onDiscardQueuedComment={discardQueuedComment}
@@ -4539,6 +4543,18 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       });
     }
   }, [issueCacheRefs, queryClient]);
+
+  const editResendComment = useCallback(async (commentId: string, data: EditResendIssueComment) => {
+    if (!issueId) return;
+    const saved = await issuesApi.editResendComment(issueId, commentId, data);
+    retainComment(saved);
+    invalidateIssueRunState();
+    await Promise.all(issueCacheRefs.flatMap(ref => [
+      queryClient.invalidateQueries({ queryKey: queryKeys.issues.comments(ref) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.issues.queuedComments(ref) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.issues.attachments(ref) }),
+    ]));
+  }, [issueId, retainComment, invalidateIssueRunState, issueCacheRefs, queryClient]);
 
   const invalidateIssueDocumentAnnotationState = useCallback(() => {
     queryClient.invalidateQueries({
@@ -9050,6 +9066,10 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                   commentsLoadingOlder={paginatedConversation ? earlierChatComments.isFetching : commentsLoadingOlder}
                   onLoadOlderComments={loadOlderComments}
                   onRefreshLatestComments={refetchLatestComments}
+                  onEditResendComment={canManageTreeControl &&
+                    (!issue.conversationAgentId || issue.conversationUserId === (currentUserId ?? "local-board")) &&
+                    (issue.conversationAgentId || !["done", "cancelled", "backlog"].includes(issue.status))
+                    ? editResendComment : undefined}
                   composerRef={commentComposerRef}
                   composerAccessory={
                     <>

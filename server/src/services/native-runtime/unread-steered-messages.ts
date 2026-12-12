@@ -1,3 +1,4 @@
+import { commentNotSuperseded } from "../../lib/issue-comment-input.js";
 import { and, asc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { heartbeatRunEvents, issueComments, issueThreadInteractions, type Db } from "@paperclipai/db";
 import { unreadSteeredMessageIds } from "../../vendor/paperclip-runner/index.js";
@@ -48,6 +49,7 @@ export async function readUnreadSteeredMessages(
       eq(issueComments.companyId, input.companyId),
       eq(issueComments.issueId, input.issueId),
       inArray(issueComments.id, uuids),
+      commentNotSuperseded(),
     ));
   for (const comment of comments) texts.set(comment.id, comment.body);
   const remaining = uuids.filter((id) => !texts.has(id));

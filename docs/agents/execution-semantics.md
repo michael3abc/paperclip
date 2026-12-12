@@ -417,6 +417,20 @@ committed; retain the original evidence. See docs/agents/execution-semantics.md.
 Runner replay must keep authenticated lease renewals and order-independent command
 results responsive during slow event commits; bound the queue without pausing TCP ingress.
 
+### Edited Chat input (HOM-1325)
+
+Edit and resend records an ordinary user Stop for the exact running turn that
+received the original, then saves the replacement as new input. The replacement
+postdates the Stop and is admitted through the existing comment wake path.
+The wake identifies the original timestamp and says to use the replacement.
+If the stopped turn had started, it includes
+「上一次可能已部分執行，先檢查現況再做」.
+
+Superseded comments are readable history. The saved replacement marker excludes
+the original from the outbox, fresh session replay, pending-run admission, the
+personal Stop Retry exception and non-delivery notices. A failed replacement
+transaction preserves both the original and any Stop already recorded.
+
 ## Rejected queued comment presentation (HOM-1114)
 
 Dispatch cancellation for invalid saved input, a superseding retry input, or a

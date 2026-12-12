@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 
+import { createServer } from "node:http";
+import editFixture from "../../../server/src/__tests__/fixtures/issue-comment-edit-resend.json";
+import { issuesApi } from "@/api/issues";
+import type { IssueComment } from "@paperclipai/shared";
 import type { ComponentProps, ReactElement } from "react";
 import { act, forwardRef, useImperativeHandle, type ForwardedRef } from "react";
 import { flushSync } from "react-dom";
@@ -120,6 +124,7 @@ vi.mock("@/lib/router", () => ({
   ),
 }));
 vi.mock("@/components/MarkdownEditor", () => ({
+  touchKeyboardPrimary: () => false,
   MarkdownEditor: forwardRef(function MockMarkdownEditor(
     { value, onChange }: { value: string; onChange: (value: string) => void },
     ref: ForwardedRef<unknown>,
@@ -690,6 +695,196 @@ it.each(["Chat", "Classic"])("shows persisted unexecuted calls beside only the a
   expect(details?.open).toBe(true);
   show();
   expect(container.querySelectorAll('[data-testid="unexecuted-tool-call-notice"]')).toHaveLength(1);
+});
+
+const editReceipt = editFixture.comments.find(comment => comment.metadata?.editOf)!;
+const editOriginal = editFixture.comments.find(comment => comment.metadata?.replacedByCommentId)!;
+const editIssueId = editOriginal.issueId;
+const editUserId = editOriginal.authorUserId!;
+
+async function serveSharedEditFixture() {
+  const posted: unknown[] = [];
+  let rejectNextEdit = false;
+  const server = createServer(async (req, res) => {
+    const path = `/api/issues/${editIssueId}/comments`;
+    let status = 404;
+    let body: unknown = { error: "Fixture endpoint not found" };
+    if (req.method === "GET" && req.url === path) {
+      status = 200;
+      body = editFixture.comments;
+    }
+    if (req.method === "POST" && req.url === `${path}/${editOriginal.id}/edit-resend`) {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      posted.push(JSON.parse(Buffer.concat(chunks).toString()));
+      status = rejectNextEdit ? 500 : 200;
+      body = rejectNextEdit ? { error: "The original reply was stopped. The edited message could not be saved." } : editReceipt;
+      rejectNextEdit = false;
+    }
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as { port: number };
+  const fetch = globalThis.fetch.bind(globalThis);
+  vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => fetch(
+    new URL(String(url), `http://127.0.0.1:${address.port}`), init,
+  ));
+  return { posted, rejectNext: () => { rejectNextEdit = true; },
+    close: () => new Promise<void>(resolve => server.close(() => resolve())) };
+}
+
+function editButton() {
+  return container.querySelector<HTMLButtonElement>('button[aria-label="Edit message"]')!;
+}
+
+function changeEditText(input: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+  act(() => {
+    setter.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("edits only the latest sent human message and sends the shared request once", async () => {
+  const fixture = await serveSharedEditFixture();
+  const original = { ...editOriginal, metadata: null } as unknown as IssueComment;
+  const reply = editFixture.comments.find(comment => comment.authorType === "agent")! as unknown as IssueComment;
+  const person = (id: string, authorUserId: string, createdAt: Date): IssueComment =>
+    ({ ...original, id, authorUserId, body: id, createdAt, updatedAt: createdAt });
+  const queued = person("Queued message", editUserId, new Date("2026-05-31T10:00:00Z"));
+  const queue: IssueQueuedCommentQueue = {
+    issueId: editIssueId, queueId: "queue", state: "deferred", targetRunId: null,
+    revision: "queue-revision", protocol: "legacy", steeringDisposition: "unsupported",
+    entries: [{ comment: queued, position: 0, canEdit: true, canDiscard: true }],
+  };
+  const onEditQueuedComment = vi.fn(async () => {});
+  try {
+    const props = {
+      comments: [person("Earlier message", editUserId, new Date("2026-05-30T08:00:00Z")),
+        person("Someone else's message", "other", new Date("2026-05-31T08:00:00Z")), queued, original, reply],
+      issueId: editIssueId,
+      currentUserId: editUserId,
+      issueStatus: "in_progress" as const,
+      liveRuns: [{
+        id: "active-reply", agentId: "assistant", agentName: "Assistant", adapterType: "process",
+        status: "running", invocationSource: "on_demand", triggerDetail: null, finishedAt: null,
+        startedAt: new Date().toISOString(), createdAt: new Date().toISOString(),
+      }],
+      queuedCommentQueue: queue,
+      onEditQueuedComment,
+      onAdd: async () => {},
+      onEditResendComment: async (commentId: string, data: typeof editFixture.request) => {
+        await issuesApi.editResendComment(editIssueId, commentId, data);
+      },
+    };
+    queryClient.setQueryData(queryKeys.instance.experimentalSettings, { enableLegacyComposerSubmit: false });
+    render(<TaskChatThread {...props} />);
+    expect(container.querySelectorAll('button[aria-label="Edit message"]')).toHaveLength(1);
+    expect(editButton().closest("[data-conversation-message]")?.textContent).toContain(original.body);
+    expect(editButton().parentElement?.parentElement?.classList.contains("pointer-coarse:opacity-100")).toBe(true);
+    const queueMenu = container.querySelector<HTMLButtonElement>('button[aria-label="Queued message actions: Queued message"]')!;
+    expect(queueMenu).not.toBeNull();
+    act(() => { queueMenu.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const queueEdit = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      .find(item => item.textContent?.trim() === "Edit message");
+    expect(queueEdit).toBeDefined();
+    act(() => { queueEdit?.click(); });
+    expect(container.textContent).toContain("Editing queued message");
+    act(() => { editorCallbacks.change("Updated queued message"); });
+    await act(async () => { container.querySelector<HTMLButtonElement>('button[aria-label="Save queued message"]')?.click(); });
+    expect(onEditQueuedComment).toHaveBeenCalledExactlyOnceWith(queued.id, "Updated queued message", queue.revision);
+
+    expect(fixture.posted).toHaveLength(0);
+
+    act(() => { editButton().click(); });
+    const input = () => container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit message"]')!;
+    const send = () => input().form!.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(input().value).toBe(original.body);
+    expect(input().form!.textContent).toContain("Sending will stop the current reply");
+    expect(send().disabled).toBe(true);
+    changeEditText(input(), "");
+    expect(send().disabled).toBe(true);
+    act(() => { input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(input()).toBeNull();
+    expect(fixture.posted).toHaveLength(0);
+
+    act(() => { editButton().click(); });
+    changeEditText(input(), editFixture.request.body);
+    act(() => {
+      input().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }));
+      input().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    });
+    expect(fixture.posted).toHaveLength(0);
+    vi.spyOn(crypto, "randomUUID").mockReturnValue(editFixture.request.clientRequestId as ReturnType<Crypto["randomUUID"]>);
+    await act(async () => {
+      input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await vi.waitFor(() => expect(fixture.posted).toEqual([editFixture.request]));
+    });
+    await vi.waitFor(() => expect(input()).toBeNull());
+  } finally {
+    await fixture.close();
+  }
+});
+
+it("retains the draft and reuses its request ID after a write error", async () => {
+  const fixture = await serveSharedEditFixture();
+  const original = { ...editOriginal, metadata: null } as unknown as IssueComment;
+  try {
+    fixture.rejectNext();
+    vi.spyOn(crypto, "randomUUID").mockReturnValue(editFixture.request.clientRequestId as ReturnType<Crypto["randomUUID"]>);
+    render(<TaskChatThread comments={[original]} issueId={editIssueId} currentUserId={editUserId} onAdd={async () => {}}
+      onEditResendComment={async (id, data) => { await issuesApi.editResendComment(editIssueId, id, data); }} />);
+    act(() => { editButton().click(); });
+    const input = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit message"]')!;
+    const send = input.form!.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    changeEditText(input, editFixture.request.body);
+    await act(async () => {
+      send.click();
+      await vi.waitFor(() => expect(fixture.posted).toHaveLength(1));
+    });
+    await vi.waitFor(() => expect(input.form?.querySelector('[role="alert"]')?.textContent).toContain("reply was stopped"));
+    expect(input.value).toBe(editFixture.request.body);
+    await act(async () => {
+      send.click();
+      await vi.waitFor(() => expect(fixture.posted).toEqual([editFixture.request, editFixture.request]));
+    });
+  } finally {
+    await fixture.close();
+  }
+});
+
+it.each(["Chat", "Classic"])("renders the server's saved correction after %s reload", async surface => {
+  const fixture = await serveSharedEditFixture();
+  try {
+    const show = async () => {
+      const comments = await issuesApi.listComments(editIssueId);
+      render(surface === "Chat"
+        ? <TaskChatThread comments={comments} issueId={editIssueId} currentUserId={editUserId} showComposer={false} onAdd={async () => {}} />
+        : <MemoryRouter><CommentThread comments={comments} onAdd={async () => {}} /></MemoryRouter>);
+    };
+    for (let load = 0; load < 2; load++) {
+      await show();
+      expect(container.textContent).toContain("Earlier agent reply");
+      expect(container.textContent).toContain(editReceipt.body);
+      if (surface === "Chat") {
+        const edited = Array.from(container.querySelectorAll("details")).find(el => el.querySelector("summary")?.textContent === "Edited");
+        expect(edited?.open).toBe(false);
+        act(() => { edited?.querySelector("summary")?.click(); });
+        expect(edited?.open).toBe(true);
+        expect(edited?.textContent).toContain(editOriginal.body);
+        expect(Array.from(container.querySelectorAll('[data-conversation-message="human"]')).at(-1)?.textContent)
+          .toContain(editReceipt.body);
+      } else {
+        expect(container.querySelector(`#comment-${editOriginal.id}`)?.textContent).toContain("Replaced by a newer message");
+        expect(editButton()).toBeNull();
+      }
+      render(<div />);
+    }
+  } finally {
+    await fixture.close();
+  }
 });
 
 it("keeps the saved non-delivery notice beside the Classic comment", () => {

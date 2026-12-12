@@ -1,3 +1,4 @@
+import { commentNotSuperseded } from "../lib/issue-comment-input.js";
 import { sessionBridgeChatBinding } from "./session-bridge-chat.js";
 import { RESPONSIBILITIES_OFF_GUIDANCE } from "./responsibilities-disabled.js";
 import { isContextCompactionRun } from "./context-compaction.js";
@@ -588,6 +589,7 @@ export async function conversationReplay(
         eq(issueComments.companyId, companyId),
         eq(issueComments.issueId, issueId),
         isNull(issueComments.deletedAt),
+        commentNotSuperseded(),
         boundary
           ? sql`(${issueComments.createdAt}, ${issueComments.id}) > (select cursor.created_at, cursor.id from issue_comments cursor where cursor.id = ${boundary.id}::uuid)`
           : undefined,
@@ -625,6 +627,7 @@ export async function undeliveredConversationComments(
         eq(issueComments.companyId, companyId),
         eq(issueComments.issueId, issueId),
         isNull(issueComments.deletedAt),
+        commentNotSuperseded(),
         sql`${issueComments.authorUserId} is not null`,
         isNull(issueComments.authorAgentId),
         eq(issueComments.origin, "comment"),

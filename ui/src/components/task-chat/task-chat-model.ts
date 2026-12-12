@@ -126,6 +126,7 @@ export interface TaskChatTokenUsage {
 export interface TaskChatMessageItem {
   unexecutedToolCallText?: IssueCommentMetadata["unexecutedToolCallText"];
   nonDelivery?: IssueComment["nonDelivery"];
+  replacedByCommentId?: string;
   origin?: IssueComment["origin"];
   /** Stable UI identity through optimistic acknowledgement; id remains canonical. */
   renderKey?: string;

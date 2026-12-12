@@ -1689,6 +1689,7 @@ const BOARD_DECISION_PROJECTION_ACTIONS = new Set([
 // Headless board actions that can persist a comment on the issue without
 // emitting a separate `issue.comment_added` event.
 const BOARD_COMMENT_PRODUCING_ACTIONS = new Set([
+  "issue.comment_edit_resent",
   "board.comment.posted",
   "board.task.lease_released",
   "board.task.completed",
@@ -1987,7 +1988,7 @@ function invalidateActivityQueries(
             ...(visibleConversation || isBoardCommentAction ? undefined : invalidationOptions),
           });
         }
-        if (action?.startsWith("issue.attachment_") || action?.startsWith("issue.work_product_")) {
+        if (action === "issue.comment_edit_resent" || action?.startsWith("issue.attachment_") || action?.startsWith("issue.work_product_")) {
           // These cards are durable API objects, not streamed text. Refresh the
           // visible task too, including attachments bound to an existing comment.
           queryClient.invalidateQueries({ queryKey: queryKeys.issues.attachments(ref) });
