@@ -495,6 +495,7 @@ import {
       for (const target of [other, agent, earlier, deleted]) await f.edit(target.id).expect(409);
       await f.edit(randomUUID()).expect(404);
       await f.edit(f.original.id, agentActor).expect(403);
+      await agentActor.post(`${f.commentsPath}/${f.original.id}/edit-resend`).send({}).expect(403);
       await f.edit(f.original.id, foreign).expect(404);
       const queued = await add({ authorUserId: "local-board", authorType: "user", clientRequestId: randomUUID() });
       const refusal = await f.edit(queued.id).expect(409);
