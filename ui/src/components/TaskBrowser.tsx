@@ -8,7 +8,9 @@ import { usePageVisibility } from "@/lib/page-visibility";
 import { loadBrowserRfb, type BrowserRfb } from "@/lib/task-browser-rfb";
 import {
   TASK_BROWSER_BACKSPACE_KEYSYM, TASK_BROWSER_MODIFIER_KEYSYMS, TASK_BROWSER_PASTE_LIMIT, TASK_BROWSER_RETURN_KEYSYM,
+  TINY11_CLIPBOARD_LIMIT_BYTES, TINY11_PASTE_KEY_DELAY_MS,
   isTaskBrowserNumLock, isTaskBrowserPasteShortcut, taskBrowserKeypadDigit, taskBrowserPasteKeysyms, taskBrowserTextKeysyms,
+  tiny11ClipboardTooLarge, tiny11PasteKeys, tiny11TextKeyEvents,
 } from "@/lib/task-browser-keys";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -116,7 +118,7 @@ async function releaseTaskBrowserLease(issueId: string, lease: string) {
 const MOBILE_INPUT_SENTINEL = "\u200b";
 
 function bindMobileInput(field: HTMLTextAreaElement, canSend: () => boolean,
-  send: (keysyms: number[]) => void, pasteText: (text: string) => void) {
+  send: (keysyms: number[]) => void, typeText: (text: string) => void, pasteText: (text: string) => void) {
   let composing = false;
   const ready = () => canSend() && field.ownerDocument.activeElement === field;
   const reset = () => {
@@ -129,7 +131,7 @@ function bindMobileInput(field: HTMLTextAreaElement, canSend: () => boolean,
     if (!composing) return;
     composing = false;
     if (!ready()) return;
-    send(taskBrowserTextKeysyms(event.data));
+    typeText(event.data);
     reset();
   };
   const edit = (event: InputEvent) => {
@@ -152,7 +154,7 @@ function bindMobileInput(field: HTMLTextAreaElement, canSend: () => boolean,
         if (data == null && before) return;
         const text = data ?? field.value.replace(MOBILE_INPUT_SENTINEL, "");
         if (event.inputType === "insertFromPaste") pasteText(text);
-        else send(taskBrowserTextKeysyms(text));
+        else typeText(text);
         break;
       }
       default:
@@ -354,24 +356,64 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
 
   // Keyboard fixes for the pinned noVNC/x11vnc pair (HOM-411). Capture runs before noVNC's
   // canvas listener; nothing is intercepted unless this user currently owns input.
+  // Tiny11 pastes natively through the guest clipboard and Ctrl+V (Owner 2026-12-12).
   useEffect(() => {
     const viewport = target.current;
     if (!viewport || !canInput) return;
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    // Whether the local Left Control is down, so Tiny11's Ctrl+V leaves it pressed for the next shortcut.
+    let controlLeft = false;
     const tap = (socket: BrowserRfb, keysym: number, code: string | null) => {
       socket.sendKey(keysym, code, true); socket.sendKey(keysym, code, false);
     };
-    const send = (socket: BrowserRfb, keysyms: number[]) => {
+    const releaseModifiers = (socket: BrowserRfb) => {
       // The remote may still hold modifiers from the local keyboard or paste shortcut.
       for (const modifier of TASK_BROWSER_MODIFIER_KEYSYMS) socket.sendKey(modifier, null, false);
+    };
+    const send = (socket: BrowserRfb, keysyms: number[]) => {
+      releaseModifiers(socket);
       for (const keysym of keysyms) tap(socket, keysym, null);
     };
+    const nativePaste = (socket: BrowserRfb, text: string) => {
+      if (!text) return;
+      if (tiny11ClipboardTooLarge(text)) {
+        setPasteNotice(`貼上內容超過 ${TINY11_CLIPBOARD_LIMIT_BYTES / 1024} KB，未送出。`);
+        return;
+      }
+      setPasteNotice("");
+      socket.clipboardPasteFrom(text);
+      // The guest fetches the text through this viewer when Ctrl+V reads the new clipboard.
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        if (rfb.current !== socket) return;
+        for (const [keysym, code, down] of tiny11PasteKeys(controlLeft)) socket.sendKey(keysym, code, down);
+      }, TINY11_PASTE_KEY_DELAY_MS);
+      timers.add(timer);
+    };
     const pasteText = (socket: BrowserRfb, text: string) => {
+      if (tiny11) { nativePaste(socket, text); return; }
       const { keysyms, tooLong, beyondAscii } = taskBrowserPasteKeysyms(text);
       if (tooLong) { setPasteNotice(`貼上內容超過 ${TASK_BROWSER_PASTE_LIMIT} 字元，未送出。`); return; }
       send(socket, keysyms);
       setPasteNotice(beyondAscii ? "已貼上；中文等非英數字元在遠端可能無法完整輸入，請確認結果。" : "");
     };
+    const typeText = (socket: BrowserRfb, text: string) => {
+      if (!tiny11) {
+        const keysyms = taskBrowserTextKeysyms(text);
+        if (keysyms.length) send(socket, keysyms);
+        return;
+      }
+      const events = tiny11TextKeyEvents(text);
+      if (!events) { nativePaste(socket, text); return; }
+      if (!events.length) return;
+      releaseModifiers(socket);
+      for (const [keysym, code, down] of events) socket.sendKey(keysym, code, down);
+    };
+    const trackControl = (event: KeyboardEvent) => {
+      controlLeft = event.code === "ControlLeft" ? event.type === "keydown" : controlLeft && event.ctrlKey;
+    };
     const keydown = (event: KeyboardEvent) => {
+      trackControl(event);
       const socket = rfb.current;
       if (!socket) return;
       const digit = taskBrowserKeypadDigit(event);
@@ -384,8 +426,11 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
       if (isTaskBrowserPasteShortcut(event)) event.stopPropagation();
     };
     const keyup = (event: KeyboardEvent) => {
+      trackControl(event);
       if (taskBrowserKeypadDigit(event) || isTaskBrowserNumLock(event)) { event.preventDefault(); event.stopPropagation(); }
     };
+    // noVNC releases every key when its canvas loses focus.
+    const focusOut = () => { controlLeft = false; };
     const paste = (event: ClipboardEvent) => {
       const socket = rfb.current;
       if (!socket) return;
@@ -396,19 +441,23 @@ export function TaskBrowserViewer({ issueId, enabled, status, connect, viewportC
     const socket = rfb.current;
     const unbindMobileInput = field && socket ? bindMobileInput(field,
       () => rfb.current === socket && !socket.viewOnly,
-      keysyms => { if (keysyms.length) send(socket, keysyms); },
+      keysyms => send(socket, keysyms),
+      text => typeText(socket, text),
       text => pasteText(socket, text),
     ) : undefined;
     viewport.addEventListener("keydown", keydown, true);
     viewport.addEventListener("keyup", keyup, true);
+    viewport.addEventListener("focusout", focusOut);
     viewport.addEventListener("paste", paste);
     return () => {
+      for (const timer of timers) clearTimeout(timer);
       unbindMobileInput?.();
       viewport.removeEventListener("keydown", keydown, true);
       viewport.removeEventListener("keyup", keyup, true);
+      viewport.removeEventListener("focusout", focusOut);
       viewport.removeEventListener("paste", paste);
     };
-  }, [canInput]);
+  }, [canInput, tiny11]);
   useEffect(() => { if (!canInput) setPasteNotice(""); }, [canInput]);
 
   useEffect(() => {

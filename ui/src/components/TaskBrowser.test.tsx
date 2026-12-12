@@ -25,6 +25,9 @@ class Rfb extends EventTarget {
   /** Key events that reached noVNC's own canvas listener, which swallows them (preventDefault + stopPropagation). */
   nativeKeys: string[] = [];
   sendKey = vi.fn((keysym: number, code: string | null, down: boolean) => { if (!this.viewOnly) this.keys.push([keysym, code, down]); });
+  /** Text offered as the server clipboard; noVNC ignores the call while view-only. */
+  clipboard: string[] = [];
+  clipboardPasteFrom = vi.fn((text: string) => { if (!this.viewOnly) this.clipboard.push(text); });
   constructor(readonly target: HTMLElement, readonly url: string) {
     super(); sockets.push(this); this.canvas.tabIndex = 0; target.append(this.canvas);
     for (const type of ["keydown", "keyup"] as const) this.canvas.addEventListener(type, event => {
@@ -370,6 +373,7 @@ describe("keypad and paste input (HOM-411)", () => {
     expect(event.defaultPrevented).toBe(true);
     const typed = [0x61, 0x42, 0x31, 0x20, 0x23, 0xff0d, 0x78].flatMap(keysym => [[keysym, null, true], [keysym, null, false]]);
     expect(sockets[0].keys).toEqual([...releases, ...typed]);
+    expect(sockets[0].clipboardPasteFrom).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toContain("可能無法完整輸入");
     key("keydown", { key: "Insert", code: "Insert", shiftKey: true });
     expect(sockets[0].nativeKeys).toEqual([]);
@@ -513,6 +517,115 @@ describe("touch keyboard input (HOM-1195)", () => {
     expect(keyboard()).toBeNull();
     expect(edit(field, "beforeinput", "insertText", { data: "a" })).toBe(false);
     expect(sockets[0].sendKey).not.toHaveBeenCalled();
+  });
+});
+
+describe("Tiny11 native paste (Owner 2026-12-12)", () => {
+  /** Ctrl+V as QEMU scancodes: Control first, then the other modifiers released, then V. */
+  const controlV = (holdingControlLeft = false) => [
+    [0xffe3, "ControlLeft", true],
+    [0xffe1, "ShiftLeft", false], [0xffe2, "ShiftRight", false], [0xffe9, "AltLeft", false], [0xffea, "AltRight", false],
+    [0xffeb, "MetaLeft", false], [0xffec, "MetaRight", false],
+    [0x76, "KeyV", true], [0x76, "KeyV", false],
+    ...(holdingControlLeft ? [] : [[0xffe3, "ControlLeft", false]]),
+  ];
+  function key(type: "keydown" | "keyup", init: KeyboardEventInit) {
+    const event = new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init });
+    act(() => { sockets[0].canvas.dispatchEvent(event); });
+    return event;
+  }
+  /** Opens Tiny11 with this viewer in control, then switches to fake timers for the Ctrl+V delay. */
+  async function openTiny11(keyboard = false) {
+    setTiny11({ state: "online", holder: "none" });
+    await open("查看 Tiny11 Chrome"); await press();
+    expect(sockets[0].viewOnly).toBe(false);
+    let field: HTMLTextAreaElement | null = null;
+    if (keyboard) {
+      await pointerDown(button("鍵盤")); await click("鍵盤");
+      field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="遠端瀏覽器輸入"]');
+      expect(document.activeElement).toBe(field);
+    }
+    vi.useFakeTimers();
+    return field;
+  }
+  const elapse = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
+  /** The keys sent so far, cleared for the next step. */
+  function takeKeys() { const keys = sockets[0].keys; sockets[0].keys = []; return keys; }
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("offers the local clipboard to the guest, then presses Ctrl+V", async () => {
+    await openTiny11();
+    key("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true });
+    const shortcut = key("keydown", { key: "v", code: "KeyV", ctrlKey: true });
+    expect(shortcut.defaultPrevented).toBe(false);
+    expect(sockets[0].nativeKeys).toEqual(["keydown:Control"]);
+    const text = "Hello, World! ~@#$%^&*()_+{}|:\"<>?\r\n中文第二行 é😀";
+    expect(paste(text).defaultPrevented).toBe(true);
+    expect(sockets[0].clipboard).toEqual([text]);
+    expect(sockets[0].keys).toEqual([]);
+    elapse(199); expect(sockets[0].keys).toEqual([]);
+    // Left Control is still held locally, so it stays pressed in the guest for the next shortcut.
+    elapse(1); expect(takeKeys()).toEqual(controlV(true));
+    key("keyup", { key: "Control", code: "ControlLeft" });
+    paste("x"); elapse(200);
+    expect(takeKeys()).toEqual(controlV());
+    expect(sockets[0].clipboard).toEqual([text, "x"]);
+    expect(document.body.textContent).not.toContain("可能無法完整輸入");
+  });
+
+  it("presses its own Control for Cmd+V and Shift+Insert, and forgets Control when the canvas loses focus", async () => {
+    await openTiny11();
+    key("keydown", { key: "Meta", code: "MetaLeft", metaKey: true });
+    key("keydown", { key: "v", code: "KeyV", metaKey: true });
+    paste("Cmd"); elapse(200);
+    expect(takeKeys()).toEqual(controlV());
+    key("keydown", { key: "Insert", code: "Insert", shiftKey: true });
+    paste("Insert"); elapse(200);
+    expect(takeKeys()).toEqual(controlV());
+    key("keydown", { key: "Control", code: "ControlLeft", ctrlKey: true });
+    act(() => { sockets[0].canvas.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+    paste("blurred"); elapse(200);
+    expect(takeKeys()).toEqual(controlV());
+    expect(sockets[0].nativeKeys).toEqual(["keydown:Meta", "keydown:Control"]);
+  });
+
+  it("refuses clipboard text over 512 KB and ignores an empty clipboard", async () => {
+    await openTiny11();
+    paste("中".repeat(174_763)); elapse(200);
+    expect(sockets[0].clipboardPasteFrom).not.toHaveBeenCalled(); expect(sockets[0].keys).toEqual([]);
+    expect(document.body.textContent).toContain("貼上內容超過 512 KB，未送出。");
+    paste(""); elapse(200);
+    expect(sockets[0].clipboardPasteFrom).not.toHaveBeenCalled(); expect(sockets[0].keys).toEqual([]);
+    paste("a".repeat(512 * 1024)); elapse(200);
+    expect(sockets[0].clipboard).toHaveLength(1); expect(takeKeys()).toEqual(controlV());
+    expect(document.body.textContent).not.toContain("512 KB");
+  });
+
+  it("does not press Ctrl+V after control returns before the delay ends", async () => {
+    await openTiny11();
+    paste("late");
+    expect(sockets[0].clipboard).toEqual(["late"]);
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(sockets[0].viewOnly).toBe(true);
+    elapse(1000);
+    expect(sockets[0].sendKey).not.toHaveBeenCalled();
+  });
+
+  it("types shifted US characters with Shift from the touch keyboard and pastes other text natively", async () => {
+    const field = (await openTiny11(true))!;
+    act(() => { field.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: "Ab!" })); });
+    const tapKey = (keysym: number) => [[keysym, null, true], [keysym, null, false]];
+    const shifted = (keysym: number) => [[0xffe1, null, true], ...tapKey(keysym), [0xffe1, null, false]];
+    expect(takeKeys()).toEqual([...releases, ...shifted(0x41), ...tapKey(0x62), ...shifted(0x21)]);
+    act(() => { field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })); });
+    act(() => { field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "中文" })); });
+    expect(sockets[0].clipboard).toEqual(["中文"]);
+    elapse(200); expect(takeKeys()).toEqual(controlV());
+    expect(paste("Copied\r\n", field).defaultPrevented).toBe(true);
+    expect(sockets[0].clipboard).toEqual(["中文", "Copied\r\n"]);
+    elapse(200); expect(takeKeys()).toEqual(controlV());
+    act(() => { field.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "deleteContentBackward" })); });
+    expect(takeKeys()).toEqual([...releases, ...tapKey(0xff08)]);
   });
 });
 
