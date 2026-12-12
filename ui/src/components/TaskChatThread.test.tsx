@@ -579,7 +579,10 @@ it.each([true, false])("keeps an upload attached when a conversation draft becom
   const file = new File(["notes"], "chat-notes.txt", { type: "text/plain" });
   Object.defineProperty(input, "files", { configurable: true, value: [file] });
   await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
-  expect(onAttachImage).toHaveBeenCalledExactlyOnceWith(file);
+  expect(onAttachImage).toHaveBeenCalledExactlyOnceWith(file, expect.objectContaining({
+    onProgress: expect.any(Function),
+    signal: expect.any(AbortSignal),
+  }));
   expect(container.querySelector('[data-testid="task-chat-composer-attachments"]')?.textContent).toContain("chat-notes.txt");
 
   render(<TaskChatThread {...props} issueId="persisted-chat" initialHistoryPending />);

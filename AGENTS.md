@@ -373,7 +373,8 @@ Preserve modifier clicks and raw/download actions. Open raw serves explicitly li
 audio MIME types inline; attachment `?download=1` still forces a download. See `docs/agents/ui-features.md`.
 
 HOM-1332: issue attachment uploads preflight against the server's effective
-inclusive limit. Chat reports byte progress, separates stall and response
+inclusive limit. Keep the anonymous, no-store attachment limit endpoint in
+OpenAPI. Chat reports byte progress, separates stall and response
 deadlines, and aborts removed uploads. Route preflight denials drain the body
 up to the attachment limit plus 1 MiB before replying. See
 `docs/api/issues.md` and `docs/agents/ui-features.md`.

@@ -706,6 +706,15 @@ describe("openapi routes", () => {
       .toEqual(["status", "commit"]);
     expect(spec.paths["/api/health"].get.responses[503]).toBeDefined();
   });
+  it("documents the anonymous attachment upload limit", () => {
+    const { spec } = loadSpecRoutes();
+    const operation = spec.paths["/api/health/attachment-upload-limit"].get;
+    expect(operation.security).toEqual([]);
+    const schema = operation.responses[200].content["application/json"].schema;
+    expect(schema.required).toEqual(["maxBytes"]);
+    expect(schema.properties.maxBytes).toMatchObject({ type: "integer", minimum: 1 });
+  });
+
   it("documents only writable agent update fields and lifecycle status requests", () => {
     const document = buildOpenApiSpec() as any;
     const properties = document.paths["/api/agents/{id}"].patch.requestBody.content["application/json"].schema.properties;
