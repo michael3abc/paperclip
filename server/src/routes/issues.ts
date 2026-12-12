@@ -20626,9 +20626,9 @@ export function issueRoutes(
 
   router.post(
     "/issues/:id/comments/:commentId/edit-resend",
+    (req, _res, next) => { assertBoard(req); next(); },
     validate(editResendIssueCommentSchema),
     async (req, res) => {
-      assertBoard(req);
       const userId = req.actor.userId;
       if (!userId) throw forbidden("Board user access required");
       const commentId = req.params.commentId as string;
