@@ -3,6 +3,7 @@ import { getPageVisibility, getVisibilityHeaderValue } from "@/lib/page-visibili
 import { tenantSessionRecovery } from "@/lib/tenant-session-recovery";
 import { ApiError, apiErrorFromResponse } from "./api-error";
 import { errorCopy } from "./errors";
+import { uploadForm, type FormUploadOptions } from "./form-upload";
 export { ApiError, apiErrorFromResponse, type ApiErrorOptions } from "./api-error";
 import { readApiJson } from "./response";
 
@@ -143,6 +144,10 @@ export async function requestResponse(path: string, init?: RequestInit): Promise
     ...init,
     headers,
   });
+  return checkedApiResponse(res);
+}
+
+async function checkedApiResponse(res: Response): Promise<Response> {
   if (!res.ok) {
     const errorBody = await readApiJson(res);
     const recovery = tenantSessionRecovery.recoverIfNeeded(res.status, errorBody);
@@ -154,6 +159,10 @@ export async function requestResponse(path: string, init?: RequestInit): Promise
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await requestResponse(path, init);
+  return readResponse<T>(res);
+}
+
+async function readResponse<T>(res: Response): Promise<T> {
   if (res.status === 204) return undefined as T;
   return readApiJson<T>(res);
 }
@@ -290,6 +299,18 @@ export const api = {
       // the boundary. Extra headers (e.g. an async opt-in) may still ride along.
       ...(options?.headers ? { headers: options.headers } : {}),
     }),
+  postFormWithProgress: async <T>(
+    path: string, body: FormData, options?: FormUploadOptions & Pick<RequestOptions, "headers">,
+  ) => {
+    if (options?.signal?.aborted) throw abortError();
+    const headers = new Headers(options?.headers);
+    applyObservabilityHeaders(headers);
+    const outage = activeSimulatedOutage();
+    const res = outage
+      ? await apiFetch(`${BASE}${path}`, { signal: options?.signal })
+      : await uploadForm(`${BASE}${path}`, body, headers, options);
+    return readResponse<T>(await checkedApiResponse(res));
+  },
   put: <T>(path: string, body: unknown, options?: RequestOptions) =>
     request<T>(path, { method: "PUT", body: JSON.stringify(body), signal: options?.signal }),
   /** Raw binary upload (e.g. one chunked import-transfer part); the body travels as-is. */

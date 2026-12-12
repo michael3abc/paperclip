@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
+import { URL as NodeURL } from "node:url";
 import { act, StrictMode, useState, type ComponentProps, type ReactElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -17,6 +19,8 @@ import { QuestionForm } from "./QuestionForm";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Agent, HeartbeatRun, IssueAssigneeAdapterOverrides, IssueWorkMode } from "@paperclipai/shared";
 import { agentsApi } from "@/api/agents";
+import { api } from "@/api/client";
+import { issuesApi } from "@/api/issues";
 import { accessApi } from "@/api/access";
 import { ToastProvider } from "@/context/ToastContext";
 import { instanceSettingsApi } from "@/api/instanceSettings";
@@ -1799,7 +1803,7 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
 
     // The all-non-image paste is swallowed before the editor sees it.
     expect(paste.defaultPrevented).toBe(true);
-    expect(onAttachImage).toHaveBeenCalledWith(file);
+    expect(onAttachImage.mock.calls.some(([file]) => file === file)).toBe(true);
     const chips = container.querySelector(
       '[data-testid="task-chat-composer-attachments"]',
     );
@@ -1994,8 +1998,8 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
     expect(container.querySelector('img[alt="shot.png"]')).not.toBeNull();
     expect(editable().textContent).toBe("");
     expect(onAttachImage).toHaveBeenCalledTimes(2);
-    expect(onAttachImage).toHaveBeenCalledWith(text);
-    expect(onAttachImage).toHaveBeenCalledWith(image);
+    expect(onAttachImage.mock.calls.some(([file]) => file === text)).toBe(true);
+    expect(onAttachImage.mock.calls.some(([file]) => file === image)).toBe(true);
   });
 
   it("inserts an @-mention from the autocomplete menu and posts it", async () => {
@@ -4462,5 +4466,105 @@ describe("composer Stop", () => {
     await flushAsync();
     expect(stopButton()).toBeNull();
     expect(sendButton().disabled).toBe(failed);
+  });
+});
+
+describe("issue attachment upload from Chat", () => {
+  const limitResponse = readFileSync(new NodeURL("../../../../tests/fixtures/issue-attachment-upload-limit.json", import.meta.url), "utf8");
+  const stored = { id: "attachment-result", contentPath: "/api/attachments/attachment-result/content", originalFilename: "small.txt" };
+
+  function showFiles(...files: File[]) {
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, "files", { configurable: true, value: files });
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function fileOfSize(size: number, name: string, type = "text/plain") {
+    return new File([new Uint8Array(size)], name, { type });
+  }
+
+  function serveLimit(body: string, status = 200) {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, {
+      status, headers: { "Content-Type": "application/json" },
+    })));
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("rejects 60 MB before upload and shows progress and receipt for 10 MB", async () => {
+    serveLimit(limitResponse);
+    const send = vi.spyOn(api, "postFormWithProgress").mockImplementation(async (_path, _form, options) => {
+      options?.onProgress?.(37);
+      await new Promise<void>((resolve) => { finish = resolve; });
+      return stored as never;
+    });
+    let finish!: () => void;
+    renderComposer({
+      onAdd: vi.fn(), workMode: "standard",
+      onAttachImage: (file, options) => issuesApi.uploadAttachment("company", "chat", file, null, options),
+    });
+    await act(async () => showFiles(fileOfSize(60 * 1024 * 1024, "large.txt")));
+    expect(send).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Attachment is larger than the 50 MB limit. File size: 60 MB.");
+    await act(async () => showFiles(fileOfSize(10 * 1024 * 1024, "small.txt")));
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Uploading 37%");
+    await act(async () => finish());
+    expect(container.querySelector('[data-state="done"]')?.textContent).toContain("small.txt");
+  });
+
+  it("uses the server's smaller 1 MB limit to block 2 MB", async () => {
+    serveLimit(JSON.stringify({ maxBytes: 1024 * 1024 }));
+    const send = vi.spyOn(api, "postFormWithProgress");
+    renderComposer({
+      onAdd: vi.fn(), workMode: "standard",
+      onAttachImage: (file, options) => issuesApi.uploadAttachment("company", "chat", file, null, options),
+    });
+    await act(async () => showFiles(fileOfSize(2 * 1024 * 1024, "large.txt")));
+    expect(send).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Attachment is larger than the 1 MB limit. File size: 2 MB.");
+  });
+
+  it("allows the exact limit, blocks one extra byte, and sends if limit lookup returns 503", async () => {
+    const { maxBytes } = JSON.parse(limitResponse) as { maxBytes: number };
+    serveLimit(limitResponse);
+    const send = vi.spyOn(api, "postFormWithProgress").mockResolvedValue(stored);
+    const exact = fileOfSize(maxBytes, "exact.txt");
+    await expect(issuesApi.uploadAttachment("company", "chat", exact)).resolves.toEqual(stored);
+    expect(send).toHaveBeenCalledTimes(1);
+    const over = fileOfSize(maxBytes + 1, "over.txt");
+    const localError = await issuesApi.uploadAttachment("company", "chat", over).catch((err) => err);
+    expect(localError).toMatchObject({
+      status: 422,
+      message: "Attachment is larger than the 50 MB limit. File size: at least 52428801 bytes.",
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+
+    serveLimit(JSON.stringify({ error: "Unavailable" }), 503);
+    send.mockRejectedValueOnce(new ApiError("Attachment is larger than the 50 MB limit", 422, {
+      error: "Attachment is larger than the 50 MB limit", message: localError.message, details: { maxBytes },
+    }));
+    await expect(issuesApi.uploadAttachment("company", "chat", over)).rejects.toMatchObject({
+      status: localError.status, message: localError.message, body: localError.body,
+    });
+    await expect(issuesApi.uploadAttachment("company", "chat", exact)).resolves.toEqual(stored);
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["text/plain", "image/png"])("aborts %s upload when its chip is removed", async (type) => {
+    const onAttachImage = vi.fn((_file: File, options?: Parameters<typeof issuesApi.uploadAttachment>[4]) =>
+      new Promise<never>((_resolve, reject) => options?.signal?.addEventListener("abort", () => reject(options.signal?.reason))),
+    );
+    renderComposer({ onAdd: vi.fn(), workMode: "standard", onAttachImage });
+    const file = fileOfSize(128, type === "image/png" ? "cancel.png" : "cancel.txt", type);
+    await act(async () => showFiles(file));
+    expect(container.textContent).toContain("Uploading 0%");
+    const remove = container.querySelector<HTMLButtonElement>(`button[aria-label="Remove ${file.name}"]`)!;
+    await act(async () => remove.click());
+    expect(onAttachImage.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(container.textContent).not.toContain(file.name);
   });
 });

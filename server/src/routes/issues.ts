@@ -3346,6 +3346,30 @@ const issueListResponseCache = new Map<string, IssueListCacheEntry>();
 const issueListInflight = new Map<string, IssueListInflightEntry>();
 const issueListActorClientInflight = new Map<string, number>();
 
+type IssueDenialResponse = {
+  status(code: number): { json(body: unknown): void };
+};
+
+async function drainRejectedIssueAttachment(req: Request): Promise<boolean> {
+  // Give HTTP/3 clients a response only after they have finished sending.
+  // The chunks are discarded, and multipart framing gets one MiB of headroom.
+  const maxBytes = MAX_ATTACHMENT_BYTES + 1024 * 1024;
+  let bytes = 0;
+  try {
+    for await (const chunk of req) {
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > maxBytes) {
+        req.destroy();
+        return false;
+      }
+    }
+    return req.complete && !req.socket.destroyed;
+  } catch (err) {
+    if (req.destroyed) return false;
+    throw err;
+  }
+}
+
 export function __getIssueListResponseCacheSizeForTests() {
   return issueListResponseCache.size;
 }
@@ -5683,7 +5707,7 @@ export function issueRoutes(
 
   async function assertIssueReadAllowed(
     req: Request,
-    res: Response,
+    res: IssueDenialResponse,
     issue: Parameters<typeof decideIssueAccess>[1] & { identifier?: string | null },
     options: { allowBreakGlass?: boolean; finalForAgents?: boolean } = {},
   ) {
@@ -5770,7 +5794,7 @@ export function issueRoutes(
   /** Respond to a denied issue write with copy that names boundary, who, and path. */
   async function denyIssueWrite(
     req: Request,
-    res: Response,
+    res: IssueDenialResponse,
     issue: { identifier?: string | null; assigneeAgentId: string | null },
     code: IssueWriteDenialCode,
     extraDetails: Record<string, unknown> = {},
@@ -6222,7 +6246,7 @@ export function issueRoutes(
     return decision.allowed;
   }
 
-  function requireAgentRunId(req: Request, res: Response) {
+  function requireAgentRunId(req: Request, res: IssueDenialResponse) {
     if (req.actor.type !== "agent") return null;
     const runId = req.actor.runId?.trim();
     if (runId) return runId;
@@ -6245,7 +6269,7 @@ export function issueRoutes(
 
   async function assertAgentIssueMutationAllowed(
     req: Request,
-    res: Response,
+    res: IssueDenialResponse,
     issue: {
       id: string;
       companyId: string;
@@ -6423,7 +6447,7 @@ export function issueRoutes(
   }
 
   async function assertFreshTaskWatchdogSourceMutation(
-    res: Response,
+    res: IssueDenialResponse,
     scope: Awaited<ReturnType<typeof resolveTaskWatchdogMutationScope>>,
     issue: { id: string },
   ) {
@@ -7473,7 +7497,7 @@ export function issueRoutes(
 
   async function assertDeliverableMutationAllowedByRunContext(
     req: Request,
-    res: Response,
+    res: IssueDenialResponse,
     issue: { id: string; companyId: string },
   ) {
     const run = await loadActorRunContext(req, issue.companyId);
@@ -22713,32 +22737,41 @@ export function issueRoutes(
     async (req, res) => {
       const companyId = req.params.companyId as string;
       const issueId = req.params.issueId as string;
-      assertCompanyAccess(req, companyId);
-      const issue = await svc.getById(issueId);
-      if (!issue) {
-        res.status(404).json({ error: "Issue not found" });
+      let denial: { status: number; body: unknown } | undefined;
+      const preflightResponse: IssueDenialResponse = {
+        status: (status) => ({ json: (body) => { denial = { status, body }; } }),
+      };
+      try {
+        assertCompanyAccess(req, companyId);
+        const issue = await svc.getById(issueId);
+        if (!issue) throw notFound("Issue not found");
+        if (issue.companyId !== companyId) throw unprocessable("Issue does not belong to company");
+        if (issue.conversationAgentId && req.actor.type === "board" && req.actor.userId !== issue.conversationUserId) {
+          throw forbidden("Only the conversation owner can upload attachments");
+        }
+        const allowed = await assertAgentIssueMutationAllowed(req, preflightResponse, issue)
+          && await assertDeliverableMutationAllowedByRunContext(req, preflightResponse, issue);
+        if (!allowed && !denial) throw forbidden();
+      } catch (err) {
+        if (await drainRejectedIssueAttachment(req)) throw err;
         return;
       }
-      if (issue.companyId !== companyId) {
-        res.status(422).json({ error: "Issue does not belong to company" });
+      if (denial) {
+        if (await drainRejectedIssueAttachment(req)) res.status(denial.status).json(denial.body);
         return;
       }
-      if (issue.conversationAgentId && req.actor.type === "board" && req.actor.userId !== issue.conversationUserId) {
-        throw forbidden("Only the conversation owner can upload attachments");
-      }
-      if (!(await assertAgentIssueMutationAllowed(req, res, issue))) return;
-      if (
-        !(await assertDeliverableMutationAllowedByRunContext(req, res, issue))
-      )
-        return;
 
       try {
         await runSingleFileUpload(req, res, MAX_ATTACHMENT_BYTES);
       } catch (err) {
         if (err instanceof multer.MulterError) {
           if (err.code === "LIMIT_FILE_SIZE") {
+            const error = `Attachment is larger than the ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)} limit`;
             res.status(422).json({
-              error: `Attachment is larger than the ${formatAttachmentSize(MAX_ATTACHMENT_BYTES)} limit`,
+              error,
+              // The parser has measured the first byte over the limit.
+              message: `${error}. File size: at least ${MAX_ATTACHMENT_BYTES + 1} bytes.`,
+              details: { maxBytes: MAX_ATTACHMENT_BYTES },
             });
             return;
           }

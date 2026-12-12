@@ -88,7 +88,7 @@ import {
   useSharedPollingQuery,
 } from "@/hooks/useSharedPolling";
 import { ApiError } from "../api/client";
-import { issuesApi } from "../api/issues";
+import { issuesApi, type AttachmentUploadOptions } from "../api/issues";
 import { classifySendFailure } from "../lib/pending-send";
 import { useUpdateIssueMutation } from "../hooks/useUpdateIssueMutation";
 import { SubtaskCancellationError, TaskCancellationDismissedError, useTaskCancellation } from "../hooks/useTaskCancellation";
@@ -324,7 +324,7 @@ import { usePageSettled } from "@/hooks/usePageSettled";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
 import { TaskBrowser, isActiveTaskBrowserSession, useTaskBrowserStatus } from "@/components/TaskBrowser";
 import { claimTaskBrowserArrival } from "@/lib/task-browser-arrivals";
-import { describeError, isTransientError } from "@/api/errors";
+import { classifyError, describeError, isTransientError } from "@/api/errors";
 import {
   Sheet,
   SheetContent,
@@ -1347,8 +1347,8 @@ type IssueDetailChatTabProps = {
     clientRequestId?: string,
     runSettings?: ComposerRunSettings,
   ) => Promise<void>;
-  onImageUpload: (file: File) => Promise<string>;
-  onAttachImage: (file: File) => Promise<IssueAttachment | void>;
+  onImageUpload: (file: File, options?: AttachmentUploadOptions) => Promise<string>;
+  onAttachImage: (file: File, options?: AttachmentUploadOptions) => Promise<IssueAttachment | void>;
   onInterruptQueued: (runId: string | null) => Promise<IssueQueuedCommentQueue | void>;
   onRemoveCommentFromCache: (commentId: string) => Promise<void>;
   onDeleteComment?: (commentId: string) => Promise<void> | void;
@@ -6078,9 +6078,9 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   // issueLevel marks files attached to the task itself (picker, description,
   // documents). Comment-composer uploads stay unmarked until sent.
   const uploadAttachment = useMutation({
-    mutationFn: async ({ file, issueLevel = false }: { file: File; issueLevel?: boolean }) => {
+    mutationFn: async ({ file, issueLevel = false, ...options }: { file: File } & AttachmentUploadOptions) => {
       if (conversation) {
-        return issuesApi.uploadAttachment(conversation.agent.companyId, await resolveWritableIssueId(), file, null, { issueLevel });
+        return issuesApi.uploadAttachment(conversation.agent.companyId, await resolveWritableIssueId(), file, null, { issueLevel, ...options });
       }
       if (!loadedIssue)
         throw new Error("Task details are still loading. Please try again.");
@@ -6089,7 +6089,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         loadedIssue.id,
         file,
         null,
-        { issueLevel },
+        { issueLevel, ...options },
       );
     },
     onSuccess: (result) => {
@@ -6101,6 +6101,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       if (!issueId) void queryClient.invalidateQueries({ queryKey: queryKeys.issues.detail(result.issueId) });
     },
     onError: (err) => {
+      if (classifyError(err) === "aborted") return;
       setAttachmentError(err instanceof Error ? err.message : "Upload failed");
     },
   });
@@ -7259,15 +7260,15 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     [addComment, addCommentAndReassign, deliverChatAfterSend, issue, issueId, queryClient],
   );
   const handleCommentImageUpload = useCallback(
-    async (file: File) => {
-      const attachment = await uploadAttachment.mutateAsync({ file });
+    async (file: File, options?: AttachmentUploadOptions) => {
+      const attachment = await uploadAttachment.mutateAsync({ file, ...options });
       return attachment.contentPath;
     },
     [uploadAttachment],
   );
   const handleCommentAttachImage = useCallback(
-    async (file: File) => {
-      return uploadAttachment.mutateAsync({ file });
+    async (file: File, options?: AttachmentUploadOptions) => {
+      return uploadAttachment.mutateAsync({ file, ...options });
     },
     [uploadAttachment],
   );

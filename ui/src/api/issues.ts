@@ -51,9 +51,36 @@ import type {
   UpsertIssueDocument,
 } from "@paperclipai/shared";
 import { api, ApiError, detachInflightGet, type RequestOptions } from "./client";
+import type { FormUploadOptions } from "./form-upload";
+import { formatBytes } from "../lib/issue-output";
 import { CommentSubmissionUnknownError } from "../lib/comment-submit-result";
 import { classifySendFailure } from "../lib/pending-send";
 import { interactionResolutionErrorCode } from "../lib/interaction-resolution-error";
+
+export type AttachmentUploadOptions = Pick<FormUploadOptions, "signal" | "onProgress"> & {
+  /** Marks a file attached to the task itself. */
+  issueLevel?: boolean;
+};
+
+function attachmentSizeError(size: number, maxBytes: number, serverError?: ApiError) {
+  const limit = maxBytes < 1024
+    ? maxBytes === 1 ? "1 byte" : `${maxBytes} bytes`
+    : formatBytes(maxBytes);
+  const sizeLabel = formatBytes(size);
+  const minimumSize = maxBytes + 1;
+  const shownSize = size === minimumSize ? `at least ${minimumSize} bytes`
+    : sizeLabel === limit ? `${size} bytes` : sizeLabel;
+  const error = `Attachment is larger than the ${limit} limit`;
+  const message = `${error}. File size: ${shownSize}.`;
+  return new ApiError(message, 422, { error, message, details: { maxBytes } }, {
+    retryAfterMs: serverError?.retryAfterMs,
+  });
+}
+
+function readAttachmentLimit(payload: unknown): number | undefined {
+  const maxBytes = (payload as { maxBytes?: unknown } | null)?.maxBytes;
+  return typeof maxBytes === "number" && Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : undefined;
+}
 
 /** Non-delivery is a server-owned read projection, never part of add/edit input. */
 function readComment(comment: IssueComment): IssueComment {
@@ -824,14 +851,22 @@ export const issuesApi = {
     ),
   listAttachments: (id: string) =>
     api.get<IssueAttachment[]>(`/issues/${id}/attachments`),
-  uploadAttachment: (
+  uploadAttachment: async (
     companyId: string,
     issueId: string,
     file: File,
     issueCommentId?: string | null,
-    // Marks a file attached to the task itself, not a comment-composer upload.
-    options?: { issueLevel?: boolean },
+    options?: AttachmentUploadOptions,
   ) => {
+    // A missing or unavailable limit leaves size enforcement to the upload route.
+    const limit = await api.get<unknown>("/health/attachment-upload-limit", {
+      signal: options?.signal,
+      cache: "no-store",
+      timeoutMs: 3_000,
+    }).then(readAttachmentLimit, () => undefined);
+    if (options?.signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+    if (limit !== undefined && file.size > limit) throw attachmentSizeError(file.size, limit);
+
     const form = new FormData();
     form.append("file", file);
     if (issueCommentId) {
@@ -839,10 +874,23 @@ export const issuesApi = {
     } else if (options?.issueLevel) {
       form.append("issueLevel", "true");
     }
-    return api.postForm<IssueAttachment>(
-      `/companies/${companyId}/issues/${issueId}/attachments`,
-      form,
-    );
+    try {
+      return await api.postFormWithProgress<IssueAttachment>(
+        `/companies/${companyId}/issues/${issueId}/attachments`,
+        form,
+        options,
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 413) {
+        const message = `File size: ${formatBytes(file.size)}. This exceeds the upload path's size limit.`;
+        throw new ApiError(message, 413, { error: message }, { retryAfterMs: err.retryAfterMs });
+      }
+      if (err instanceof ApiError && err.status === 422) {
+        const maxBytes = readAttachmentLimit((err.body as { details?: unknown } | null)?.details);
+        if (maxBytes !== undefined && file.size > maxBytes) throw attachmentSizeError(file.size, maxBytes, err);
+      }
+      throw err;
+    }
   },
   deleteAttachment: (id: string) => api.delete<{ ok: true }>(`/attachments/${id}`),
   // --- Privacy / sharing (PAP-16066) -------------------------------------

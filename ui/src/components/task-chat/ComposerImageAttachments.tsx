@@ -10,6 +10,7 @@ export interface ComposerImageAttachment {
   contentPath?: string;
   status?: "uploading" | "attached" | "error";
   error?: string;
+  progress?: number;
 }
 
 function ImageAttachment({ image, disabled, onRemove, onRetry }: {
@@ -42,8 +43,12 @@ function ImageAttachment({ image, disabled, onRemove, onRetry }: {
         )}
         {image.status === "uploading" ? (
           <div className="absolute inset-0 flex items-center justify-center bg-background/60" role="status">
-            <Loader2 className="size-5 animate-spin" aria-hidden />
-            <span className="sr-only">Uploading {image.name}…</span>
+            {image.progress === undefined ? (
+              <Loader2 className="size-5 animate-spin" aria-hidden />
+            ) : (
+              <span className="text-xs font-medium">Uploading {image.progress}%</span>
+            )}
+            <span className="sr-only">{image.name}</span>
           </div>
         ) : null}
         <Button
