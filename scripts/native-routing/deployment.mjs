@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { createHmac } from "node:crypto";
+import { DATABASE_BACKUP_TIMEOUT_MS, requestWithTotalTimeout } from "./long-request.mjs";
 
 const filename = process.env.PAPERCLIP_DEPLOYMENT_CONFIG;
 if (!filename || !path.isAbsolute(filename)) throw new Error("PAPERCLIP_DEPLOYMENT_CONFIG must name an absolute deployment JSON file");
@@ -51,17 +52,19 @@ export async function admin() {
       if (!endpoint.startsWith("/api/") || endpoint.includes("\\")) throw new Error("Use a relative Paperclip API path");
       const url = new URL(endpoint, deployment.apiUrl);
       if (url.origin !== deployment.apiUrl) throw new Error("API origin mismatch");
-      // A production database backup took 102 s at 01:29 and over 120 s at 03:27 on 2026-11-16 (about
-      // 170 MB gzipped), which aborted two release cutovers; the backup endpoint gets a longer bound.
-      const timeout = method === "POST" && url.pathname === "/api/instance/database-backups" ? 900000 : 120000;
-      const response = await fetch(url, {
-        method, redirect: "error", signal: AbortSignal.timeout(timeout),
-        headers: { cookie, origin: deployment.apiUrl, "content-type": "application/json" },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
+      const headers = { cookie, origin: deployment.apiUrl, "content-type": "application/json" };
+      const payload = body === undefined ? undefined : JSON.stringify(body);
+      let status, text;
+      if (method === "POST" && url.pathname === "/api/instance/database-backups") {
+        // The backup answers only after the whole dump; fetch's fixed 300 s header wait is too short.
+        ({ status, text } = await requestWithTotalTimeout(url, { method, headers, body: payload }, DATABASE_BACKUP_TIMEOUT_MS));
+      } else {
+        const response = await fetch(url, { method, redirect: "error", signal: AbortSignal.timeout(120000), headers,
+          ...(payload === undefined ? {} : { body: payload }) });
+        status = response.status; text = await response.text();
+      }
       // Provider errors may contain credentials. Keep error bodies out of logs.
-      if (!response.ok) throw new Error(`Paperclip ${method}: HTTP ${response.status}`);
-      const text = await response.text();
+      if (status < 200 || status > 299) throw new Error(`Paperclip ${method}: HTTP ${status}`);
       return text ? JSON.parse(text) : null;
     },
   };
