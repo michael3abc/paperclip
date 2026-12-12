@@ -61,10 +61,14 @@ export function taskBrowserTextKeysyms(text: string): number[] {
  * US keys, so typed uppercase letters, shifted symbols and Chinese arrived wrong or not at
  * all. The viewer instead offers the text through the VNC extended clipboard; QEMU's
  * vdagent channel hands it to the Windows clipboard, and the viewer then presses Ctrl+V.
- * QEMU and the companion close a client whose message exceeds 1 MiB; the compressed
- * clipboard stays well below that at this limit.
+ *
+ * The limit counts UTF-8 bytes after noVNC turns line breaks into CRLF. noVNC's Deflator
+ * drops compressed output beyond its first 100 KiB chunk once it has read all input, and
+ * QEMU then closes the connection on the short clipboard payload; on the real VM a 456 KB
+ * paste of hard-to-compress text disconnected the viewer. Deflate never grows its input by
+ * more than a few bytes per block, so 96 KiB of any text stays below that chunk.
  */
-export const TINY11_CLIPBOARD_LIMIT_BYTES = 512 * 1024;
+export const TINY11_CLIPBOARD_LIMIT_BYTES = 96 * 1024;
 /** Time for QEMU to announce the new clipboard to the guest agent before Ctrl+V. */
 export const TINY11_PASTE_KEY_DELAY_MS = 200;
 
@@ -82,7 +86,8 @@ const TINY11_OTHER_MODIFIERS = [
 const TINY11_SHIFTED = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ~!@#$%^&*()_+{}|:"<>?';
 
 export function tiny11ClipboardTooLarge(text: string) {
-  return new TextEncoder().encode(text).length > TINY11_CLIPBOARD_LIMIT_BYTES;
+  const sent = text.replace(/\r\n|\r|\n/g, "\r\n");
+  return new TextEncoder().encode(sent).length > TINY11_CLIPBOARD_LIMIT_BYTES;
 }
 
 /**

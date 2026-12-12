@@ -67,10 +67,17 @@ describe("Tiny11 native paste keys (Owner 2026-12-12)", () => {
     expect(tiny11TextKeyEvents("\u0007")).toEqual([]);
   });
 
-  it("limits clipboard text by UTF-8 bytes", () => {
+  it("limits clipboard text by UTF-8 bytes with CRLF line breaks", () => {
+    expect(TINY11_CLIPBOARD_LIMIT_BYTES).toBe(96 * 1024);
     expect(tiny11ClipboardTooLarge("a".repeat(TINY11_CLIPBOARD_LIMIT_BYTES))).toBe(false);
     expect(tiny11ClipboardTooLarge("a".repeat(TINY11_CLIPBOARD_LIMIT_BYTES + 1))).toBe(true);
     expect(tiny11ClipboardTooLarge("中".repeat(Math.floor(TINY11_CLIPBOARD_LIMIT_BYTES / 3)))).toBe(false);
     expect(tiny11ClipboardTooLarge("中".repeat(Math.floor(TINY11_CLIPBOARD_LIMIT_BYTES / 3) + 1))).toBe(true);
+    // noVNC sends every line break as CRLF, so a lone LF or CR counts as two bytes.
+    const half = TINY11_CLIPBOARD_LIMIT_BYTES / 2;
+    expect(tiny11ClipboardTooLarge("\n".repeat(half))).toBe(false);
+    expect(tiny11ClipboardTooLarge("\n".repeat(half) + "a")).toBe(true);
+    expect(tiny11ClipboardTooLarge("\r".repeat(half) + "a")).toBe(true);
+    expect(tiny11ClipboardTooLarge("\r\n".repeat(half))).toBe(false);
   });
 });
