@@ -32,67 +32,52 @@ type StallInput = {
   transientStreak?: boolean;
 };
 
+type StallNoticeResult = "posted" | "already_posted" | "no_recipient" | "suppressed" | "write_failed";
+
 /** The task lock serializes contenders for an episode. Commit the notice and
  * the deferred wake together so a process restart can never separate them. */
-export async function maybePostWorkerTaskStalledNotice(db: Db, input: StallInput) {
+export async function maybePostWorkerTaskStalledNotice(db: Db, input: StallInput): Promise<StallNoticeResult> {
   const { companyId, issueId, errorCode } = input;
-  if (!issueId || !isUuidLike(issueId) || INTENTIONAL_REFUSALS.has(errorCode)) return;
+  if (!issueId || !isUuidLike(issueId) || INTENTIONAL_REFUSALS.has(errorCode)) return "suppressed";
   try {
-    await db.transaction(async transaction => {
+    return await db.transaction(async transaction => {
       const tx = transaction as unknown as Db;
       const [issue] = await tx.select().from(issues).where(and(
         eq(issues.companyId, companyId), eq(issues.id, issueId),
       )).for("update");
       if (!issue?.assigneeAgentId || issue.assigneeAgentId !== input.run.agentId || issue.conversationAgentId
-        || !["todo", "in_progress"].includes(issue.status) || issue.hiddenAt) return;
+        || !["todo", "in_progress"].includes(issue.status) || issue.hiddenAt) return "suppressed";
 
-      const [handoff] = await tx.select({ agentId: chatTaskHandoffs.agentId }).from(chatTaskHandoffs)
-        .innerJoin(issues, and(eq(issues.companyId, chatTaskHandoffs.companyId), eq(issues.id, chatTaskHandoffs.conversationId),
-          eq(issues.conversationAgentId, chatTaskHandoffs.agentId), eq(issues.assigneeAgentId, chatTaskHandoffs.agentId),
-          eq(issues.conversationSessionGeneration, chatTaskHandoffs.sessionGeneration)))
-        .where(and(eq(chatTaskHandoffs.companyId, companyId), eq(chatTaskHandoffs.taskId, issueId), isNull(issues.hiddenAt)))
-        .limit(1);
-      const mainId = handoff?.agentId ?? issue.createdByAgentId;
-      if (!mainId || mainId === issue.assigneeAgentId) return;
-      const [worker, main, company, project] = await Promise.all([
+      const [worker, company, project] = await Promise.all([
         tx.select().from(agents).where(and(eq(agents.companyId, companyId), eq(agents.id, issue.assigneeAgentId))).then(rows => rows[0]),
-        tx.select().from(agents).where(and(eq(agents.companyId, companyId), eq(agents.id, mainId))).then(rows => rows[0]),
         tx.select({ status: companies.status }).from(companies).where(eq(companies.id, companyId)).then(rows => rows[0]),
         issue.projectId ? tx.select({ pausedAt: projects.pausedAt, leadAgentId: projects.leadAgentId }).from(projects)
           .where(and(eq(projects.companyId, companyId), eq(projects.id, issue.projectId))).then(rows => rows[0]) : null,
       ]);
-      if (!worker || isMainAgent(worker) || ["paused", "terminated"].includes(worker.status)
-        || !main || !isMainAgent(main) || company?.status !== "active" || project?.pausedAt
-        || (!handoff && (!issue.projectId || project?.leadAgentId !== main.id || mainAgentProjectId(main) !== issue.projectId))
-        || await issueTreeControlService(tx).getActivePauseHoldGate(companyId, issueId)) return;
+      if (!worker || ["paused", "terminated"].includes(worker.status)
+        || company?.status !== "active" || project?.pausedAt
+        || await issueTreeControlService(tx).getActivePauseHoldGate(companyId, issueId)) return "suppressed";
 
       const taskRuns = and(eq(heartbeatRuns.companyId, companyId),
         or(eq(heartbeatRuns.issueId, issueId), eq(heartbeatRuns.nativeIssueId, issueId),
           sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issueId}`));
       if (!input.transientStreak && (await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
-        .where(and(taskRuns, inArray(heartbeatRuns.status, ["queued", "running"]))).limit(1)).length > 0) return;
+        .where(and(taskRuns, inArray(heartbeatRuns.status, ["queued", "running"]))).limit(1)).length > 0) return "suppressed";
 
       const workerRuns = and(taskRuns, eq(heartbeatRuns.agentId, worker.id));
       const [latest] = await tx.select().from(heartbeatRuns).where(and(workerRuns,
         inArray(heartbeatRuns.status, ["failed", "timed_out", "interrupted", "cancelled", "succeeded"]))).orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(1);
-      if (!latest || (latest.status === "succeeded" && (input.transientStreak || latest.id !== input.run.id))) return;
+      if (!latest || (latest.status === "succeeded" && (input.transientStreak || latest.id !== input.run.id))) return "suppressed";
       const sourceId = input.sourceRunId ?? input.run.id;
       const [source] = sourceId !== latest.id ? await tx.select().from(heartbeatRuns)
         .where(and(workerRuns, eq(heartbeatRuns.id, sourceId))).limit(1) : [latest];
       for (const run of new Set([latest, source])) {
         if (!run) continue;
         if (run.resultJson?.pauseStop != null || recordedUserStop(run) ||
-          (run.status === "cancelled" && isDeliberateRunCancellation(run))) return;
+          (run.status === "cancelled" && isDeliberateRunCancellation(run))) return "suppressed";
       }
       if (await findCancelledRetryAncestor(tx, latest, { deliberateOnly: true })
-        || (await readChatControlRecoveryStop(tx, { companyId, issueId, agentId: worker.id, sourceRunId: latest.id })).kind === "stopped") return;
-
-      const conversation = await findAddresseeConversation(tx, issue, main.id);
-      if (!conversation?.conversationUserId) return;
-      const readable = await issueReadSqlCondition(tx, { type: "board", userId: conversation.conversationUserId, ignoreInstanceAdmin: true });
-      if (!(await tx.select({ id: issues.id }).from(issues).where(and(
-        eq(issues.id, issueId), eq(issues.companyId, companyId), readable,
-      )).limit(1)).length) return;
+        || (await readChatControlRecoveryStop(tx, { companyId, issueId, agentId: worker.id, sourceRunId: latest.id })).kind === "stopped") return "suppressed";
 
       // A new provider start opens a new stall episode. Unstarted denial rows
       // share the preceding attempt. Streak notices reset after success.
@@ -107,7 +92,29 @@ export async function maybePostWorkerTaskStalledNotice(db: Db, input: StallInput
       const [prior] = await tx.select({ id: agentWakeupRequests.id }).from(agentWakeupRequests).where(and(
         eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.idempotencyKey, key),
       )).limit(1);
-      if (prior) return;
+      // A saved notice owns its episode even if its Chat later becomes unavailable.
+      if (prior) return "already_posted";
+
+      if (isMainAgent(worker)) return "no_recipient";
+      const [handoff] = await tx.select({ agentId: chatTaskHandoffs.agentId }).from(chatTaskHandoffs)
+        .innerJoin(issues, and(eq(issues.companyId, chatTaskHandoffs.companyId), eq(issues.id, chatTaskHandoffs.conversationId),
+          eq(issues.conversationAgentId, chatTaskHandoffs.agentId), eq(issues.assigneeAgentId, chatTaskHandoffs.agentId),
+          eq(issues.conversationSessionGeneration, chatTaskHandoffs.sessionGeneration)))
+        .where(and(eq(chatTaskHandoffs.companyId, companyId), eq(chatTaskHandoffs.taskId, issueId), isNull(issues.hiddenAt)))
+        .limit(1);
+      const mainId = handoff?.agentId ?? issue.createdByAgentId;
+      if (!mainId || mainId === worker.id) return "no_recipient";
+      const [main] = await tx.select().from(agents).where(and(eq(agents.companyId, companyId), eq(agents.id, mainId)));
+      if (!main || !isMainAgent(main)
+        || (!handoff && (!issue.projectId || project?.leadAgentId !== main.id || mainAgentProjectId(main) !== issue.projectId))) {
+        return "no_recipient";
+      }
+      const conversation = await findAddresseeConversation(tx, issue, main.id);
+      if (!conversation?.conversationUserId) return "no_recipient";
+      const readable = await issueReadSqlCondition(tx, { type: "board", userId: conversation.conversationUserId, ignoreInstanceAdmin: true });
+      if (!(await tx.select({ id: issues.id }).from(issues).where(and(
+        eq(issues.id, issueId), eq(issues.companyId, companyId), readable,
+      )).limit(1)).length) return "no_recipient";
 
       const commentId = randomUUID();
       const ref = issue.identifier ?? issue.id;
@@ -137,9 +144,11 @@ export async function maybePostWorkerTaskStalledNotice(db: Db, input: StallInput
             wakeCommentId: commentId, wakeCommentIds: [commentId], responsibleUserId: conversation.conversationUserId } },
       }).returning({ id: agentWakeupRequests.id });
       await notifyDeferredExecutionWork(tx, { companyId, requestId: wake.id });
+      return "posted";
     });
   } catch (err) {
     logger.warn({ err, issueId, runId: input.run.id, errorCode }, "worker stall notice could not be saved");
+    return "write_failed";
   }
 }
 

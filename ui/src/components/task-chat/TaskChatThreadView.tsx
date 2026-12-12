@@ -137,7 +137,8 @@ function TypewrittenWelcome({ item, historyVisible, onComplete }: {
     className={playing ? "tc-onboarding-welcome" : "invisible"}
     onAnimationStart={event => { if (event.target === event.currentTarget) setEntranceStarted(true); }}
     onAnimationEnd={event => { if (event.target === event.currentTarget) setEntranceFinished(true); }}>
-    <TaskChatBubble item={{ ...item, text, timestamp: undefined, createdAtIso: undefined }} animateEntry={false} />
+    <TaskChatBubble item={{ ...item, text, timestamp: undefined, createdAtIso: undefined }} animateEntry={false}
+      replayPartial={!reducedMotion && !finished} />
   </div>;
 }
 
@@ -180,6 +181,7 @@ function renderItem(
       const attachedTurnItem = item.attachedTurn?.standaloneHeader
         ? {
             ...item.attachedTurn,
+            hasSavedReply: true,
             agentName: item.attachedTurn.agentName ?? item.authorName,
             agentIcon: item.attachedTurn.agentIcon ?? item.agentIcon,
             agent: item.attachedTurn.agent ?? item.agent,
@@ -232,7 +234,6 @@ function renderItem(
                 : actions
           }
           queuedAction={renderQueuedAction?.(item)}
-          beforeTurn={item.attachedTurn?.standaloneHeader ? <>{turn}{appViews}</> : undefined}
           attachedTurn={item.attachedTurn?.standaloneHeader ? undefined : turn}
           hideAgentIdentity={Boolean(item.attachedTurn?.standaloneHeader)}
           onTryAgainNoLiveExecutionPath={onTryAgainNoLiveExecutionPath}
@@ -242,7 +243,7 @@ function renderItem(
           attachments={attachments}
         />
       );
-      return appViews && !item.attachedTurn?.standaloneHeader ? <>{appViews}{bubble}</> : bubble;
+      return <>{item.attachedTurn?.standaloneHeader && turn}{appViews}{bubble}</>;
     }
     case "marker":
       return (
@@ -341,25 +342,22 @@ function renderItem(
   }
 }
 
-function isSystemLikeItem(item: TaskChatItem): boolean {
-  return (
-    item.kind === "marker" ||
-    (item.kind === "message" && item.author === "system")
-  );
+function spacingKind(item: TaskChatItem) {
+  if (item.kind === "marker" || (item.kind === "message" && item.author === "system")) return "system";
+  if (item.kind === "turn" && item.standaloneHeader) return "message";
+  return item.kind;
 }
 
-export function taskChatItemSpacingClass(
-  item: TaskChatItem,
-  previousItem: TaskChatItem | null,
+function taskChatItemSpacingClass(
+  current: ReturnType<typeof spacingKind>,
+  previous?: TaskChatItem,
 ): string | undefined {
-  if (!previousItem) return undefined;
-  const currentIsSystemLike = isSystemLikeItem(item);
-  const previousIsSystemLike = isSystemLikeItem(previousItem);
-  if (currentIsSystemLike && previousIsSystemLike) return "mt-2";
-  if (currentIsSystemLike || previousIsSystemLike) return "mt-3";
-  if (item.kind === "turn" || previousItem.kind === "turn") return "mt-3";
-  if (item.kind === "interaction" || previousItem.kind === "interaction")
-    return "mt-4";
+  if (!previous) return undefined;
+  const preceding = spacingKind(previous);
+  if (current === "system" && preceding === "system") return "mt-2";
+  if (current === "system" || preceding === "system") return "mt-3";
+  if (current === "turn" || preceding === "turn") return "mt-3";
+  if (current === "interaction" || preceding === "interaction") return "mt-4";
   return "mt-6";
 }
 
@@ -430,7 +428,7 @@ export function TaskChatThreadView({
           )?.id
       : undefined;
   // Streaming tail and header updates must not rebuild settled markdown/tool trees.
-  const history = useMemo(() => {
+  const { history, tailSpacing } = useMemo(() => {
     const renderVisibleItem = (item: TaskChatItem) => {
       const marker = item.id === retryableMarkerId ? retryMarkers.get(item.id) : undefined;
       const runId = marker?.retryable !== false ? marker?.runId : undefined;
@@ -455,14 +453,14 @@ export function TaskChatThreadView({
     const renderedItems = (virtualized ? windowItems.slice(start, end) : windowItems)
       .map(item => ({ item, content: renderVisibleItem(item) }))
       .filter(entry => !streamlined || entry.content !== null);
-    let previous = virtualized ? windowItems[start - 1] ?? null : null;
-    return renderedItems.map(({ item, content }) => {
+    let previous = virtualized ? windowItems[start - 1] : undefined;
+    const history = renderedItems.map(({ item, content }) => {
       const key = historyRowKey(item);
       const row = (
         <div key={key} data-conversation-typography="" data-thread-anchor={key}
           id={item.kind === "message" ? historyHashAnchor(item) : undefined}
           className={cn(
-            streamlined ? taskChatItemSpacingClass(item, previous)
+            streamlined ? taskChatItemSpacingClass(spacingKind(item), previous)
               : previous && item.kind === "interaction" && item.interaction.status !== "pending" && "-mt-3",
             replayClass(item),
           )}
@@ -475,6 +473,7 @@ export function TaskChatThreadView({
       previous = item;
       return virtualized ? <div key={key} data-history-row={key} className={cn("flow-root", gap && "pt-5")}>{row}</div> : row;
     });
+    return { history, tailSpacing: streamlined ? taskChatItemSpacingClass("message", windowItems.at(-1)) : undefined };
   }, [
     windowItems, virtualized, start, end, retryMarkers, streamlined, onApprovalDecision, onRuntimeRequestDecision,
     renderInteraction, renderBrief, renderMessageActions, renderQueuedAction, onboardingWelcomeAnimation, historyVisible,
@@ -505,7 +504,7 @@ export function TaskChatThreadView({
           <div aria-hidden style={{ height: after }} />
         </div>
       ) : history}
-      {tail ? <div data-conversation-typography="" className={cn(streamlined && "mt-4", replayMask && ANALYTICS_MASK_CLASS)}>{tail}</div> : null}
+      {tail ? <div data-conversation-typography="" className={cn(tailSpacing, replayMask && ANALYTICS_MASK_CLASS)}>{tail}</div> : null}
     </div>
   );
 

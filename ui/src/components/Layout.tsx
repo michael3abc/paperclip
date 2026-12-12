@@ -38,6 +38,7 @@ import { SidebarShell } from "./SidebarShell";
 import { SecondarySidebar } from "./SecondarySidebar";
 import { ContextualSidebarFrame } from "./ContextualSidebarFrame";
 import { SidebarAccountMenu } from "./SidebarAccountMenu";
+import { SidebarConnectApps } from "./SidebarConnectApps";
 import { useDialogActions } from "../context/DialogContext";
 import { usePanel } from "../context/PanelContext";
 import { useCompany } from "../context/CompanyContext";
@@ -47,6 +48,7 @@ import { useStreamlinedUiEnabled } from "../hooks/useStreamlinedUiEnabled";
 import { useCompanyPageMemory } from "../hooks/useCompanyPageMemory";
 import { useMobileNavVisibility } from "../hooks/useMobileNavVisibility";
 import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
+import { useMobileDrawerFocusAndEscape } from "../hooks/useMobileDrawerFocusAndEscape";
 import { healthApi } from "../api/health";
 import { resolveArchivedCompanyBounce, shouldSyncCompanySelectionFromRoute } from "../lib/company-selection";
 import { useOptionalToastActions } from "../context/ToastContext";
@@ -172,6 +174,15 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
   const activeScrollKey = useRef<string>(location.key);
   const mobileNavVisible = useMobileNavVisibility(isMobile, location.pathname);
   const mobileViewportRef = useMobileVisualViewport(true);
+  const mobileDrawerRef = useRef<HTMLDivElement | null>(null);
+  useMobileDrawerFocusAndEscape({
+    isMobile,
+    sidebarOpen,
+    setSidebarOpen,
+    drawerRef: mobileDrawerRef,
+    shellRef: mobileViewportRef,
+    pathname: location.pathname,
+  });
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const matchedCompany = useMemo(() => {
     if (!companyPrefix) return null;
@@ -575,6 +586,7 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
               {sidebarOpen ? (
                 <AnnouncementWell health={health} placement="sidebar" />
               ) : null}
+              <SidebarConnectApps paused={!sidebarOpen} />
               <SidebarAccountMenu
                 deploymentMode={health?.deploymentMode}
               />
@@ -702,6 +714,7 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
       )}
       {isMobile ? (
         <div
+          ref={mobileDrawerRef}
           data-mobile-drawer="true"
           inert={!sidebarOpen}
           className={cn(
@@ -754,6 +767,7 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
               )}
             </div>
           </div>
+          <SidebarConnectApps paused={!sidebarOpen} />
           <SidebarAccountMenu
             deploymentMode={health?.deploymentMode}
           />

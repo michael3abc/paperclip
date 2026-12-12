@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { ChevronLeft, ChevronRight, Download, ExternalLink, X } from "lucide-react";
 import { attachmentDownloadPath, attachmentFilename, attachmentOpenPath } from "@/lib/issue-attachments";
@@ -21,6 +21,8 @@ interface ImageGalleryModalProps {
   onOpenChange: (open: boolean) => void;
   onIndexChange?: (index: number) => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
+  renderContent?: (item: GalleryMediaItem, index: number) => ReactNode | null;
+  title?: string;
 }
 
 export function ImageGalleryModal({
@@ -30,6 +32,8 @@ export function ImageGalleryModal({
   onOpenChange,
   onIndexChange,
   returnFocusRef,
+  renderContent,
+  title = "Image gallery",
 }: ImageGalleryModalProps) {
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const mediaRef = useRef<HTMLImageElement | HTMLVideoElement | null>(null);
@@ -62,6 +66,8 @@ export function ImageGalleryModal({
     if (!open || items.length < 2) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
       e.preventDefault();
       if (e.key === "ArrowRight") goNext();
       else goPrev();
@@ -77,6 +83,7 @@ export function ImageGalleryModal({
       if (
         target.closest("button") ||
         target.closest("a") ||
+        target.closest("[data-gallery-content]") ||
         target === mediaRef.current
       )
         return;
@@ -91,6 +98,8 @@ export function ImageGalleryModal({
   if (!current) return null;
   const filename = attachmentFilename(current);
   const isVideo = isVideoLikeOutput(current.contentType, current.originalFilename);
+  const content = renderContent?.(current, currentIndex) ?? null;
+  const downloadable = Boolean(current.downloadPath || current.contentPath);
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -106,7 +115,7 @@ export function ImageGalleryModal({
             returnFocusRef.current?.focus({ preventScroll: true });
           } : undefined}
         >
-          <DialogPrimitive.Title className="sr-only">Image gallery</DialogPrimitive.Title>
+          <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title>
           {/* Top bar */}
           <div className="flex items-center justify-between px-5 py-3 text-white/80 text-sm shrink-0">
             <span className="truncate max-w-(--pct-50) font-medium" title={filename}>
@@ -127,7 +136,7 @@ export function ImageGalleryModal({
               >
                 <ExternalLink className="h-4.5 w-4.5" />
               </a>
-              <a
+              {downloadable ? <a
                 href={attachmentDownloadPath(current)}
                 download={filename}
                 className="text-white/50 hover:text-white transition-colors"
@@ -136,7 +145,7 @@ export function ImageGalleryModal({
                 onClick={(e) => e.stopPropagation()}
               >
                 <Download className="h-4.5 w-4.5" />
-              </a>
+              </a> : null}
               <button
                 type="button"
                 onClick={() => onOpenChange(false)}
@@ -166,7 +175,7 @@ export function ImageGalleryModal({
 
             {/* Media */}
             <div className="flex-1 flex items-center justify-center min-w-0 min-h-0 h-full px-2">
-              {isVideo ? (
+              {content ?? (isVideo ? (
                 <video
                   ref={setMediaRef}
                   src={current.contentPath}
@@ -181,7 +190,7 @@ export function ImageGalleryModal({
                   src={current.contentPath}
                   alt={filename}
                 />
-              )}
+              ))}
             </div>
 
             {/* Right nav zone */}

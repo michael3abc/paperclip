@@ -1,6 +1,6 @@
 {
-  "inputSha256": "caa284cd75642ff6b568d741dd25a173b8c070c532304d0a909d3dafd101df99",
-  "outputSha256": "b17e1441defbb01d86d5eb54dd6b2460dddfa93bf6186afa103fe7891fbbf325",
-  "patchSha256": "179d2b50f61ddf1d647a65bb0997c64d277f7579c9431f74b86f76f5364e59a9",
-  "basis": "Generated with the trusted master lockfile refresh. Review this offline correction and its hashes with the dependency changes."
+  "inputSha256": "dfe7adc47dc508f3d3b1e4f0c7781ff09aecc7811316b2a2a97ff17a7f7f2e13",
+  "outputSha256": "869adffa1f097ce7a1c050b06a7f432833c12b08488fff559de046adcb708000",
+  "patchSha256": "4585be73bbe1cb17f97d81c3581548bb10777e24ccbc6403604741433d05dbe8",
+  "basis": "HOM-1209 fork sync: the offline correction applies upstream #24380 PostgreSQL patch identity updates to the previously reviewed fork lock, with package versions unchanged."
 }

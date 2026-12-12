@@ -13,6 +13,8 @@
  * carry those codes are classified the same way.
  */
 
+import { TRUST_PRESET_DENY_REASONS } from "../trust-preset-resolver.js";
+
 export type RunFailureClass = "transient" | "deterministic" | "unknown";
 export type EffectiveRunFailureClass = "transient" | "deterministic";
 
@@ -105,6 +107,7 @@ export const DETERMINISTIC_RUN_FAILURE_CODES: ReadonlySet<string> = new Set<stri
   "agent_interaction_delivery_denied",
   "antigravity_swarm_unavailable",
   "adapter_engine_unavailable",
+  "claude_cli_version_incompatible",
   "configuration_incomplete",
   "agent_not_invokable",
   "agent_not_found",
@@ -123,6 +126,8 @@ export const DETERMINISTIC_RUN_FAILURE_CODES: ReadonlySet<string> = new Set<stri
   "low_trust_boundary_mismatch",
   "low_trust_requires_sandbox_environment",
   "low_trust_runtime_services_denied",
+  "binding_not_allowed",
+  ...TRUST_PRESET_DENY_REASONS,
   // ccpocket adapter 0.5.0 deterministic codes.
   "worktree_unavailable",
   "workspace_not_allowed",

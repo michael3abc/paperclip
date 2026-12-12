@@ -54,6 +54,12 @@ recovery, the Owner's saved fresh-workspace choice, or the existing automatic
 fresh-isolation exit for saved input releases it automatically. The fresh exit
 must retain its scoped readiness receipt and source IDs; it never writes into
 the retained source.
+At the remote writer boundary, a failed restore receipt protects a dirty epoch
+when its lease ID and the writer's prepared reference match the epoch, saved
+snapshot, allocation and remote path. The lease record must belong to that
+company, task and writer and name the same workspace and path. Reservation and
+supersession preserve the epoch until recovery settles or the scoped file release
+receipt is saved.
 `resumeNativeWorkspaceSync` leaves ordinary cancelled exports rescue-only. The
 recovery service supplies its separate `assertRecoveryWriteAuthority` capability
 only for this exact retained-file hold, and rechecks maintenance ownership,
@@ -161,12 +167,18 @@ recovery, stranded-issue reconciliation).
   at the 5th consecutive failure.
 - Deterministic: bad configuration a retry cannot fix. No automatic retry; one
   notice per (issue, code). Notices never block dispatch.
+  A low-trust secret binding denial (`binding_not_allowed`) posts that notice
+  with the source run and configuration remedy. It creates no recovery hold
+  and leaves task status and ownership unchanged.
   A refused Antigravity `/swarm` (`antigravity_swarm_unavailable`) is also
   deterministic; automatic continuation never repeats a refused command.
   This includes sandbox disk exhaustion (native_sandbox_disk_full and
   sandbox_disk_full) and permanently denied agent-interaction delivery
   (agent_interaction_delivery_denied), and Bridge model/provider configuration
   mismatch (`model_provider_mismatch`); all recovery paths use this same table.
+  Incompatible Claude Code (`claude_cli_version_incompatible`) follows the same
+  deterministic configuration path, preserving the adapter's version details.
+  It does not create a legacy execution-reconciliation hold or pause an agent.
   Explicit retry budgets and persisted transient metadata cannot override a
   deterministic code. Attributed system cancellation keeps its transient policy.
   Bridge model/provider mismatch is also a configuration choice in
@@ -203,6 +215,21 @@ unavailable host until its `openUntil` (30s doubling to 30 min); deferrals are n
 failures, and one notice is allowed after an hour open.
 
 ## Inactivity
+
+A native worker task still in progress after an unproductive successful run can
+automatically continue after 30 minutes of inactivity by default. The two-attempt
+episode uses exponential idle backoff and the shared automatic-run allowance.
+Durable waits, such as an LRH wait or a pending interaction, are checked in the
+candidate read and again under the issue lock. Disposition repair owns its saved
+2/5-attempt episode, including exhaustion. Main Chat, Owner Stop, cancel and
+pause remain authoritative. At exhaustion, recovery revalidates the source under
+the issue lock. If a main has a readable Chat route, the existing worker stall
+notice saves one comment and wake for the episode and leaves the task in progress.
+That receipt still suppresses escalation if the Chat later becomes unavailable.
+If there is definitively no eligible main Chat route, the same transaction uses the
+existing stranded-assignment recovery action and marks the task blocked. An active
+run, Owner Stop, cancel, pause, a pause hold, or a notice write failure suppresses
+this fallback. Neither path changes agent status.
 
 30 minutes without any new run event: the adapter interrupts and fails the run with
 `inactivity_timeout` (transient). As a fallback the server cancels any run silent for
@@ -449,6 +476,13 @@ edited/deleted revisions and delivery-proven inputs; Chat/Classic retain a nearb
 繁中 explanation asking for a new message. Run ledger compact projections carry
 only the closed reason, not the comment ID list. The notice grants no input authority; the personal board Retry exception below
 uses its own durable authorization. See `docs/api/issues.md` for the wire contract.
+
+Native Runner bounds continuation history for each prompt. The original main's
+uncertain-outcome resend warning stays outside the history budget. The run
+profile records omitted queued comment IDs and their revisions separately for
+the planned turn and its bootstrap replacement. Only a complete submitted
+revision, an accepted first-turn input, or a verified history read can consume
+the bounded input. The omission receipt grants no replay permission.
 
 ## Personal board Retry of undelivered Stop input (HOM-1126)
 

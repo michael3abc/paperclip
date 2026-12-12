@@ -1,7 +1,10 @@
 import { sql } from "drizzle-orm";
 import express from "express";
 import request from "supertest";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { errorHandler } from "../middleware/index.js";
+import { executionWorkspaceRoutes } from "../routes/execution-workspaces.js";
+import { projectRoutes } from "../routes/projects.js";
 
 // Isolate runtime-management guards; real database privacy is covered by
 // privacy-production-review.test.ts.
@@ -78,48 +81,7 @@ vi.mock("../routes/workspace-runtime-service-authz.js", () => ({
   assertCanManageExecutionWorkspaceRuntimeServices: mockAssertCanManageExecutionWorkspaceRuntimeServices,
 }));
 
-function registerWorkspaceRouteMocks() {
-  vi.doMock("../telemetry.js", () => ({
-    getTelemetryClient: mockGetTelemetryClient,
-  }));
-
-  vi.doMock("../services/index.js", () => ({
-    accessService: () => mockAccessService,
-    environmentService: () => mockEnvironmentService,
-    executionWorkspaceService: () => mockExecutionWorkspaceService,
-    heartbeatService: () => mockHeartbeatService,
-    logActivity: mockLogActivity,
-    projectService: () => mockProjectService,
-    secretService: () => mockSecretService,
-    workspaceOperationService: () => mockWorkspaceOperationService,
-    workspaceRuntimeLeaseService: () => mockWorkspaceRuntimeLeaseService,
-    LEASED_WORKSPACE_RUNTIME_ACTIONS: ["start", "stop", "restart", "repair"],
-  }));
-
-  vi.doMock("../services/workspace-runtime.js", () => ({
-    cleanupExecutionWorkspaceArtifacts: vi.fn(),
-    startRuntimeServicesForWorkspaceControl: vi.fn(),
-    stopRuntimeServicesForExecutionWorkspace: vi.fn(),
-    stopRuntimeServicesForProjectWorkspace: vi.fn(),
-  }));
-
-  vi.doMock("../routes/workspace-runtime-service-authz.js", () => ({
-    assertCanManageProjectWorkspaceRuntimeServices: mockAssertCanManageProjectWorkspaceRuntimeServices,
-    assertCanManageExecutionWorkspaceRuntimeServices: mockAssertCanManageExecutionWorkspaceRuntimeServices,
-  }));
-}
-
-let appImportCounter = 0;
-
 async function createProjectApp(actor: Record<string, unknown>) {
-  registerWorkspaceRouteMocks();
-  appImportCounter += 1;
-  const routeModulePath = `../routes/projects.js?workspace-runtime-routes-authz-${appImportCounter}`;
-  const middlewareModulePath = `../middleware/index.js?workspace-runtime-routes-authz-${appImportCounter}`;
-  const [{ projectRoutes }, { errorHandler }] = await Promise.all([
-    import(routeModulePath) as Promise<typeof import("../routes/projects.js")>,
-    import(middlewareModulePath) as Promise<typeof import("../middleware/index.js")>,
-  ]);
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
@@ -132,14 +94,6 @@ async function createProjectApp(actor: Record<string, unknown>) {
 }
 
 async function createExecutionWorkspaceApp(actor: Record<string, unknown>) {
-  registerWorkspaceRouteMocks();
-  appImportCounter += 1;
-  const routeModulePath = `../routes/execution-workspaces.js?workspace-runtime-routes-authz-${appImportCounter}`;
-  const middlewareModulePath = `../middleware/index.js?workspace-runtime-routes-authz-${appImportCounter}`;
-  const [{ executionWorkspaceRoutes }, { errorHandler }] = await Promise.all([
-    import(routeModulePath) as Promise<typeof import("../routes/execution-workspaces.js")>,
-    import(middlewareModulePath) as Promise<typeof import("../middleware/index.js")>,
-  ]);
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
@@ -212,14 +166,6 @@ function buildExecutionWorkspace(overrides: Record<string, unknown> = {}) {
 }
 
 describe("workspace runtime service route authorization", () => {
-  beforeAll(async () => {
-    registerWorkspaceRouteMocks();
-    await Promise.all([
-      import("../routes/projects.js"),
-      import("../routes/execution-workspaces.js"),
-      import("../middleware/index.js"),
-    ]);
-  });
   const projectId = "11111111-1111-4111-8111-111111111111";
   const workspaceId = "22222222-2222-4222-8222-222222222222";
   const executionWorkspaceId = "33333333-3333-4333-8333-333333333333";

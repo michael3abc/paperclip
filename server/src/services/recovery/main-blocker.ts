@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isUuidLike } from "@paperclipai/shared";
+import { PAPERCLIP_UNCERTAIN_RESEND_PREFIX } from "@paperclipai/adapter-utils/server-utils";
 import { and, asc, eq, gt, inArray, sql } from "drizzle-orm";
 import { activityLog, agents, agentWakeupRequests, heartbeatRuns, issueComments, issueRecoveryActions, issues, issueThreadInteractions, projects, type Db } from "@paperclipai/db";
 import { conflict, forbidden } from "../../errors.js";
@@ -18,7 +19,7 @@ import { isOriginalMainBlockerRetry } from "./main-blocker-run.js";
 import { isTransientRunFailureCode, runFailureRetryAt, shouldAutoRetryRunFailure } from "./failure-classification.js";
 
 export const MAIN_BLOCKER_REASON = "original_main_blocker";
-export const MAIN_BLOCKER_RESEND_PREFIX = "上一次可能已部分執行，先檢查現況再做";
+export const MAIN_BLOCKER_RESEND_PREFIX = PAPERCLIP_UNCERTAIN_RESEND_PREFIX;
 type Action = typeof issueRecoveryActions.$inferSelect;
 type NoticeAttempt = { wakeId: string; commentId: string; runId: string | null; reason: string; at: string };
 type Notice = { key: string; mainAgentId: string | null; conversationIssueId: string | null; conversationGeneration: number | null;

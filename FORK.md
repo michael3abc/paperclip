@@ -37,8 +37,48 @@ for example, a remote company uses remote-host-a through a finite SSH collector.
 Credentials remain remote;
 cache keys include company and source, without local fallback. See doc/DEVELOPING.md.
 
-Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `c0114da89ddf41d2853efbd339b07bbd6648ea50` (2026-12-06 integration branch only). Previous sync base: `638530f273`.
+Upstream reference: `upstream/master` (fetch-only). Recorded upstream tip: `cd12dda9ba957c63898cc30af87259dce677e726` (2026-12-08 integration branch only). Previous sync base: `52a1dfb598`.
 The local release line is `michael/main`; previous releases and consolidation merges remain ancestors.
+
+2026-12-12 HOM-1287 accumulates main `95e8a35c10` (+5) and fixed upstream `cab3913ebb` (+58) on HOM-1209 `d8494a24ae`. The DB tree and 537-entry journal are inherited. [Decisions and verification](/HOM/issues/HOM-1287#document-sync-decisions).
+
+2026-12-11 HOM-1209 accumulates main `faff84615d` (+18) and upstream `99d445b0c3` (+23) on HOM-1177 `bbe726082d`, keeps upstream 0523 and moves byte-identical fork migrations to 0524–0538. The sync branch remains off main and undeployed. [Decisions and verification](/HOM/issues/HOM-1209#document-sync-decisions).
+The #24453 test checks the full authoritative PRP assignment and separate `completionInstructions`. Local Dot and Grok passed with the release Runner. Fixed upstream failed the new fixture count with 34 of 130 copies.
+
+2026-12-10 HOM-1177 accumulates main `749366f60c` (+5) and upstream `5a7a7a9420` (+43) on HOM-1137 `da08fa7669`. The DB tree is identical. The sync branch remains off main and undeployed. [Decisions and verification](/HOM/issues/HOM-1177#document-sync-decisions).
+
+## 2026-12-09 upstream merge (HOM-1137; not deployed)
+
+On HOM-1092 `ec41f7f6a4`, merge main `4afa9e2b92` (14 non-merge commits)
+and fixed upstream `e536e82e7b` (56 commits). Keep upstream 0519–0522 and
+renumber the fifteen byte-identical fork migrations to 0523–0537. Preserve
+Owner Stop, retained-file recovery, Chat delivery, and project artifact grouping.
+Also merge main `604e2b954f` (6 additional non-merge commits) and retain dirty
+remote epochs with a receipt bound to the failed writer's prepared lease.
+[Decisions and verification](/HOM/issues/HOM-1137#document-sync-decisions).
+
+## 2026-12-08 upstream merge (HOM-1092; not deployed)
+
+Accumulate fixed main `37fe4d7f2c` (+14 commits) and upstream `cd12dda9ba`
+(+13 commits since `52a1dfb598`) on HOM-1036 `df8b1714e7`. Preserve fork
+liveness-first, retained-file recovery, native review outcomes, Chat notification
+routing and scheduled-run cancellation. Accept bounded SQL parameters, precise
+live invalidation, nonblocking coordinator locks and Claude version diagnostics;
+classify the version failure centrally as deterministic. DB and dependency inputs
+are unchanged: upstream 0519/0520 and fork 0521–0535 retain their bytes and numbering.
+Tuesday sync branch only; no main merge, deployment or services changes.
+Decisions and verification: [sync-decisions](/HOM/issues/HOM-1092#document-sync-decisions).
+
+## 2026-12-07 upstream merge (HOM-1036; not deployed)
+
+Accumulate fixed upstream `52a1dfb598` (+44 commits since `c0114da89d`) on
+main `7b9c579562`. Preserve fork liveness, scoped retained-file repair, Bridge
+model catalogs, numbered Chats and LRH review paths alongside upstream batched
+reads and fixes. Keep upstream 0519/0520 unchanged; move fifteen fork migrations
+0519–0533 to 0521–0535 with identical SQL bytes and original journal timestamps.
+Monday sync branch only, no main merge, deployment, production clone or services
+changes. Decisions, migration hashes and verification:
+[sync-decisions](/HOM/issues/HOM-1036#document-sync-decisions).
 
 ## 2026-12-07 task browser viewer (HOM-1057 / HOM-1063 / HOM-1065)
 

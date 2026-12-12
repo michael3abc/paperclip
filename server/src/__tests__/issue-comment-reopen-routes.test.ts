@@ -8,6 +8,11 @@ import { normalizeIssueExecutionPolicy } from "../services/issue-execution-polic
 import { issueRoutes } from "../routes/issues.js";
 import { errorHandler } from "../middleware/index.js";
 
+vi.mock("../services/claude-code-version-failure.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../services/claude-code-version-failure.js")>(),
+  readTaskClaudeCodeRetryBlock: vi.fn(async () => undefined),
+}));
+
 vi.mock("../services/fast-responses.js", () => ({
   enqueueFastResponse: vi.fn(async () => undefined),
 }));
@@ -1136,7 +1141,7 @@ describe("issue comment reopen routes", () => {
       // Plan §6: name the boundary, who can act, and the sanctioned path.
       expect(res.body.error).toContain("Issue visibility");
       expect(res.body.error).toContain("Who can act:");
-      expect(res.body.details.sanctionedPath).toContain("Ask the board to widen visibility");
+      expect(res.body.details.sanctionedPath).toContain("Ask a user to widen visibility");
       expect(mockAccessService.decide).toHaveBeenCalledWith(
         expect.objectContaining({ action: "issue:comment" }),
       );
@@ -3265,7 +3270,7 @@ describe("issue comment reopen routes", () => {
     expect(mockHeartbeatService.getRun).toHaveBeenCalledWith("run-1");
     expect(mockHeartbeatService.cancelRun).toHaveBeenCalledWith(
       "run-1",
-      "Interrupted by board comment",
+      "Interrupted by a user comment",
       expect.objectContaining({
         errorCode: "operator_interrupted",
         resultJson: expect.objectContaining({
@@ -3273,7 +3278,7 @@ describe("issue comment reopen routes", () => {
           interruptionSource: "issue_comment_interrupt",
           interruptedIssueId: "11111111-1111-4111-8111-111111111111",
         }),
-        eventMessage: "run interrupted by board comment",
+        eventMessage: "run interrupted by a user comment",
         eventPayload: expect.objectContaining({
           issueId: "11111111-1111-4111-8111-111111111111",
           source: "issue_comment_interrupt",

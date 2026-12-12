@@ -1,7 +1,7 @@
 import { CommentNonDeliveryNotice } from "./CommentNonDeliveryNotice";
 import { UnexecutedToolCallNotice } from "./UnexecutedToolCallNotice";
 import { AgentIdentity } from "./AgentIdentity";
-import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
+import { ANALYTICS_MASK_CLASS, chatReplayContent } from "@/lib/analytics/privacy";
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { memo, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -195,7 +195,7 @@ function formatTimelineAssigneeLabel(
     return agentMap?.get(assignee.agentId)?.name ?? assignee.agentId.slice(0, 8);
   }
   if (assignee.userId) {
-    return formatAssigneeUserLabel(assignee.userId, currentUserId) ?? "Board";
+    return formatAssigneeUserLabel(assignee.userId, currentUserId) ?? "User";
   }
   return "Unassigned";
 }
@@ -212,7 +212,7 @@ function formatTimelineActorName(
   if (actorType === "system") {
     return "System";
   }
-  return formatAssigneeUserLabel(actorId, currentUserId) ?? "Board";
+  return formatAssigneeUserLabel(actorId, currentUserId) ?? "User";
 }
 
 function initialsForName(name: string) {
@@ -427,7 +427,8 @@ function CommentCard({
           {comment.metadata?.replacedByCommentId ? (
             <p className="mb-1 text-xs text-muted-foreground">Replaced by a newer message</p>
           ) : null}
-          <MarkdownBody className="text-sm" softBreaks externalReferences={externalReferences}>{comment.metadata?.unexecutedToolCallText
+          <MarkdownBody className="text-sm" softBreaks externalReferences={externalReferences}
+            replayContent={chatReplayContent({ sourceChannel: comment.metadata?.sourceChannel, partial: Boolean(comment.metadata?.unexecutedToolCallText) })}>{comment.metadata?.unexecutedToolCallText
             ? comment.body.slice(0, comment.metadata.unexecutedToolCallText.start) : comment.body}</MarkdownBody>
           {comment.metadata?.unexecutedToolCallText ? <UnexecutedToolCallNotice notice={comment.metadata.unexecutedToolCallText}
             raw={comment.body.slice(comment.metadata.unexecutedToolCallText.start)} /> : null}

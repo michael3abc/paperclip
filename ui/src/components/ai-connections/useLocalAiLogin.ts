@@ -106,7 +106,7 @@ export function useLocalAiLogin(companyId: string | null, intent: AiConnectionLo
   return {
     isolated,
     sessionId: attempt?.sessionId,
-    command: attempt?.command,
+    command: intent.provider === "antigravity" ? attempt?.command : undefined,
     authorizationUrl,
     code,
     accountLabel,

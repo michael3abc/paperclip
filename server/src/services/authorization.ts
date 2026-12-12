@@ -364,6 +364,8 @@ type IssueAuthorizationRow = {
   parentId: string | null;
   assigneeAgentId: string | null;
   assigneeUserId: string | null;
+  conversationAgentId: string | null;
+  conversationUserId: string | null;
   checkoutRunId: string | null;
   status: string;
   executionPolicy: unknown;
@@ -965,7 +967,9 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
     for (let offset = 0; offset < issueIds.length; offset += 500) {
       const rows = await db.select({
         id: issues.id, companyId: issues.companyId, projectId: issues.projectId, parentId: issues.parentId,
-        assigneeAgentId: issues.assigneeAgentId, assigneeUserId: issues.assigneeUserId, checkoutRunId: issues.checkoutRunId,
+        assigneeAgentId: issues.assigneeAgentId, assigneeUserId: issues.assigneeUserId,
+        conversationAgentId: issues.conversationAgentId, conversationUserId: issues.conversationUserId,
+        checkoutRunId: issues.checkoutRunId,
         status: issues.status, executionPolicy: issues.executionPolicy, originKind: issues.originKind, originId: issues.originId,
         visibility: issues.visibility, privacyRootIssueId: issues.privacyRootIssueId,
         responsibleUserId: issues.responsibleUserId, createdByUserId: issues.createdByUserId,
@@ -1225,6 +1229,8 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
         parentId: issues.parentId,
         assigneeAgentId: issues.assigneeAgentId,
         assigneeUserId: issues.assigneeUserId,
+        conversationAgentId: issues.conversationAgentId,
+        conversationUserId: issues.conversationUserId,
         checkoutRunId: issues.checkoutRunId,
         status: issues.status,
         executionPolicy: issues.executionPolicy,
@@ -1526,6 +1532,18 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
           input.resource.issueId === input.resolution.humanDirectedIssueId) {
         return lowTrustAllow("Allowed on the exact task directed by an authenticated human.");
       }
+      if (input.resource.issueId) {
+        const targetIssue = await loadIssue(input.resource.issueId);
+        if (
+          targetIssue &&
+          targetIssue.companyId === boundary.companyId &&
+          targetIssue.conversationAgentId === input.actorAgentId &&
+          Boolean(targetIssue.conversationUserId) &&
+          (!input.actor.onBehalfOfUserId || targetIssue.conversationUserId === input.actor.onBehalfOfUserId)
+        ) {
+          return lowTrustAllow("Allowed on the actor's own agent conversation.");
+        }
+      }
       if (input.action === "issue:comment" && input.directParentReportTarget) {
         if (
           input.resource.issueId &&
@@ -1572,7 +1590,7 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
         return lowTrustDeny("Task target is outside this low-trust boundary.");
       }
       if (input.resource.assigneeUserId) {
-        return lowTrustDeny("Low-trust agents cannot assign work to board users.");
+        return lowTrustDeny("Low-trust agents cannot assign work to users.");
       }
       if (
         input.resource.assigneeAgentId &&
@@ -1686,7 +1704,7 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
         return denyBridge("Task bridge key is outside its approved parent or project boundary.");
       }
       if (input.resource.assigneeUserId) {
-        return denyBridge("Task bridge keys cannot assign work to board users.");
+        return denyBridge("Task bridge keys cannot assign work to users.");
       }
       const allowedAssigneeAgentIds = input.scope.allowedAssigneeAgentIds ?? [];
       if (
@@ -2238,7 +2256,7 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
         return allow({
           action: input.action,
           reason: "allow_local_board",
-          explanation: "Allowed because the actor is the local implicit board.",
+          explanation: "Allowed because the actor is the local user account.",
         });
       }
       // MCP grants always use their explicitly consented company membership,
@@ -2320,7 +2338,7 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
         return deny({
           action: input.action,
           reason: "deny_unauthenticated",
-          explanation: "Board user id is required.",
+          explanation: "User id is required.",
         });
       }
       if (isConnectionManagementAction(input.action) && input.resource.type === "connection_management") {
@@ -2405,7 +2423,7 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
             return deny({
               action: input.action,
               reason: "deny_unsupported_action",
-              explanation: `No board permission mapping exists for ${input.action}.`,
+              explanation: `No user permission mapping exists for ${input.action}.`,
             });
           }
           const membership = await getActiveMembership(companyId, "user", input.actor.userId);
@@ -2474,7 +2492,7 @@ function createAuthorizationService(db: Db | DbTransaction, readSnapshot?: ReadA
         return deny({
           action: input.action,
           reason: "deny_unsupported_action",
-          explanation: `No board permission mapping exists for ${input.action}.`,
+          explanation: `No user permission mapping exists for ${input.action}.`,
         });
       }
       if (taskAssignmentAction) {
@@ -3346,7 +3364,7 @@ export async function canPublishIssueToChatAudience(
       if (!conversation?.isDirectMessage) return false;
       const recipients = await tx.selectDistinct({ principalId: chatDeliveries.principalId }).from(chatDeliveries)
         .where(and(eq(chatDeliveries.conversationId, conversation.id), eq(chatDeliveries.companyId, publication.companyId),
-          inArray(chatDeliveries.eventKind, ["message", "mention"])));
+          inArray(chatDeliveries.eventKind, ["message", "mention", "direct_message"])));
       if (!recipients.length || recipients.some(recipient => !recipient.principalId)) return false;
       for (const recipient of recipients) {
         const [link] = await tx.select().from(chatIdentityLinks).where(and(

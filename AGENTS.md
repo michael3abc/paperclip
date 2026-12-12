@@ -47,6 +47,10 @@ Final run replies ending in textual tool calls retain server-owned
 `metadata.unexecutedToolCallText` (HOM-1125). Chat and Classic show the tool names
 with an inert, collapsed raw suffix; never execute or retry it. See
 `docs/agents/ui-features.md`.
+Bounded native continuation prompts keep the original-main uncertainty warning.
+Native queued input clipped or omitted from a prompt keeps its exact-revision
+omission receipt and does not count as delivered. See
+`docs/agents/execution-semantics.md`.
 An accepted `/swarm` comment records its request in the same transaction even
 when reopening a task. A duplicate returns the saved marker without another
 wake. See `docs/api/issues.md`.
@@ -60,6 +64,8 @@ undelivered input from its exact Stop once; agent/automatic retries and earlier
 Stops never acquire this exception. Recheck saved authority at queue/dispatch.
 Unsafe archives and retained unsaved files keep their scoped file hold until
 verified repair, completed recovery or a fresh-workspace readiness receipt.
+A dirty remote epoch remains protected when the failed writer's restore receipt,
+prepared reference and task lease bind the same retained directory.
 Missing input receipts are unknown: warn and dispatch under ordinary admission;
 only persisted scope/deletion or Owner Stop evidence cancels input (HOM-1003).
 An unstarted queued carrier behind a scoped file-repair hold keeps its original
@@ -72,6 +78,13 @@ the no-source outcome of completed recovery.
 Recorded Owner Stop still bounds saved input when cleanup proof is pending;
 only a later authorized message or the exact personal board Retry above can renew its admission.
 See `docs/agents/execution-semantics.md` for retry and input rules.
+HOM-1177 gives a stranded native success on an in-progress worker task two
+automatic continuations after idle backoff. Candidate and locked checks keep
+external waits, disposition repair ownership/exhaustion, main Chats and Owner
+controls authoritative. Exhaustion sends one existing worker stall notice when a
+readable main Chat is available. Only a verified absence of a recipient uses the
+existing stranded-assignment escalation under the issue lock. A prior receipt,
+suppressed notice or write failure never authorizes the fallback.
 Certified temporary Git-scan setup failures keep their bounded preparation retry;
 general deterministic classification must not consume that lane's bootstrap proof.
 Promoting an interrupted-preparation retry clears only its exact same-task terminal
@@ -79,6 +92,8 @@ legacy predecessor's stale checkout. Active or unrelated claims still gate promo
 Sandbox provider outages keep one probe per environment and retry with backoff
 up to 30 minutes between attempts. The fifth consecutive failure posts one
 notice with the saved retry time. See `docs/agents/execution-semantics.md`.
+Low-trust secret binding denial is deterministic. Record one notice per task
+and failure code without creating a recovery action or changing task state.
 Scheduled disposition-repair supersession proofs cover slots 2 through the saved
 episode's 2/5-attempt limit and bind the immediately preceding source slot.
 
@@ -160,6 +175,7 @@ node scripts/agent-preflight.mjs   # prepare a new or updated worktree
 pnpm dev                           # API and UI at http://localhost:3100
 ```
 
+For JavaScript-only work, use `node scripts/agent-preflight.mjs --deps-only` to skip the Rust and Runner builds.
 Leave `DATABASE_URL` unset to use the embedded database. See "Agent worktree
 preflight", "Start Dev", "Quick Health Checks", and "Database in Dev" in
 `doc/DEVELOPING.md`.
@@ -226,6 +242,36 @@ host workers retain their own PATH command and subscription policy. See
 `doc/DEVELOPING.md` for callback semantics and the Sunday live-acceptance gap.
 
 ## 6. Database Change Workflow
+
+HOM-1209 retains upstream 0523 and moves fork 0523–0537 to 0524–0538 with
+unchanged SQL bytes and journal `when`. Qualify owned 0→537 and 532→537 databases
+with five upstream additions, zero fork replay and eighteen valid concurrent
+indexes. The Friday sync stays on its branch and undeployed.
+
+HOM-1177 merges main `749366f60c` and upstream `5a7a7a9420` on HOM-1137.
+The 536-entry journal and all `packages/db` inputs stay byte-identical to
+`da08fa7669`. Reuse HOM-1137's upgrade evidence. Thursday's sync stays on its
+branch and undeployed.
+
+HOM-1137 adds fixed upstream `e536e82e7b` and main `4afa9e2b92` to HOM-1092.
+Retain upstream 0519–0522 and move fork 0521–0535 to 0523–0537 with SQL bytes
+and journal `when` unchanged. Qualify owned empty and 532→536 databases with
+four upstream additions, zero fork replay, and eighteen valid concurrent
+indexes. The Wednesday sync stays on its branch, off main and undeployed. See
+`doc/DATABASE.md` and HOM-1137 `sync-decisions`.
+
+HOM-1092 accumulates fixed upstream `cd12dda9ba` on HOM-1036 with main
+`37fe4d7f2c`; no DB, migration, package manifest or lockfile inputs change.
+Keep upstream 0519/0520 and fork 0521–0535 unchanged. Tuesday sync stays on its
+branch, off main and undeployed. Claude Code version incompatibility uses the
+fork's central deterministic classifier without a legacy reconciliation hold;
+see `docs/agents/execution-semantics.md` and HOM-1092 `sync-decisions`.
+
+HOM-1036 retains upstream 0519/0520 and moves fifteen fork migrations from
+0519–0533 to 0521–0535 with SQL bytes and journal `when` unchanged. Qualify owned
+empty and 532→534 databases, exactly two upstream additions, zero fork replay,
+eleven valid concurrent indexes and monotonic recorded timestamps. This Monday
+sync stays on its branch, off main and undeployed; services is unchanged.
 
 Fork migration compatibility checks compare SQL blobs at ancestor merge bases of
 `origin/michael/main` and `upstream/master`; published byte-preserving renumbers
@@ -314,6 +360,11 @@ their own running run and current grant. Reply on the original card with
 `delegationRevision`: questions use `summaryMarkdown`, accept/reject and item
 verdicts use `reason`, approvals use `decisionNote`. See `docs/api/agents.md`.
 
+Cross-task cards from a verified same-company source run may target the source
+agent's own Chat without delegation. Other mismatched targets still return 403.
+Chat questions keep their same-issue source-run check. See
+`docs/agents/decisions-and-review.md`.
+
 Every route under `server/src/routes/` that reads or writes company data checks
 company access and actor permissions, logs mutations to the activity log, and
 returns consistent HTTP errors. See [`rules/api-route-expectations.mdc`](rules/api-route-expectations.mdc).
@@ -321,6 +372,9 @@ returns consistent HTTP errors. See [`rules/api-route-expectations.mdc`](rules/a
 Connected-account saved sign-ins cannot be deleted or disabled while referenced
 by an active connection/grant; see `docs/api/secrets.md`. Responsibility rollups
 include routine agent IDs and the dashboard routine filter; see `doc/PRODUCT.md`.
+Slack accounts for MCP tools and Slackbot chat endpoints keep their saved
+identities. New Slack setup excludes Composio. Grok uses the browser sign-in card;
+the fork's `agy_local` subscription retains its isolated local sign-in.
 
 ## 9. UI Expectations
 
@@ -382,6 +436,8 @@ same-origin attachment/asset content opens the window before header-only type
 lookup; unsupported types offer Download there, and lookup failures stay visible.
 Preserve modifier clicks and raw/download actions. Open raw serves explicitly listed
 audio MIME types inline; attachment `?download=1` still forces a download. See `docs/agents/ui-features.md`.
+Artifacts layouts preserve project grouping and route file clicks through the
+shared preview. Task identifier quicklook uses a separate control.
 
 Progress documents use the shared JSONL v1 contract and the company/issue-authorized
 `GET /api/issues/:id/progress`; filesystem/SSH parsing stays server-owned. Preserve

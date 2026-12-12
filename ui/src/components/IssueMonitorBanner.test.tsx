@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 
 import { renderToStaticMarkup } from "react-dom/server";
-import { act } from "react";
+import { act, type ReactElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { heartbeatsApi } from "@/api/heartbeats";
 import { flushSync } from "react-dom";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { PROVIDER_QUOTA_MONITOR_SERVICE_NAME, type Issue, type IssueWorkProduct } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -175,6 +175,7 @@ describe("IssueMonitorBanner / IssueMonitorComposerStrip rendering", () => {
     </>));
     try {
       render(true);
+      expect(hasVisibleMonitorSurface(issue, true)).toBe(true);
       expect(container.textContent).toContain("Monitor waits for current run");
       expect(container.textContent).toContain("The check can start after the current run finishes saving its work.");
       expect(container.textContent).not.toMatch(/overdue|next tick|Checking momentarily|wakes the agent now/i);
@@ -475,6 +476,40 @@ describe("IssueMonitorBanner / IssueMonitorComposerStrip rendering", () => {
   });
 });
 
+const mounted: Array<{ root: Root; container: HTMLDivElement }> = [];
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW });
+});
+
+afterEach(() => {
+  while (mounted.length > 0) {
+    const entry = mounted.pop()!;
+    flushSync(() => entry.root.unmount());
+    entry.container.remove();
+  }
+  vi.useRealTimers();
+});
+
+function render(element: ReactElement): HTMLDivElement {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  flushSync(() => root.render(element));
+  mounted.push({ root, container });
+  return container;
+}
+
+function findButton(container: HTMLElement, label: string): HTMLButtonElement | undefined {
+  return Array.from(container.querySelectorAll("button")).find(
+    (button) => button.textContent?.trim() === label,
+  );
+}
+
+function findCheckNowButton(container: HTMLElement): HTMLButtonElement | undefined {
+  return findButton(container, "Check now");
+}
+
 function waitingIssue(scheduledRetryReason: string) {
   return {
     id: "issue-1",
@@ -488,6 +523,34 @@ function waitingIssue(scheduledRetryReason: string) {
   } as unknown as Issue;
 }
 
+function monitoredIssue(serviceName = "github_pr_checks") {
+  return {
+    id: "issue-2",
+    status: "in_progress",
+    executionState: {
+      monitor: {
+        status: "scheduled",
+        nextCheckAt: new Date(Date.now() + 3 * 60_000).toISOString(),
+        attemptCount: 1,
+        serviceName,
+      },
+    },
+  } as unknown as Issue;
+}
+
+function pendingPullRequestWorkProduct(): IssueWorkProduct {
+  return {
+    id: "wp-pr-1",
+    type: "pull_request",
+    title: "PR #23763",
+    status: "open",
+    reviewState: "needs_board_review",
+    url: "https://github.com/paperclipai/paperclip/pull/23763",
+    isPrimary: true,
+    updatedAt: new Date().toISOString(),
+  } as unknown as IssueWorkProduct;
+}
+
 it("tells a user that a reply rechecks usage, not that it starts work outright", () => {
   const markup = renderToStaticMarkup(<IssueMonitorComposerStrip issue={waitingIssue("ai_connection_pool_wait")} />);
   expect(markup).toContain("Pool exhausted");
@@ -498,4 +561,98 @@ it("tells a user that a reply rechecks usage, not that it starts work outright",
 it("keeps the wake-now promise for an ordinary scheduled retry", () => {
   const markup = renderToStaticMarkup(<IssueMonitorComposerStrip issue={waitingIssue("transient_failure")} />);
   expect(markup).toContain("Sending a reply wakes the agent now");
+});
+
+it.each(["monitor", "scheduled-retry"] as const)("passes the %s source to Check now", (source) => {
+  const checkNow = vi.fn();
+  const issue = source === "monitor" ? {
+    executionState: { monitor: { status: "scheduled", nextCheckAt: new Date(Date.now() + 60_000).toISOString(), attemptCount: 1, serviceName: "vercel-deploy" } },
+    scheduledRetry: null,
+  } as unknown as Issue : waitingIssue("transient_failure");
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    flushSync(() => root.render(<IssueMonitorComposerStrip issue={issue} onCheckNow={checkNow} />));
+    const button = Array.from(container.querySelectorAll("button")).find(node => node.textContent === "Check now");
+    expect(button).toBeDefined();
+    act(() => button!.click());
+    expect(checkNow).toHaveBeenCalledWith(source);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it("keeps manual Check now on an ordinary retry", () => {
+  const checkNow = vi.fn();
+  const container = render(
+    <IssueMonitorComposerStrip issue={waitingIssue("transient_failure")} onCheckNow={checkNow} />,
+  );
+  expect(container.textContent).toContain("Sending a reply wakes the agent now");
+
+  const button = findCheckNowButton(container);
+  expect(button).toBeDefined();
+  button!.click();
+  expect(checkNow).toHaveBeenCalledWith("scheduled-retry");
+  expect(button!.parentElement?.classList.contains("sm:flex-row")).toBe(true);
+  expect(button!.parentElement?.classList.contains("sm:items-center")).toBe(true);
+});
+
+it("centers Check now for a scheduled monitor", () => {
+  const stripContainer = render(
+    <IssueMonitorComposerStrip issue={monitoredIssue()} onCheckNow={() => {}} />,
+  );
+  expect(stripContainer.textContent).toContain("Watching: github_pr_checks");
+
+  const stripButton = findCheckNowButton(stripContainer);
+  expect(stripButton).toBeDefined();
+  expect(stripButton!.parentElement?.classList.contains("sm:flex-row")).toBe(true);
+  expect(stripButton!.parentElement?.classList.contains("sm:items-center")).toBe(true);
+
+  const bannerContainer = render(
+    <IssueMonitorBanner issue={monitoredIssue()} onCheckNow={() => {}} />,
+  );
+  const banner = bannerContainer.querySelector('[role="note"]');
+  const bannerButton = findCheckNowButton(bannerContainer);
+  expect(banner).not.toBeNull();
+  expect(banner!.classList.contains("sm:flex-row")).toBe(true);
+  expect(banner!.classList.contains("sm:items-center")).toBe(true);
+  expect(bannerButton).toBeDefined();
+  expect(banner!.contains(bannerButton!)).toBe(true);
+});
+
+it("renders the pull request review hint inside the centered row", () => {
+  const workProducts = [pendingPullRequestWorkProduct()];
+
+  const reviewContainer = render(
+    <IssueMonitorComposerStrip
+      issue={monitoredIssue("github")}
+      workProducts={workProducts}
+      onCheckNow={() => {}}
+    />,
+  );
+  const reviewHint = Array.from(reviewContainer.querySelectorAll("p")).find((node) =>
+    node.textContent?.includes("Review on GitHub, then check status to have the agent verify the result."),
+  );
+  const checkStatusButton = findButton(reviewContainer, "Check status");
+  expect(reviewHint).toBeDefined();
+  expect(checkStatusButton).toBeDefined();
+  const reviewRow = checkStatusButton!.parentElement;
+  const reviewLeftColumn = reviewHint!.parentElement;
+  expect(reviewRow?.classList.contains("sm:flex-row")).toBe(true);
+  expect(reviewRow?.classList.contains("sm:items-center")).toBe(true);
+  expect(reviewLeftColumn?.parentElement).toBe(reviewRow);
+  expect(reviewLeftColumn?.contains(checkStatusButton!)).toBe(false);
+});
+
+it.each([
+  ["workspace_busy", "Waiting for workspace"],
+  ["ai_connection_pool_wait", "Pool exhausted"],
+  ["runtime_update_wait", "Waiting for computer update"],
+  ["runner_revision_wait", "Waiting for Runner update"],
+] as const)("keeps the %s retry wait visible when a run is present", (reason, expectedTitle) => {
+  const issue = waitingIssue(reason);
+  expect(hasVisibleMonitorSurface(issue, true)).toBe(true);
+  const container = render(<IssueMonitorComposerStrip issue={issue} hasActiveRun />);
+  expect(container.querySelector('[role="note"]')).not.toBeNull();
+  expect(container.textContent).toContain(expectedTitle);
 });

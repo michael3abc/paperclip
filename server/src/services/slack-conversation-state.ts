@@ -52,7 +52,7 @@ export function externalConversationStateSql() {
     slackWaitingScalarPreconditions().map((entry) => entry.whenWaiting),
     sql` and `,
   );
-  return sql<"active" | "waiting" | null>`(
+  return sql<"active" | "waiting" | null>`case when "issues"."assignee_agent_id" is null then null else (
     select case when c.state = 'waiting' and ${scalarWaitingPreconditions}
       and not exists (select 1 from issue_thread_interactions i
         where i.company_id = c.company_id and i.issue_id = c.issue_id and i.status = 'pending')
@@ -94,7 +94,7 @@ export function externalConversationStateSql() {
       and (e.provider = 'slack' or (e.provider = 'speko' and e.id::text = "issues"."origin_id")) and e.assigned_agent_id = "issues"."assignee_agent_id"
       and e.status in ('active', 'verifying') and c.state in ('active', 'waiting')
     order by c.created_at desc, c.id desc limit 1
-  )`;
+  ) end`;
 }
 
 export function nonIdleSlackIssueCondition() {

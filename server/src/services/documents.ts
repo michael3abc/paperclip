@@ -128,20 +128,22 @@ export function documentService(db: Db) {
       issue: { id: string; description: string | null },
       options: { includeSystem?: boolean } = {},
     ) => {
-      // Read metadata once; only the plan body is part of this payload.
-      const documentSummaries = await db
-        .select({ ...issueDocumentSelect, latestBody: sql<string>`case when ${issueDocuments.key} = 'plan' then ${documents.latestBody} else '' end` })
+      const rows = await db
+        .select({
+          ...issueDocumentSelect,
+          latestBody: sql<string>`case when ${issueDocuments.key} = 'plan' then ${documents.latestBody} else '' end`,
+        })
         .from(issueDocuments)
         .innerJoin(documents, eq(issueDocuments.documentId, documents.id))
         .where(eq(issueDocuments.issueId, issue.id))
         .orderBy(asc(issueDocuments.key), desc(documents.updatedAt));
-      const planDocument = documentSummaries.find(document => document.key === "plan");
+      const planDocument = rows.find((row) => row.key === "plan") ?? null;
 
       const legacyPlanBody = planDocument ? null : extractLegacyPlanBody(issue.description);
 
       return {
         planDocument: planDocument ? mapIssueDocumentRow(planDocument, true) : null,
-        documentSummaries: filterSystemDocuments(documentSummaries, options.includeSystem ?? false)
+        documentSummaries: filterSystemDocuments(rows, options.includeSystem ?? false)
           .map((row) => mapIssueDocumentRow(row, false)),
         legacyPlanDocument: legacyPlanBody
           ? {

@@ -404,7 +404,7 @@ describe("activity routes", () => {
   });
 
   it.each([null, { id: "issue-uuid-1", companyId: "company-2" }])(
-    "does not start run reads or retries for a missing or cross-company task", async (issue) => {
+    "does not start run reads or retries for a missing or cross-company task [case %#]", async (issue) => {
       mockIssueService.getByIdentifier.mockResolvedValue(issue);
       const app = await createApp();
       const res = await request(app).get("/api/issues/TEST-1/runs");

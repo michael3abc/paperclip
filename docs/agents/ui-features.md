@@ -319,6 +319,11 @@ spinner replaces the icon. The adapter drops fast on a family's Compass route in
 
 ## Artifacts V1 audio and untyped file rows
 
+The Artifacts page retains Projects as its default grouping and lets the user
+choose grid, compact grid or list independently. Both grid and list use the
+same file preview. The grid's task identifier opens its own quicklook, while
+the file and folder controls keep their respective destinations.
+
 Chat bubbles and `ArtifactFileRow` use `ArtifactPreviewProvider` for `audio/*`
 and generic-MIME audio filenames. Existing picture/video galleries, PDF and text
 handlers keep precedence. Modifier clicks, Open raw and Download retain native
@@ -415,6 +420,9 @@ the shared leading-user-command parser and editor-autolink normalization.
 Onboarding browser-sign-in availability gates adapters that use a managed account
 or expose login capability. Other harnesses, including Cursor, retain their native
 environment-test path; selecting them from More harnesses remains valid.
+Enabled Grok and qualified Antigravity appear on the main model-source row.
+The fork's `agy_local` remains available under More harnesses with its own
+subscription setup.
 
 ## Repository agent rules (HOM-777)
 

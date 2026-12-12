@@ -6,7 +6,7 @@ import { cn } from "../../lib/utils";
  *
  * The registry's own icons are monochrome, drawn to sit in dense config UI
  * where a row of saturated logos would be noise. This step is the opposite
- * case: two large tiles carrying the whole choice, where the brand is the
+ * case: a few large tiles carrying the whole choice, where the brand is the
  * fastest thing to recognise.
  *
  * Keyed by adapter type with a fallback, so the row stays registry-driven. An
@@ -15,6 +15,7 @@ import { cn } from "../../lib/utils";
  */
 const MODEL_SOURCE_BRAND_MARKS: Record<string, { src: string; dark?: string }> = {
   claude_local: { src: "/brands/claude-color.svg" },
+  antigravity_runtime: { src: "/brands/apps/antigravity.svg" },
   gemini_local: { src: "/brands/adapters/gemini-color.svg" },
   kimi_local: {
     src: "/brands/adapters/kimi-color-light.svg",
@@ -58,8 +59,18 @@ function OpenAiBlossom({ className }: { className?: string }) {
   );
 }
 
+function GrokMark({ className }: { className?: string }) {
+  return (
+    <span
+      aria-hidden
+      className={`block bg-current mask-[url('/brands/adapters/grok.svg')] mask-contain mask-center mask-no-repeat ${className ?? ""}`}
+    />
+  );
+}
+
 const MODEL_SOURCE_INLINE_MARKS: Record<string, ComponentType<{ className?: string }>> = {
   codex_local: OpenAiBlossom,
+  grok_local: GrokMark,
 };
 
 export function ModelSourceMark({

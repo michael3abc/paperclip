@@ -1,4 +1,5 @@
 import type { ExecutionProjection } from "@paperclipai/shared";
+import { runWorkPreview } from "./heartbeat/run-work-preview.js";
 import { dashboardActivityCondition, dashboardAuditConversationCondition } from "./responsibility-privacy.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 import { skillAccessService } from "./skill-access.js";
@@ -6,6 +7,7 @@ import { credentialAccessConnectionNameSql } from "./credential-access-visibilit
 import { acceptedFirstTurnCommentIdsSql } from "./queued-comment-delivery.js";
 import { executionProjectionsForRuns } from "./execution-projection.js";
 import { and, asc, desc, eq, getTableColumns, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import { unionAll } from "drizzle-orm/pg-core";
 import type { Db } from "@paperclipai/db";
 import {
   activityLog,
@@ -27,6 +29,7 @@ import {
 } from "@paperclipai/db";
 import { hasWorkspaceRestoreFailure, safeWorkspaceRestorePath, ISSUE_CONTINUATION_SUMMARY_DOCUMENT_KEY, normalizeRunFailureCause, RUN_FAILURE_CAUSE_MAX_LENGTH } from "@paperclipai/shared";
 import { logger } from "../middleware/logger.js";
+import { inUuidArray } from "../database-id-filter.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
 import { classifyRunLiveness } from "./run-liveness.js";
 import { missingRunLivenessCandidatesQuery } from "./run-liveness-backfill-query.js";
@@ -448,6 +451,7 @@ export function activityService(db: Db) {
     const runsQuery = db
       .select({
         runId: heartbeatRuns.id,
+        workPreview: runWorkPreview,
         runtimeMode: heartbeatRuns.runtimeMode,
         wakeupRequestId: heartbeatRuns.wakeupRequestId,
         status: heartbeatRuns.status,
@@ -508,7 +512,7 @@ export function activityService(db: Db) {
             and ${issues.companyId} = ${companyId} and ${issues.conversationAgentId} is not null)
             or coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.issueId}::text,
               ${heartbeatRuns.contextSnapshot} ->> 'issueId', ${heartbeatRuns.contextSnapshot} ->> 'taskId') = ${issueId})`,
-          ...(selectedRunIds ? [inArray(heartbeatRuns.id, selectedRunIds)] : []),
+          ...(selectedRunIds ? [inUuidArray(heartbeatRuns.id, selectedRunIds)] : []),
           // The task's runs: linked directly, or through the task's activity.
           // Collect the candidate ids first, each half by its own index. An
           // OR with a per-run EXISTS walks every run of the company instead.
@@ -539,7 +543,7 @@ export function activityService(db: Db) {
       .from(heartbeatRunEvents)
       .where(
         and(
-          inArray(heartbeatRunEvents.runId, runIds),
+          inUuidArray(heartbeatRunEvents.runId, runIds),
           eq(heartbeatRunEvents.eventType, "lifecycle"),
           sql`${heartbeatRunEvents.message} like 'Bounded retry exhausted%'`,
         ),
@@ -560,7 +564,7 @@ export function activityService(db: Db) {
       .where(
         and(
           eq(environmentLeases.companyId, companyId),
-          inArray(environmentLeases.heartbeatRunId, runIds),
+          inUuidArray(environmentLeases.heartbeatRunId, runIds),
         ),
       )
       .orderBy(desc(environmentLeases.lastUsedAt), desc(environmentLeases.createdAt));
@@ -585,7 +589,7 @@ export function activityService(db: Db) {
         requestedByActorType: agentWakeupRequests.requestedByActorType,
         requestedByActorId: agentWakeupRequests.requestedByActorId,
       }).from(agentWakeupRequests)
-        .where(and(eq(agentWakeupRequests.companyId, companyId), inArray(agentWakeupRequests.id, retryWakeIds)))
+        .where(and(eq(agentWakeupRequests.companyId, companyId), inUuidArray(agentWakeupRequests.id, retryWakeIds)))
       : Promise.resolve([]);
     const [exhaustionRows, leaseRows, [savedPlan], retryWakes] = await Promise.all([
       exhaustionRowsQuery,
@@ -597,7 +601,7 @@ export function activityService(db: Db) {
     const retryPersonIds = [...new Set(retryWakes.flatMap(wake =>
       wake.requestedByActorType === "user" && wake.requestedByActorId && wake.requestedByActorId !== "local-board" ? [wake.requestedByActorId] : []))];
     const retryPersonNames = new Map((retryPersonIds.length
-      ? await db.select({ id: authUsers.id, name: authUsers.name }).from(authUsers).where(inArray(authUsers.id, retryPersonIds))
+      ? await db.select({ id: authUsers.id, name: authUsers.name }).from(authUsers).where(sql`${authUsers.id} = any(${sql.param(retryPersonIds)}::text[])`)
       : []).filter(row => row.name?.trim()).map(row => [row.id, row.name!.trim()]));
     const retriedBy = (run: (typeof runs)[number]) => {
       const wakeId = retryWakeId(run);
@@ -746,32 +750,51 @@ export function activityService(db: Db) {
       const companyPredicate = companyId
         ? eq(activityLog.companyId, companyId)
         : sql`${activityLog.companyId} = (select company_id from issues where id = ${issueId})`;
-      const query = db
-        .select(limit === undefined ? getTableColumns(activityLog) : compactActivityColumns)
+      const orderCols = [desc(activityLog.createdAt), desc(activityLog.id)] as const;
+      const columns = limit === undefined ? getTableColumns(activityLog) : compactActivityColumns;
+      const issueBranchBase = db
+        .select(columns)
         .from(activityLog)
         .where(
-          or(
-            and(
-              ...(companyId ? [eq(activityLog.companyId, companyId)] : []),
-              eq(activityLog.entityType, "issue"),
-              eq(activityLog.entityId, issueId),
-            ),
-            and(
-              companyPredicate,
-              eq(activityLog.entityType, "project"),
-              eq(activityLog.action, "project.created"),
-              sql`${activityLog.details}->>'sourceIssueId' = ${issueId}`,
-            ),
-            and(
-              companyPredicate,
-              eq(activityLog.entityType, "company_skill"),
-              eq(activityLog.action, "company.skill_created"),
-              sql`${activityLog.details}->>'sourceIssueId' = ${issueId}`,
-            ),
+          and(
+            ...(companyId ? [eq(activityLog.companyId, companyId)] : []),
+            eq(activityLog.entityType, "issue"),
+            eq(activityLog.entityId, issueId),
           ),
-        )
-        .orderBy(desc(activityLog.createdAt), desc(activityLog.id));
-      return limit === undefined ? query : query.limit(limit);
+        );
+      const projectBranchBase = db
+        .select(columns)
+        .from(activityLog)
+        .where(
+          and(
+            companyPredicate,
+            eq(activityLog.entityType, "project"),
+            eq(activityLog.action, "project.created"),
+            sql`${activityLog.details}->>'sourceIssueId' = ${issueId}`,
+          ),
+        );
+      const skillBranchBase = db
+        .select(columns)
+        .from(activityLog)
+        .where(
+          and(
+            companyPredicate,
+            eq(activityLog.entityType, "company_skill"),
+            eq(activityLog.action, "company.skill_created"),
+            sql`${activityLog.details}->>'sourceIssueId' = ${issueId}`,
+          ),
+        );
+      const combined = limit === undefined
+        ? unionAll(issueBranchBase, projectBranchBase, skillBranchBase)
+          .orderBy(...orderCols)
+        : unionAll(
+            issueBranchBase.orderBy(...orderCols).limit(limit),
+            projectBranchBase.orderBy(...orderCols).limit(limit),
+            skillBranchBase.orderBy(...orderCols).limit(limit),
+          )
+          .orderBy(...orderCols)
+          .limit(limit);
+      return combined;
     },
 
     prepareRunsForIssue,

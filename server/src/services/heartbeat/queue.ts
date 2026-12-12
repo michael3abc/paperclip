@@ -1,5 +1,6 @@
 import { maybePostWorkerTaskStalledNotice, readWorkerTaskStallNoticeState, settleResolvedWorkerStallNotice,
   WORKER_TASK_STALLED_WAKE_REASON } from "../recovery/worker-task-stalled-notice.js";
+import { canRecoverStrandedSucceeded, STRANDED_SUCCEEDED_IN_PROGRESS_SOURCE } from "../recovery/stranded-succeeded-in-progress.js";
 import { readOwnerRetryInput } from "../owner-retry-input.js";
 import { liftTaskRetryInterruptionBlock } from "../interruption-block-release.js";
 import { loadBridgeWorkerCapacity } from "./bridge-worker-routing.js";
@@ -826,7 +827,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           ? CHAT_CONTROL_RECOVERY_STOP_CODE
           : CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE;
         const error = stopped
-          ? "Automatic continuation stopped by the committed chat conversation close. Send a new request in chat or on the Board to start fresh work."
+          ? "Automatic continuation stopped by the committed chat conversation close. Send a new request in chat or on the task to start fresh work."
           : "Automatic continuation source could not be verified before provider admission. Review the task and send a fresh request; this attempt will not automatically retry.";
         await notifyChatRunMilestones(tx, { companyId: current.companyId, issueId });
         await notifyInstructionCollection(tx, { companyId: current.companyId, runId: current.id });
@@ -1660,7 +1661,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                   return { kind: "stale" as const, run: null };
                 if (proof.kind === "stopped") {
                   const error =
-                    "Automatic continuation stopped by the committed chat conversation close. Send a fresh request in chat or on the Board.";
+                    "Automatic continuation stopped by the committed chat conversation close. Send a fresh request in chat or on the task.";
                   await notifyChatRunMilestones(tx, { companyId: run.companyId, issueId });
                   await notifyInstructionCollection(tx, { companyId: run.companyId, runId: run.id });
                   await notifyExternalAgentSettlement(tx, { companyId: run.companyId, runId: run.id });
@@ -4143,6 +4144,17 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           // Under the issue lock, so overlapping sweeps cannot both continue
           // the same run. A skipped, failed or cancelled wake is no successor.
           const successorRunId = issueStateGuard?.withoutSuccessorOfRunId;
+          if (source === "automation" && opts.requestedByActorType === "system" &&
+              enrichedContextSnapshot.source === STRANDED_SUCCEEDED_IN_PROGRESS_SOURCE) {
+            const [disposition] = await tx.select({
+              executionPolicy: issues.executionPolicy,
+              executionState: issues.executionState,
+            }).from(issues).where(and(eq(issues.companyId, issue.companyId), eq(issues.id, issue.id)));
+            if (!successorRunId || !disposition ||
+                !await canRecoverStrandedSucceeded(tx as unknown as Db, { ...issue, ...disposition }, successorRunId)) {
+              return { kind: "skipped" as const };
+            }
+          }
           if (successorRunId && (
             await tx.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
               eq(heartbeatRuns.companyId, issue.companyId), eq(heartbeatRuns.retryOfRunId, successorRunId),
@@ -5056,6 +5068,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 shouldUseIsolatedTaskDirectory({
                   trustPreset: trustPreset.kind,
                   environmentDriver,
+                  adapterType: agent.adapterType,
                   mode: resolvedMode,
                   hasProjectWorkspace: false,
                   projectWorkspaceId: issue.projectWorkspaceId,

@@ -13,12 +13,19 @@ import {
 } from "./live-run-projection-columns.js";
 import type { IssueLiveRunsReadTiming } from "./live-runs-timing.js";
 import type { heartbeatService } from "./heartbeat.js";
-import type { agentService } from "./agents.js";
 
 type HeartbeatReads = Pick<
   ReturnType<typeof heartbeatService>,
   "decorateActiveRunStatus" | "buildRunOutputSilence" | "getRunIssueSummary" | "getActiveRunIssueSummaryForAgent"
 > & Partial<Pick<ReturnType<typeof heartbeatService>, "buildRunOutputSilences">>;
+
+export interface IssueRunPresenceAgentIdentity {
+  id: string;
+  name: string;
+  appearance: ReturnType<typeof resolveAgentAppearance>;
+  avatarUrl: string;
+  adapterType: string;
+}
 
 export interface IssueRunPresenceIssue {
   id: string;
@@ -34,6 +41,14 @@ function asNonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function isActiveRunStatus(status: string): boolean {
+  return status === "queued" || status === "running";
+}
+
+function shouldFallbackToAssigneeActiveRun(issue: IssueRunPresenceIssue): boolean {
+  return Boolean(issue.assigneeAgentId && issue.status === "in_progress");
+}
+
 /**
  * The run presence a task shows in its chat: queued/running runs and the active
  * run. Callers own resolving the task and authorizing the read; these builders
@@ -44,10 +59,10 @@ export function issueRunPresenceService(
   db: Db,
   deps: {
     heartbeat: HeartbeatReads;
-    getAgentById: ReturnType<typeof agentService>["getById"];
+    getAgentIdentityById: (id: string) => Promise<IssueRunPresenceAgentIdentity | null>;
   },
 ) {
-  const { heartbeat } = deps;
+  const { heartbeat, getAgentIdentityById } = deps;
 
   async function prepareLiveRuns(issue: IssueRunPresenceIssue, timing?: IssueLiveRunsReadTiming) {
     const time = <T>(phase: Parameters<IssueLiveRunsReadTiming["time"]>[0], work: () => Promise<T>) =>
@@ -121,17 +136,11 @@ export function issueRunPresenceService(
 
   async function prepareActiveRun(issue: IssueRunPresenceIssue) {
     let run = issue.executionRunId ? await heartbeat.getRunIssueSummary(issue.executionRunId) : null;
-    if (
-      run &&
-      (
-        (run.status !== "queued" && run.status !== "running") ||
-        run.issueId !== issue.id
-      )
-    ) {
+    if (run && (!isActiveRunStatus(run.status) || run.issueId !== issue.id)) {
       run = null;
     }
 
-    if (!run && issue.assigneeAgentId && issue.status === "in_progress") {
+    if (!run && shouldFallbackToAssigneeActiveRun(issue) && issue.assigneeAgentId) {
       const candidateRun = await heartbeat.getActiveRunIssueSummaryForAgent(issue.assigneeAgentId);
       const candidateIssueId = asNonEmptyString(candidateRun?.issueId);
       if (candidateRun && candidateIssueId === issue.id) {
@@ -140,7 +149,7 @@ export function issueRunPresenceService(
     }
     if (!run) return null;
 
-    const agent = await deps.getAgentById(run.agentId);
+    const agent = await getAgentIdentityById(run.agentId);
     if (!agent) return null;
 
     const decoratedRun = heartbeat.decorateActiveRunStatus(run, { companyId: issue.companyId, issueId: issue.id });

@@ -86,7 +86,7 @@ describe("execution projection read retries", () => {
     expect(reads[1]).toEqual(reads[0]);
     expect(reads[2]).toEqual(reads[0]);
     expect(reads[0].params).toContain(companyId);
-    expect(reads[0].params).toContain(table === "heartbeat_runs" || table === "native_run_finalizations" ? runId : issueId);
+    expect(reads[0].params).toContainEqual([table === "heartbeat_runs" || table === "native_run_finalizations" ? runId : issueId]);
     if (table === "issue_thread_interactions") expect(reads[0].params).toContain("pending");
     if (table === "issue_recovery_actions") expect(reads[0].order).toEqual(['"issue_recovery_actions"."updated_at" desc']);
     expect(test.update).not.toHaveBeenCalled();
@@ -118,7 +118,7 @@ describe("execution projection read retries", () => {
   });
 
   it.each([new Error("CONNECTION_CLOSED"), disconnected("28P01"), disconnected("42501"), disconnected("22P02"), disconnected("25P02")])(
-    "does not retry an unclassified or non-transient error", async (error) => {
+    "does not retry an unclassified or non-transient error [case %#]", async (error) => {
       const test = fixture({ failures: { issue_thread_interactions: [error] } });
       await expect(executionProjectionsForRuns(test.db, companyId, [runId], now, { retryDatabaseReads: true })).rejects.toBe(error);
       expect(test.count("issue_thread_interactions")).toBe(1);

@@ -132,9 +132,12 @@ export async function routeDelegatedDecision(db: Db, input: {
   if (input.sourceRunId && (!sourceRun || sourceRun.agentId !== input.requesterAgentId)) throw forbidden("Decision source run is outside the requester");
   const runIssueId = sourceRun?.nativeIssueId ?? sourceRun?.issueId ??
     (typeof sourceRun?.contextSnapshot?.issueId === "string" ? sourceRun.contextSnapshot.issueId : null);
-  if (runIssueId && input.issueId && runIssueId !== input.issueId) throw forbidden("Decision task differs from the source run");
   const sourceIssueId = input.issueId ?? runIssueId;
   const [issue] = sourceIssueId ? await db.select().from(issues).where(and(eq(issues.id, sourceIssueId), eq(issues.companyId, input.companyId))).limit(1) : [];
+  const isOwnConversation = requester && issue?.conversationAgentId === requester.id;
+  if (runIssueId && input.issueId && runIssueId !== input.issueId && !isOwnConversation) {
+    throw forbidden("Decision task differs from the source run");
+  }
   if (sourceIssueId && !issue) throw forbidden("Decision task is outside the company");
   const grant = await readDecisionDelegation(db, input.companyId, { lock: true });
   if (!grant || input.createdAt.getTime() < Date.parse(grant.scope.activatedAt)
