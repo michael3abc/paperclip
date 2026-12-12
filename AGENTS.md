@@ -372,6 +372,12 @@ lookup; unsupported types offer Download there, and lookup failures stay visible
 Preserve modifier clicks and raw/download actions. Open raw serves explicitly listed
 audio MIME types inline; attachment `?download=1` still forces a download. See `docs/agents/ui-features.md`.
 
+HOM-1332: issue attachment uploads preflight against the server's effective
+inclusive limit. Chat reports byte progress, separates stall and response
+deadlines, and aborts removed uploads. Route preflight denials drain the body
+up to the attachment limit plus 1 MiB before replying. See
+`docs/api/issues.md` and `docs/agents/ui-features.md`.
+
 Progress documents use the shared JSONL v1 contract and the company/issue-authorized
 `GET /api/issues/:id/progress`; filesystem/SSH parsing stays server-owned. Preserve
 bounded reads and per-track errors without raw logs. See `docs/api/issues.md` and

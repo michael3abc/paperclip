@@ -1,6 +1,7 @@
 import { supportsHostedGoogleAiLogin, supportsLocalAiLogin } from "../services/local-ai-login-policy.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { Router } from "express";
+import { MAX_ATTACHMENT_BYTES } from "../attachment-types.js";
 import { onboardingModels } from "../services/onboarding-models.js";
 import type { Db } from "@paperclipai/db";
 import { and, count, eq, gt, inArray, isNull, sql } from "drizzle-orm";
@@ -140,6 +141,10 @@ export function healthRoutes(
   },
 ) {
   const router = Router();
+
+  router.get("/attachment-upload-limit", (_req, res) => {
+    res.set("Cache-Control", "no-store").json({ maxBytes: MAX_ATTACHMENT_BYTES });
+  });
 
   router.post("/dev-server/restart", async (req, res) => {
     const actorType = "actor" in req ? req.actor?.type : null;

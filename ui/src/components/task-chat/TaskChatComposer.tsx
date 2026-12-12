@@ -1,3 +1,4 @@
+import type { AttachmentUploadOptions } from "@/api/issues";
 import { createUuid } from "@/lib/uuid";
 import { useCurrentAccountGuard } from "@/hooks/useAccountBoundMutation";
 import { ComposerFileDropTarget } from "./ComposerFileDropTarget";
@@ -157,8 +158,8 @@ interface TaskChatComposerProps {
   disabledReason?: string | null;
   placeholder?: string;
   /** Preferred upload path: attaches the file to the task (mirrors legacy). */
-  onAttachImage?: (file: File) => Promise<IssueAttachment | void>;
-  onImageUpload?: (file: File) => Promise<string>;
+  onAttachImage?: (file: File, options?: AttachmentUploadOptions) => Promise<IssueAttachment | void>;
+  onImageUpload?: (file: File, options?: AttachmentUploadOptions) => Promise<string>;
   /** Mentionable entities for the editor's @-autocomplete. */
   mentions?: MentionOption[];
   enableReassign?: boolean;
@@ -305,6 +306,7 @@ type ComposerAttachment = {
   name: string;
   size?: number;
   status: "uploading" | "attached" | "error";
+  progress?: number;
   error?: string;
   /** Set once uploaded; the submit path appends `[name](contentPath)` lines. */
   contentPath?: string;
@@ -438,6 +440,7 @@ export function TaskChatComposer({
         : [],
   );
   const attachmentsRef = useRef(attachments);
+  const attachmentUploads = useRef(new Map<string, AbortController>());
   // Keep upload receipts durable while the optimistic message owns the preview.
   // A rejected or uncertain send returns these same attachments to the draft.
   const [sendingAttachmentIds, setSendingAttachmentIds] = useState<ReadonlySet<string> | null>(null);
@@ -701,126 +704,63 @@ export function TaskChatComposer({
     sentModeChoice.current = null;
   }
 
-  async function uploadImage(file: File): Promise<string> {
+  async function attachPickedFile(file: File) {
     const id = createUuid();
+    const isImage = file.type.startsWith("image/");
+    const controller = new AbortController();
+    attachmentUploads.current.set(id, controller);
     setAttachments((prev) => [
       ...prev,
       {
-        id,
-        name: file.name,
-        size: file.size,
-        contentType: file.type,
-        file,
-        status: "uploading",
+        id, name: file.name, size: file.size, contentType: file.type,
+        file: isImage ? file : undefined, status: "uploading", progress: 0,
       },
     ]);
+    const options: AttachmentUploadOptions = {
+      signal: controller.signal,
+      onProgress: (progress) => {
+        if (controller.signal.aborted) return;
+        setAttachments((prev) => prev.map((item) =>
+          item.id === id && item.status === "uploading" ? { ...item, progress } : item,
+        ));
+      },
+    };
     try {
-      const attachment = onAttachImage ? await onAttachImage(file) : undefined;
-      const url = onAttachImage
-        ? attachment?.contentPath
-        : await onImageUpload?.(file);
-      if (!url) throw new Error("Upload did not return a file URL");
-      if (!attachmentsRef.current.some((item) => item.id === id))
-        throw new Error("Attachment was removed");
-      setAttachments((prev) =>
-        prev.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                attachmentId: attachment?.id,
-                contentPath: url,
-                status: "attached",
-              }
-            : item,
-        ),
-      );
-      return url;
+      if (!onAttachImage && !isImage) throw new Error("This file type cannot be attached here");
+      const attachment = await onAttachImage?.(file, options);
+      const contentPath = onAttachImage ? attachment?.contentPath : await onImageUpload?.(file, options);
+      if (controller.signal.aborted) return;
+      if (!contentPath) throw new Error("Upload did not return a file URL");
+      setAttachments((prev) => prev.map((item) => item.id === id
+        ? {
+            ...item,
+            name: isImage ? file.name : attachment?.originalFilename ?? file.name,
+            attachmentId: attachment?.id,
+            contentPath,
+            status: "attached",
+          }
+        : item));
     } catch (err) {
-      setAttachments((prev) =>
-        prev.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                status: "error",
-                error: describeError(err, { action: "upload the file" }).body,
-                file,
-              }
-            : item,
-        ),
-      );
-      throw err;
+      if (controller.signal.aborted) return;
+      setAttachments((prev) => prev.map((item) => item.id === id
+        ? { ...item, status: "error", error: describeError(err, { action: "upload the file" }).body, file }
+        : item));
+    } finally {
+      attachmentUploads.current.delete(id);
     }
   }
 
-  /** Non-image files: attach to the task and track in the chip row. */
-  async function attachNonImageFile(file: File) {
-    const id = `${file.name}:${file.size}:${file.lastModified}:${Math.random().toString(36).slice(2)}`;
-    setAttachments((prev) => [
-      ...prev,
-      { id, name: file.name, size: file.size, contentType: file.type, status: "uploading" },
-    ]);
-    try {
-      if (!onAttachImage) {
-        setAttachments((prev) =>
-          prev.map((item) =>
-            item.id === id
-              ? {
-                  ...item,
-                  status: "error",
-                  error: "This file type cannot be attached here",
-                }
-              : item,
-          ),
-        );
-        return;
-      }
-      const attachment = await onAttachImage(file);
-      if (!attachment?.contentPath)
-        throw new Error("Upload did not return a file URL");
-      const name = attachment?.originalFilename ?? file.name;
-      setAttachments((prev) =>
-        prev.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                name,
-                attachmentId: attachment?.id,
-                status: "attached",
-                contentPath: attachment?.contentPath,
-              }
-            : item,
-        ),
-      );
-    } catch (err) {
-      setAttachments((prev) =>
-        prev.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                status: "error",
-                error: describeError(err, { action: "upload the file" }).body,
-                file,
-              }
-            : item,
-        ),
-      );
-    }
+  function removeAttachment(id: string) {
+    setAttachments((prev) => prev.filter((item) => item.id !== id));
+    attachmentUploads.current.get(id)?.abort();
   }
 
   /** Retry a failed upload from its kept file; only ever on an explicit click. */
   function retryUpload(attachment: ComposerAttachment) {
     const file = attachment.file;
     if (!file) return;
-    setAttachments((prev) => prev.filter((item) => item.id !== attachment.id));
+    removeAttachment(attachment.id);
     void attachPickedFile(file);
-  }
-
-  async function attachPickedFile(file: File) {
-    if (!file.type.startsWith("image/")) {
-      await attachNonImageFile(file);
-      return;
-    }
-    await uploadImage(file).catch(() => undefined);
   }
 
   function handleFileInputChange(evt: ChangeEvent<HTMLInputElement>) {
@@ -1482,7 +1422,7 @@ export function TaskChatComposer({
             disabled={disabled || !!uncertainSubmission || submitting || creation?.readOnly}
             onRemove={(id) => {
               if (creation) creation.onRemoveImage?.(id);
-              else setAttachments(current => current.filter(item => item.id !== id));
+              else removeAttachment(id);
             }}
             onRetry={creation ? undefined : (id) => {
               const image = attachments.find(item => item.id === id);
@@ -1583,9 +1523,12 @@ export function TaskChatComposer({
                       <AttachmentTitle className="max-w-48">
                         {attachment.name}
                       </AttachmentTitle>
-                      <AttachmentDescription className="max-w-48">
+                      <AttachmentDescription
+                        className={attachment.status === "error" ? "max-w-64 whitespace-normal" : "max-w-48"}
+                        role={attachment.status === "error" ? "alert" : undefined}
+                      >
                         {attachment.status === "uploading"
-                          ? "Uploading…"
+                          ? `Uploading ${attachment.progress ?? 0}%`
                           : attachment.status === "error"
                             ? (attachment.error ?? "Upload failed")
                             : [kind.label, sizeLabel]
@@ -1606,11 +1549,7 @@ export function TaskChatComposer({
                       <AttachmentAction
                         aria-label={`Remove ${attachment.name}`}
                         disabled={!!uncertainSubmission}
-                        onClick={() =>
-                          setAttachments((prev) =>
-                            prev.filter((item) => item.id !== attachment.id),
-                          )
-                        }
+                        onClick={() => removeAttachment(attachment.id)}
                       >
                         <X aria-hidden />
                       </AttachmentAction>
