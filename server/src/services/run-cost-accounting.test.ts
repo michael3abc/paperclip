@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { agents, applyPendingMigrations, closeRegisteredClients, environmentLeases, budgetReservations, budgetEvaluationWork, budgetPolicies, companies, costEvents, costAdjustments, createDb, heartbeatRuns, projects, promptInjectionInvocations, runUsageReceipts, type Db } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded-postgres.js";
 import { resolveExternalTestDatabaseUrl } from "../__tests__/helpers/external-test-database.js";
+import { priceCompassReceipt } from "./compass-pricing.js";
 import { accountRunCost, createCostAccountingReconciler, readCostAccountingWork } from "./run-cost-accounting.js";
 import { createRunUsageRecorder, persistUsageReceipt, type UsageReceiptEnvelope } from "./usage-receipts.js";
 import * as usageReceipts from "./usage-receipts.js";
@@ -290,6 +291,93 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(charge.pricingProvenance?.evidence).toContain("lower bound");
     const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, owner.runId));
     expect(run.usageJson).toMatchObject({ accountingReceiptReady: false, accountingReceiptUnavailable: true });
+  });
+
+  /** A stopped run whose final receipt is lost: tokens and the last projected
+   * pricing context are all that remains, with no cost to settle at. */
+  async function lostReceiptCharge(usage: Record<string, unknown>) {
+    const owner = await stoppedLegacy();
+    await db.update(heartbeatRuns).set({ legacyProcessSettlement: owner.proof,
+      usageJson: { ...owner.run.usageJson, billingType: "metered_api", costStatus: "unpriced",
+        inputTokens: 1_000_000, cachedInputTokens: 400_000, outputTokens: 50_000, ...usage } })
+      .where(eq(heartbeatRuns.id, owner.runId));
+    expect(await accountRunCost(db, owner.runId)).toBe(true);
+    const [charge] = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+    return charge;
+  }
+  const compassSol = { provider: "codex", biller: "compass", model: "compass-6.2-sol" };
+
+  it("prices an incomplete Fast receipt at twice the Standard estimate and keeps the tier evidence", async () => {
+    const standard = await lostReceiptCharge(compassSol);
+    expect(standard).toMatchObject({ costStatus: "estimated", costCents: 254 });
+    expect(standard.pricingProvenance).toMatchObject({ source: "rate_card", serviceTier: "standard" });
+    for (const serviceTier of ["fast", "priority"]) {
+      const fast = await lostReceiptCharge({ ...compassSol, pricingContext: { serviceTier } });
+      expect(fast).toMatchObject({ costStatus: "estimated", costCents: standard.costCents * 2 });
+      expect(fast.pricingProvenance).toMatchObject({ source: "rate_card", serviceTier: "fast" });
+      expect(fast.pricingProvenance?.evidence).toContain("fast processing at 2x standard rates");
+      expect(fast.pricingProvenance?.evidence).toContain("lower bound");
+    }
+    const direct = await lostReceiptCharge({ provider: "openai", biller: "openai", model: "gpt-6.2-sol",
+      pricingContext: { serviceTier: "fast" } });
+    expect(direct).toMatchObject({ costStatus: "estimated", costCents: 508 });
+    expect(direct.pricingProvenance).toMatchObject({ serviceTier: "fast" });
+  });
+
+  it("keeps Standard pricing without a pricing context and leaves unknown or malformed contexts unpriced", async () => {
+    for (const pricingContext of [undefined, null, {}, { serviceTier: "standard" }, { contextTier: "short" }]) {
+      const charge = await lostReceiptCharge({ ...compassSol, pricingContext });
+      expect(charge).toMatchObject({ costStatus: "estimated", costCents: 254 });
+      expect(charge.pricingProvenance).toMatchObject({ serviceTier: "standard" });
+    }
+    // Neither pricer knows "ultra"; a context that does not match the receipt
+    // schema is unreadable. Both stay unpriced instead of falling to Standard.
+    for (const pricingContext of [{ serviceTier: "ultra" }, "fast", ["fast"], { serviceTier: 2 },
+      { serviceTier: "fast", contextTier: "huge" }, { serviceTier: "x".repeat(51) }]) {
+      const charge = await lostReceiptCharge({ ...compassSol, pricingContext });
+      expect(charge).toMatchObject({ costStatus: "unpriced", costCents: 0 });
+      expect(charge.pricingProvenance?.source).not.toBe("rate_card");
+    }
+  });
+
+  it("prices a complete Fast receipt as before and keeps the context through acceptance", async () => {
+    const sourceId = randomUUID();
+    const owner = await seed({ usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 0 } });
+    // The producer prices a complete receipt itself; accounting settles at its money.
+    const priced = priceCompassReceipt({ complete: true, usageBasis: "per_run", provider: "codex", biller: "compass",
+      model: "compass-6.2-sol", billingType: "metered_api", pricingContext: { serviceTier: "fast" },
+      usage: { inputTokens: 1_000_000, cachedInputTokens: 400_000, outputTokens: 50_000 } });
+    const fast = { ...receipt(owner, sourceId, 1, 0), receipt: { ...priced, pricingProvenance: priced.pricingProvenance! } } as UsageReceiptEnvelope;
+    await persistUsageReceipt(db, fast);
+    expect(await accountRunCost(db, owner.runId)).toBe(true);
+    const [charge] = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+    expect(charge).toMatchObject({ costStatus: "estimated", costCents: 508 });
+    expect(charge.pricingProvenance).toMatchObject({ serviceTier: "fast" });
+  });
+
+  it("projects the receipt's pricing context and clears it when a later receipt has none", async () => {
+    const sourceId = randomUUID();
+    const owner = await seed({ status: "running", usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 0 } });
+    const incomplete = (sequence: number, pricingContext?: { serviceTier?: string; contextTier?: "short" | "long" }) => {
+      const base = receipt(owner, sourceId, sequence, 0);
+      return { ...base, receipt: { ...base.receipt, complete: false, costUsd: null, costStatus: "unpriced" as const,
+        pricingProvenance: undefined, ...(pricingContext ? { pricingContext } : {}) } };
+    };
+    const projected = async () => (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, owner.runId)))[0].usageJson;
+    await persistUsageReceipt(db, incomplete(1, { serviceTier: "fast", contextTier: "long" }));
+    expect(await projected()).toMatchObject({ accountingReceiptSequence: 1, pricingContext: { serviceTier: "fast", contextTier: "long" } });
+    await persistUsageReceipt(db, incomplete(2));
+    const cleared = await projected();
+    expect(cleared).toMatchObject({ accountingReceiptSequence: 2, pricingContext: null });
+    expect(Object.hasOwn(cleared ?? {}, "pricingContext")).toBe(true);
+  });
+
+  it("keeps the pricing context through a heartbeat metadata write", async () => {
+    const owner = await seed({ usageJson: { accountingReceiptOwner: "native_producer", pricingContext: { serviceTier: "fast" } } });
+    await db.update(heartbeatRuns).set({ usageJson: usageReceipts.preserveAcceptedRunUsageProjectionSql({ pricingContext: null, note: "completion" }) })
+      .where(eq(heartbeatRuns.id, owner.runId));
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, owner.runId));
+    expect(run.usageJson).toMatchObject({ note: "completion", pricingContext: { serviceTier: "fast" } });
   });
 
   it("preserves included subscription cost policy while legacy usage remains explicitly incomplete", async () => {

@@ -28,6 +28,7 @@ import { crashPoint } from "@paperclipai/shared/crash-points";
 const token = z.number().int().nonnegative().max(2_147_483_647);
 const price = z.number().finite().nonnegative().nullable().optional();
 const usage = z.object({ inputTokens: token, outputTokens: token, cachedInputTokens: token.optional(), cacheWriteTokens: token.optional(), cacheWrite1hTokens: token.optional() });
+export const pricingContextSchema = z.object({ serviceTier: z.string().max(50).optional(), contextTier: z.enum(["short", "long"]).optional() });
 const checkpointSchema = z.object({
   attemptId: z.string().uuid().optional(), usage: usage.optional(),
   usageByModel: z.array(z.object({ model: z.string().min(1).max(250), usage, costUsd: z.number().finite().nonnegative() })).max(500).optional(),
@@ -36,7 +37,7 @@ const checkpointSchema = z.object({
   model: z.string().max(250).nullable().optional(), billingType: z.string().max(100).nullable().optional(),
   costUsd: price, cacheAdjustedCostUsd: price,
   costStatus: z.enum(["reported", "estimated", "unpriced"]).optional(),
-  pricingContext: z.object({ serviceTier: z.string().max(50).optional(), contextTier: z.enum(["short", "long"]).optional() }).optional(),
+  pricingContext: pricingContextSchema.optional(),
   pricingProvenance: pricingProvenanceSchema.optional(),
   costUsdExact: z.string().max(160).refine(value => { try { return !value.startsWith("-") && usdToUnits(value) >= 0n; } catch { return false; } }, "Invalid exact USD amount").nullable().optional(),
   providerRequestId: z.string().max(250).nullable().optional(), complete: z.boolean(),
@@ -228,6 +229,10 @@ export async function persistUsageReceiptInTransaction(tx: Db, raw: UsageReceipt
       accountingReceiptReady: previous.accountingCaptureFailed !== true && receipt.complete && receipt.usageBasis !== "session_cumulative", accountingReceiptId: envelope.id,
       accountingReceiptSequence: envelope.sequence, accountingReceiptReceivedAt: envelope.receivedAt,
       costStatus: receipt.costStatus ?? null,
+      // An incomplete receipt is priced later from this projection. Without the
+      // context a Fast run would be estimated at Standard, and a newer receipt
+      // with none must not keep an older receipt's tier.
+      pricingContext: receipt.pricingContext ?? null,
       budgetExposure: { sourceId: envelope.sourceId, sequence: envelope.sequence, costCents: observedCost },
       pricingProvenance: receipt.pricingProvenance ?? { source: receipt.costUsd != null || receipt.costUsdExact != null ? "provider_reported" : "unknown", version: "accounting-receipt/v1" },
     },
@@ -772,7 +777,7 @@ const producerAccountingProjectionFields = [
   "accountingReconciledReceiptSourceId", "accountingReconciledReceiptSequence",
   "inputTokens", "outputTokens", "cachedInputTokens", "cacheWriteTokens", "cacheWrite1hTokens",
   "provider", "biller", "model", "billingType", "usageSource", "providerRequestId", "usageByModel",
-  "costUsd", "costUsdExact", "cacheAdjustedCostUsd", "costStatus", "pricingProvenance", "budgetExposure",
+  "costUsd", "costUsdExact", "cacheAdjustedCostUsd", "costStatus", "pricingContext", "pricingProvenance", "budgetExposure",
 ];
 
 export function preserveAcceptedRunUsageProjectionSql(patch: Record<string, unknown>) {

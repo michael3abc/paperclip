@@ -20,7 +20,7 @@ import { priceAnthropicReceipt } from "./anthropic-pricing.js";
 import { priceCompassReceipt } from "./compass-pricing.js";
 import { priceCodexReceipt } from "./codex-pricing.js";
 import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
-import { replayUsageReceipts, indexPendingUsageReceipts, readPendingRunUsageReceipts, persistUsageReceiptInTransaction, reconcileLateRunUsageReceiptInTransaction, type UsageReceiptIndex } from "./usage-receipts.js";
+import { pricingContextSchema, replayUsageReceipts, indexPendingUsageReceipts, readPendingRunUsageReceipts, persistUsageReceiptInTransaction, reconcileLateRunUsageReceiptInTransaction, type UsageReceiptIndex } from "./usage-receipts.js";
 import { crashPoint } from "@paperclipai/shared/crash-points";
 
 const terminalStatuses = ["succeeded", "failed", "timed_out", "cancelled", "interrupted"];
@@ -237,11 +237,17 @@ function estimateLostReceipt(usage: Record<string, unknown>) {
   if ((usage.usageSource ?? "per_run") !== "per_run") return null;
   // Aggregate totals across several models cannot take one model's rate.
   if (Array.isArray(usage.usageByModel) && usage.usageByModel.length > 0) return null;
+  // The projection keeps the receipt's tier. A context that cannot be read is
+  // never dropped: that would price a Fast or long-context run at Standard.
+  const context = usage.pricingContext == null ? { success: true as const, data: undefined }
+    : pricingContextSchema.safeParse(usage.pricingContext);
+  if (!context.success) return null;
   const billingType = text(usage.billingType);
   const priced = priceCompassReceipt(priceAnthropicReceipt(priceCodexReceipt({
     complete: true, usageBasis: "per_run", provider: text(usage.provider) ?? undefined,
     biller: text(usage.biller) ?? undefined, model: text(usage.model) ?? undefined,
     billingType: billingType === "metered_api" ? "api" : billingType ?? undefined,
+    ...(context.data ? { pricingContext: context.data } : {}),
     usage: { inputTokens, outputTokens,
       ...(cachedInputTokens !== null ? { cachedInputTokens } : {}),
       ...(cacheWriteTokens !== null ? { cacheWriteTokens } : {}),

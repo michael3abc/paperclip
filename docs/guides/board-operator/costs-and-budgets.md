@@ -132,6 +132,7 @@ repriced.
 Failed/cancelled status does not exclude a run from accounting. If a final
 receipt is lost but counters and Compass identity were saved, settlement can
 price that observed usage as an estimate explicitly marked as a lower bound.
+The run keeps the incomplete receipt's `pricingContext`, so a Fast run is estimated at 2x and an unknown or unreadable tier stays unpriced instead of falling back to Standard.
 This does not recover counters that the adapter never sent: the legacy CC Pocket
 adapter returns usage only from a native result, and its cancellation/error
 paths do not stream usage checkpoints. The HOM-453 frozen sample's 70 cancelled
