@@ -388,6 +388,8 @@ Progress documents use the shared JSONL v1 contract and the company/issue-author
 bounded reads and per-track errors without raw logs. See `docs/api/issues.md` and
 `docs/agents/ui-features.md` (Classic exposes the panel only).
 
+Chat edit and resend preserves the original, stops only its receiving turn, and excludes superseded input from replay. See `docs/api/issues.md`, `docs/agents/ui-features.md` and `docs/agents/execution-semantics.md` (HOM-1325).
+
 Sidebar and Recents aggregate numbered Chat slots into one row per agent, preserving slot-aware links.
 Agent Chat warmup uses the existing account-scoped task bootstrap cache, at most
 five recent saved Chat slots. Warmup never creates issues; draft/onboarding cold

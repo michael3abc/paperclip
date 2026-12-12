@@ -2243,6 +2243,8 @@ export {
   issueCommentMetadataSectionSchema,
   issueCommentMetadataSchema,
   addIssueCommentSchema,
+  editResendIssueCommentSchema,
+  type EditResendIssueComment,
   addIssueSwarmCommentSchema,
   sendChatMessageSchema,
   markIssueReadSchema,

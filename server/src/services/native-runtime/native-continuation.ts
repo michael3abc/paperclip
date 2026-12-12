@@ -55,6 +55,7 @@ export function buildNativeContinuationPrompt(input: {
     (!['issue_commented', 'issue_children_completed'].includes(wake.reason ?? '') && !caseHandoff &&
       !(externalChat && wake.reason === "External chat message received")) ||
     wake.fallbackFetchNeeded || wake.truncated || wake.recovery || continuation?.interruptedRunId ||
+    wake.comments.some(comment => comment.editOfCreatedAt) ||
     (wake.externalChatExecutionBound && !externalChat) || wake.externalChatQuestionResponse ||
     wake.taskWatchdog || wake.livenessContinuation || wake.activeTreeHold ||
     wake.skillTest || wake.executionStage || wake.agentMessage ||

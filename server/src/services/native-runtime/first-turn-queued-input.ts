@@ -1,3 +1,4 @@
+import { commentNotSuperseded } from "../../lib/issue-comment-input.js";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { agentWakeupRequests, heartbeatRunEvents, heartbeatRuns, issueAttachments, issueComments, issues } from "@paperclipai/db";
@@ -182,7 +183,7 @@ function firstTurnEligibleComment(input: { companyId: string; issueId: string; r
   return and(
     eq(issueComments.companyId, input.companyId), eq(issueComments.issueId, input.issueId),
     eq(issueComments.authorUserId, input.responsibleUserId),
-    isNull(issueComments.authorAgentId), isNull(issueComments.createdByRunId), isNull(issueComments.deletedAt),
+    isNull(issueComments.authorAgentId), isNull(issueComments.createdByRunId), isNull(issueComments.deletedAt), commentNotSuperseded(),
     sql`not exists (select 1 from ${issueAttachments} where ${issueAttachments.companyId} = ${input.companyId}
       and ${issueAttachments.issueCommentId} = ${issueComments.id})`);
 }

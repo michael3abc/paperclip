@@ -424,6 +424,9 @@ function CommentCard({
         <div className="text-sm italic text-muted-foreground">Comment deleted</div>
       ) : (
         <>
+          {comment.metadata?.replacedByCommentId ? (
+            <p className="mb-1 text-xs text-muted-foreground">Replaced by a newer message</p>
+          ) : null}
           <MarkdownBody className="text-sm" softBreaks externalReferences={externalReferences}>{comment.metadata?.unexecutedToolCallText
             ? comment.body.slice(0, comment.metadata.unexecutedToolCallText.start) : comment.body}</MarkdownBody>
           {comment.metadata?.unexecutedToolCallText ? <UnexecutedToolCallNotice notice={comment.metadata.unexecutedToolCallText}

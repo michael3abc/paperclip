@@ -1,3 +1,4 @@
+import { commentNotSuperseded } from "../lib/issue-comment-input.js";
 import { and, desc, eq, gte, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { agentWakeupRequests, heartbeatRuns, issueComments, type Db } from "@paperclipai/db";
 import { isUuidLike } from "@paperclipai/shared";
@@ -33,7 +34,7 @@ async function inputPostdatesUserStop(db: Db, run: typeof heartbeatRuns.$inferSe
   const ownQueues = carrierQueueIds(run);
   const [latest] = await db.select({ createdAt: issueComments.createdAt }).from(issueComments).where(and(
     eq(issueComments.companyId, run.companyId), eq(issueComments.issueId, issueId),
-    inArray(issueComments.id, ids), isNull(issueComments.deletedAt),
+    inArray(issueComments.id, ids), isNull(issueComments.deletedAt), commentNotSuperseded(),
   )).orderBy(desc(issueComments.createdAt)).limit(1);
   if (!latest) return null;
   let before: { id: string; finishedAt: Date } | null = null;
@@ -101,12 +102,13 @@ export async function readQueuedRunInputInvalidity(db: Db, run: typeof heartbeat
   }
   const ids = [...runCommentIds(context)].filter(isUuidLike);
   const comments = ids.length ? await db.select({ companyId: issueComments.companyId,
-    issueId: issueComments.issueId, deletedAt: issueComments.deletedAt }).from(issueComments)
+    issueId: issueComments.issueId, deletedAt: issueComments.deletedAt, replacedByCommentId: sql<string | null>`${issueComments.metadata}->>'replacedByCommentId'` }).from(issueComments)
     .where(inArray(issueComments.id, ids)) : [];
   for (const comment of comments) {
     if (comment.companyId !== run.companyId) return invalid("comment_company_mismatch");
     if (comment.issueId !== issueId) return invalid("comment_issue_mismatch");
     if (comment.deletedAt) return invalid("comment_deleted");
+    if (comment.replacedByCommentId) return invalid("comment_superseded");
   }
   if (context.ownerRetryStoppedInput) {
     const retryInput = typeof context.taskRetryRequestId === "string" ? await readOwnerRetryInput(db, {
@@ -178,7 +180,7 @@ export async function readQueuedCommentInputReceipts(tx: Db, run: Pick<typeof he
       (originalCommentId !== null && !commentIds.includes(originalCommentId))) return null;
   const comments = await tx.select().from(issueComments).where(and(
     eq(issueComments.companyId, run.companyId), eq(issueComments.issueId, issueId),
-    inArray(issueComments.id, commentIds), sql`${issueComments.deletedAt} is null`,
+    inArray(issueComments.id, commentIds), sql`${issueComments.deletedAt} is null`, commentNotSuperseded(),
     or(and(eq(issueComments.authorType, "user"), isNull(issueComments.createdByRunId)),
       mode === "ordinary_input" ? and(eq(issueComments.authorType, "agent"),
         or(isNull(issueComments.createdByRunId), sql`exists (select 1 from ${heartbeatRuns} source

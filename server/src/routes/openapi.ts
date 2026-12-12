@@ -119,6 +119,7 @@ import {
   stalledReviewDecisionSchema,
   createIssueLabelSchema,
   addIssueCommentSchema,
+  editResendIssueCommentSchema,
   checkoutIssueSchema,
   linkIssueApprovalSchema,
   createIssueWorkProductSchema,
@@ -1526,6 +1527,7 @@ const mcpSkillsBoardOperations = [
 ] as const;
 
 const BOARD_ONLY_OPERATIONS = new Set([
+  "POST /api/issues/{id}/comments/{commentId}/edit-resend",
   "GET /api/companies/{companyId}/task-browser/profiles",
   // Workload identity status and key rotation are board-only (assertBoard in routes/workload-identity.ts).
   "GET /api/companies/{companyId}/workload-identity",
@@ -5311,6 +5313,19 @@ registry.registerPath({
   summary: "Inspect an original continuation receipt without replay",
   request: { params: z.object({ id: z.string(), receiptId: z.string().uuid() }) },
   responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/api/issues/{id}/comments/{commentId}/edit-resend",
+  tags: ["issues"],
+  summary: "Edit and resend the latest sent Chat message",
+  description: "Board users only. Saves a fresh comment after stopping the exact receiving run when it is active. The original stays in history with replacement provenance. Queued messages use the separate queued comment editor.",
+  request: {
+    params: z.object({ id: z.string(), commentId: z.uuid() }),
+    body: jsonBody(editResendIssueCommentSchema),
+  },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
 });
 
 registry.registerPath({

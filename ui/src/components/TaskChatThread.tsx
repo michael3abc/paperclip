@@ -1,3 +1,4 @@
+import { TaskChatEditContext } from "./task-chat/TaskChatMessageEditor";
 import { PROGRESS_DOCUMENT_KEY } from "@paperclipai/shared";
 import { TaskProgressDock } from "./task-progress/TaskProgressDock";
 import {
@@ -426,6 +427,7 @@ function resolvedWithoutUserFacingResponse(value: unknown): boolean {
 }
 
 export type TaskChatThreadProps = ComponentProps<typeof IssueChatThread> & {
+  onEditResendComment?: NonNullable<React.ContextType<typeof TaskChatEditContext>>["send"];
   conversationMode?: boolean;
   creationActivity?: ActivityEvent[];
   createdTasks?: Issue[];
@@ -584,6 +586,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
     retryFailedRunId = null,
     queuedCommentQueue,
     onEditQueuedComment,
+    onEditResendComment,
     onReorderQueuedComments,
     onSteerQueuedComment,
     queuedMessageAutoSteerDelayMs = QUEUED_MESSAGE_AUTO_STEER_DELAY_MS,
@@ -1149,6 +1152,29 @@ export function TaskChatThread(props: TaskChatThreadProps) {
     if (activeRun && isLiveIssueRun(activeRun, issueStatus)) return activeRun;
     return (liveRuns ?? []).find((r) => isLiveIssueRun(r, issueStatus)) ?? null;
   }, [activeRun, issueStatus, liveRuns]);
+
+  const lastSentHuman = useMemo(() => {
+    if (!onEditResendComment) return null;
+    return comments.reduce<(typeof comments)[number] | null>((latest, comment) => {
+      if (!comment.authorUserId || (comment.authorType != null && comment.authorType !== "user") ||
+        comment.authorAgentId || comment.createdByRunId || comment.derivedAuthorAgentId ||
+        comment.derivedCreatedByRunId || (comment.clientStatus || comment.queueState)) return latest;
+      const timestamp = toMs(comment.createdAt);
+      const latestTimestamp = toMs(latest?.createdAt);
+      return !latest || timestamp > latestTimestamp || (timestamp === latestTimestamp && comment.id > latest.id)
+        ? comment : latest;
+    }, null);
+  }, [comments, onEditResendComment]);
+  const lastMessageAnsweredInteraction = lastSentHuman && storedInteractions?.some(interaction =>
+    interaction.result && "commentId" in interaction.result && interaction.result.commentId === lastSentHuman.id);
+  const editCommentId = lastSentHuman && !lastMessageAnsweredInteraction && lastSentHuman.authorUserId === (currentUserId ?? "local-board") &&
+    !lastSentHuman.deletedAt && !lastSentHuman.metadata?.replacedByCommentId &&
+    (!lastSentHuman.origin || lastSentHuman.origin === "comment") && !queuedCommentIds.has(lastSentHuman.id)
+    ? lastSentHuman.id : null;
+  const replyRunning = liveRun?.status === "running";
+  const sentEdit = useMemo(() => onEditResendComment
+    ? { commentId: editCommentId, replyRunning, send: onEditResendComment }
+    : null, [editCommentId, replyRunning, onEditResendComment]);
 
   // The live runner turn remains the sole owner of its response until the
   // canonical comment and settled activity are both ready. This state is
@@ -3553,6 +3579,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                       </div>
                     ) : (
                       <RunFileCardsContext.Provider value={runFileCards}>
+                      <TaskChatEditContext.Provider value={sentEdit}>
                       <TaskChatThreadView
                         items={threadItems}
                         historyVisible={historyRevealed}
@@ -3686,6 +3713,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                         contentKey={`${autoFollowContentKey}:${historyRevealed}`}
                         className={isMobile ? undefined : "pt-3"}
                       />
+                      </TaskChatEditContext.Provider>
                       </RunFileCardsContext.Provider>
                     )}
                   </>

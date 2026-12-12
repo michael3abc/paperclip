@@ -421,6 +421,19 @@ environment-test path; selecting them from More harnesses remains valid.
 Moved verbatim from `AGENTS.md` on 2026-11-27. These rules remain binding;
 read the matching topic before changing it. Repository policy precedence is unchanged.
 
+### Edit and resend (HOM-1325)
+
+A person's latest sent message in Chat offers **Edit message** next to Copy when
+no later human message exists. The inline editor starts with the saved text and
+uses the main composer's send shortcut. Escape cancels and a failed request keeps
+the draft. The pencil is visible without hover on coarse pointers. Pending
+messages use the queue editor.
+
+Sending creates a new message. A turn that received the original stops first.
+Chat collapses the original under **Edited**, and Classic labels it as replaced.
+Agent replies already saved in the thread stay visible. A Chat directly linked
+to a native session uses the native editor. See [Comments](../api/issues.md#edit-and-resend-a-sent-message).
+
 ### Personal Chat pins
 
 Agent chat pins use an explicit nullable personal chatPinned preference, independent of stars and primary-agent identity; see `docs/agents/ui-features.md`. Coordinator project pins coexist independently; their project rows expand tasks in place via aria-expanded, without changing chat membership.
