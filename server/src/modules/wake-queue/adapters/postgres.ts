@@ -27,7 +27,7 @@ import { preserveTaskRemoteWorkspaceWriter } from "../../../services/native-runt
 import type { WakeRecoveryAdmissionStore } from "../application/recovery-admission.js";
 import { createWakeRecoveryDeferral } from "../application/recovery-deferral.js";
 import { nativeManualAdmissionHoldsExecution } from "../../../services/native-runtime/native-runner-ownership.js";
-import { and, asc, getTableColumns, eq, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, getTableColumns, eq, inArray, isNull, like, ne, notInArray, or, sql } from "drizzle-orm";
 import { readReleaseRun, type ReleaseRun } from "./release-run-read.js";
 import { isGovernancePauseStop } from "../../../services/governance-pause-stop.js";
 import { agentRunSupersededByFreshContinuation } from "../../../agent-run-cancellation.js";
@@ -1676,7 +1676,16 @@ export function createFreshIssueRunStore(
             inArray(agentWakeupRequests.agentId, handoff ? [agentId, handoff.agentId] : [agentId]),
             eq(agentWakeupRequests.status, "deferred_issue_execution"),
             sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
-            receiptScope.kind === "exact" ? eq(agentWakeupRequests.id, receiptScope.wakeId) : undefined,
+            receiptScope.kind === "exact" ? or(
+              eq(agentWakeupRequests.id, receiptScope.wakeId),
+              receiptScope.chatInterruptActorId ? and(
+                like(agentWakeupRequests.idempotencyKey, "conversation-comment:%"),
+                eq(agentWakeupRequests.agentId, agentId),
+                eq(agentWakeupRequests.requestedByActorType, "user"),
+                eq(agentWakeupRequests.requestedByActorId, receiptScope.chatInterruptActorId),
+                isNull(agentWakeupRequests.runId),
+              ) : undefined,
+            ) : undefined,
           )).orderBy(asc(agentWakeupRequests.requestedAt))
         : [];
       const blocked = candidates.length > 0 && checkExecutionBlocker && await (
