@@ -180,6 +180,29 @@ trailing newline handling and non-ASCII warning as desktop paste. The field
 blurs and disappears when control is lost, the viewer disconnects or the user
 leaves. The companion's x11vnc keymap applies to all forwarded text.
 
+### Tiny11 native paste (Owner 2026-12-12)
+
+QEMU's VNC server resolves keysyms to unshifted US keys, so typed paste lost
+case, shifted symbols and Chinese on Tiny11. A Tiny11 viewer pastes through the
+guest clipboard instead. The paste shortcut, `paste` event and limits above
+change as follows:
+
+- The viewer offers the local text with noVNC `clipboardPasteFrom` (VNC extended
+  clipboard). QEMU's `qemu-vdagent` channel hands it to the Windows clipboard
+  through the guest SPICE agent. After 200 ms the viewer presses Ctrl+V as
+  scancodes. Control goes down before Shift, Alt and Win are released, so a
+  held Cmd or Alt is never released alone to open the Start or Chrome menu.
+  Control stays down while the local Left Control is still held.
+- Text goes as copied, including line breaks. Over 512 KB of UTF-8 is refused
+  with a notice, keeping the message below the 1 MiB VNC client limit. There
+  is no non-ASCII warning.
+- The touch keyboard types committed US text with explicit Shift chords.
+  Committed text a US keyboard cannot type (Chinese, accents) and system paste
+  go through the clipboard.
+- The viewer cannot detect whether the guest agent runs, because QEMU always
+  advertises the extended clipboard. Deploy the VM channel and guest agent
+  before a viewer with this behavior. Linux viewers are unchanged.
+
 Moved verbatim from `AGENTS.md` on 2026-11-13. These rules and records stay binding; read this file before acting on the topic. Sidebar status, coordinator sidebar, PDF preview, live work cards, worker-card collapse UI
 
 Worker-card collapse is presentation only. The session-bridge proof endpoint
