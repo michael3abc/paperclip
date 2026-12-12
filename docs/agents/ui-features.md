@@ -193,9 +193,12 @@ change as follows:
   scancodes. Control goes down before Shift, Alt and Win are released, so a
   held Cmd or Alt is never released alone to open the Start or Chrome menu.
   Control stays down while the local Left Control is still held.
-- Text goes as copied, including line breaks. Over 512 KB of UTF-8 is refused
-  with a notice, keeping the message below the 1 MiB VNC client limit. There
-  is no non-ASCII warning.
+- Text goes as copied, including line breaks. Over 96 KB of UTF-8, counting
+  each line break as CRLF the way noVNC sends it, is refused with a notice.
+  noVNC's Deflator drops compressed output past its first 100 KiB chunk, and
+  QEMU then closes the connection on the short payload; on the real VM a
+  456 KB paste of hard-to-compress text disconnected the viewer, while 96 KiB
+  of random ASCII pasted intact. There is no non-ASCII warning.
 - The touch keyboard types committed US text with explicit Shift chords.
   Committed text a US keyboard cannot type (Chinese, accents) and system paste
   go through the clipboard.

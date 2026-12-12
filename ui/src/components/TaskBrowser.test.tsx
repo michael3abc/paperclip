@@ -589,16 +589,16 @@ describe("Tiny11 native paste (Owner 2026-12-12)", () => {
     expect(sockets[0].nativeKeys).toEqual(["keydown:Meta", "keydown:Control"]);
   });
 
-  it("refuses clipboard text over 512 KB and ignores an empty clipboard", async () => {
+  it("refuses clipboard text over 96 KB and ignores an empty clipboard", async () => {
     await openTiny11();
-    paste("中".repeat(174_763)); elapse(200);
+    paste("中".repeat(32_769)); elapse(200);
     expect(sockets[0].clipboardPasteFrom).not.toHaveBeenCalled(); expect(sockets[0].keys).toEqual([]);
-    expect(document.body.textContent).toContain("貼上內容超過 512 KB，未送出。");
+    expect(document.body.textContent).toContain("貼上內容超過 96 KB，未送出。");
     paste(""); elapse(200);
     expect(sockets[0].clipboardPasteFrom).not.toHaveBeenCalled(); expect(sockets[0].keys).toEqual([]);
-    paste("a".repeat(512 * 1024)); elapse(200);
+    paste("a".repeat(96 * 1024)); elapse(200);
     expect(sockets[0].clipboard).toHaveLength(1); expect(takeKeys()).toEqual(controlV());
-    expect(document.body.textContent).not.toContain("512 KB");
+    expect(document.body.textContent).not.toContain("96 KB");
   });
 
   it("does not press Ctrl+V after control returns before the delay ends", async () => {
