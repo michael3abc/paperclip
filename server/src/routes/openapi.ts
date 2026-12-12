@@ -1458,6 +1458,7 @@ const AGENT_SETUP_TOKEN_OPERATIONS = new Set([
 const PUBLIC_OPERATIONS = new Set([
   "GET /api/agent-avatars/{version}/{palette}/{file}",
   "GET /api/health",
+  "GET /api/health/attachment-upload-limit",
   "GET /api/liveness",
   "HEAD /api/liveness",
   "GET /api/ready",
@@ -2158,6 +2159,17 @@ registry.registerPath({
         },
       },
     },
+  },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/health/attachment-upload-limit",
+  tags: ["health"],
+  summary: "Get the attachment upload size limit",
+  description: "Returns the effective instance-wide attachment size limit in bytes. The limit is inclusive and the response is not cached.",
+  responses: {
+    200: r.ok(z.object({ maxBytes: z.number().int().min(1) }).strict()),
   },
 });
 
