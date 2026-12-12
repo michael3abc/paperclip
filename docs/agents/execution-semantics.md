@@ -338,6 +338,10 @@ Waiting counts as a durable disposition only on an open issue and for its
 current assignee (or a board registration with null agent). Completion/cancellation
 removes that path; old assignees cannot keep a reassigned task waiting.
 Recovery, assigned-work and run-end handoff use the same SQL existence predicate.
+The read-only `displayStatus` projection uses it too: an `in_progress` task with
+no queued/running run, open recovery hold or pending review, but a waiting external
+wait, shows as `monitoring` (blue clock) instead of the not-running `todo` glyph.
+The lifecycle status and the wait row are unchanged.
 
 Completion and its heartbeat receipt commit together under normal issue wake
 admission. Only the first completion can wake: repeated completed/cancelled refs

@@ -461,6 +461,8 @@ open TODO 連結的未結束任務，以及本對話建立的 in_progress 任務
 WORKING 卡按 `displayStatus` 顯示圖示，只有 `in_progress` 使用藍色轉圈。
 原始狀態為 `in_progress`、投影為 `todo` 時顯示靜態 TODO 圖示，標題為「Not running」。
 blocked、in_queue、in_review、idle 與 monitoring 按各自狀態顯示。
+現任 assignee 仍在等待中的 LRH 外部等待（HOM-543）投影為 `monitoring`（藍色時鐘），
+不顯示為「Not running」；live run、復原 hold 與待審仍優先。
 NOW 與縮排、明確標示的 Subagent 卡在任務卡之前；同一組 live-work
 查詢在閒置時把 Last run 移到 RECENTLY FINISHED。未開始的 TODO 保留 Next／Show more。
 完成區只留 RECENTLY FINISHED 一個標題（Owner 2026-12-09）：Last run 與六小時內完成的 TODO
