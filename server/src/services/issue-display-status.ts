@@ -1,6 +1,7 @@
 import { sql, type SQL } from "drizzle-orm";
 import { issues, issueThreadInteractions } from "@paperclipai/db";
 import { PROVIDER_QUOTA_MONITOR_SERVICE_NAME, type IssueDisplayStatus } from "@paperclipai/shared";
+import { externalWaitPathSql } from "./issue-external-wait-path.js";
 import { activeIssueInteractionCondition } from "./issue-question-context.js";
 
 // Liveness-first (626103b85a): only an active/escalated recovery action shows a task
@@ -9,6 +10,11 @@ import { activeIssueInteractionCondition } from "./issue-question-context.js";
 /** Read-only projection shared by task reads, search, filters and counts.
  * Lifecycle status and locks remain admission/recovery inputs. Neither alone
  * proves that an agent still has active execution.
+ *
+ * A waiting external wait (HOM-543, e.g. a long-running-harness run) for the
+ * current assignee is background work that wakes that agent when it ends, so it
+ * shows as Monitoring rather than the not-running Todo glyph. Live runs,
+ * recovery and review keep their precedence; the wait itself is unchanged.
  */
 export function issueDisplayStatusSql(): SQL<IssueDisplayStatus> {
   // Drizzle removes column qualifiers in a single-table SELECT. Keep these
@@ -47,5 +53,8 @@ export function issueDisplayStatusSql(): SQL<IssueDisplayStatus> {
       AND ${issues.executionPolicy}->'monitor' IS NOT NULL
       AND COALESCE(${issues.executionPolicy}#>>'{monitor,serviceName}', '') <> ${PROVIDER_QUOTA_MONITOR_SERVICE_NAME}
       THEN 'monitoring'
+    WHEN ${externalWaitPathSql({
+      id: issueId, companyId, status: issues.status, assigneeAgentId: issues.assigneeAgentId,
+    })} THEN 'monitoring'
     ELSE 'todo' END`;
 }

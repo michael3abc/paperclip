@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { expect, it } from "vitest";
 import request from "supertest";
-import { agents, heartbeatRuns, issueComments, issueRecoveryActions, issueRelations, issueThreadInteractions, issues, statusCards } from "@paperclipai/db";
+import { agents, heartbeatRuns, issueComments, issueExternalWaits, issueRecoveryActions, issueRelations, issueThreadInteractions, issues, statusCards } from "@paperclipai/db";
 import { companySearchQuerySchema, createIssueSchema, defaultStatusCardRefreshPolicy, PROVIDER_QUOTA_MONITOR_SERVICE_NAME, type Issue } from "@paperclipai/shared";
 import { issueDisplayStatusSql } from "../services/issue-display-status.js";
 import { getExecutionBlocker } from "../services/execution-blocker.js";
@@ -192,6 +192,55 @@ describeEmbeddedPostgres("Execution-backed task presentation", () => {
     expect((await displayStatus(f.issueId)).displayStatus).toBe("monitoring");
     await ctx.db.update(issues).set({ executionState: { status: "pending", currentStageId: "review", currentStageType: "review", currentParticipant: { type: "user", userId: "reviewer" } } }).where(eq(issues.id, f.issueId));
     expect((await displayStatus(f.issueId)).displayStatus).toBe("in_review");
+  });
+
+  it("shows a task waiting on its assignee's background long-running run as Monitoring, not Todo", async () => {
+    // HOM-543 external waits wake the assignee when the LRH run ends; the task is not idle.
+    const f = await fixture();
+    await ctx.db.update(issues).set({ monitorNextCheckAt: null, executionPolicy: null }).where(eq(issues.id, f.issueId));
+    const [finished] = await ctx.db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.agentId, issueId: f.issueId, status: "succeeded" }).returning();
+    expect((await displayStatus(f.issueId)).displayStatus).toBe("todo");
+    const [wait] = await ctx.db.insert(issueExternalWaits).values({ companyId: f.companyId, issueId: f.issueId, agentId: f.agentId,
+      service: "long-running-harness", externalRef: "lrh-run-1", registeredByRunId: finished!.id }).returning();
+    expect(await displayStatus(f.issueId)).toEqual({ status: "in_progress", displayStatus: "monitoring" });
+    const svc = issueService(ctx.db);
+    expect(await svc.count(f.companyId, { displayStatus: "monitoring" })).toBe(1);
+    expect(await svc.count(f.companyId, { displayStatus: "todo" })).toBe(0);
+    expect(await svc.getById(f.issueId)).toMatchObject({ status: "in_progress", displayStatus: "monitoring" });
+    const app = routeApp(ctx.db, f.actor, issueRoutes);
+    const summary = await request(app).get(`/api/companies/${f.companyId}/issues/summaries?ids=${f.issueId}`).expect(200);
+    expect(summary.body[0]).toMatchObject({ status: "in_progress", displayStatus: "monitoring" });
+    // A live run, an open recovery hold and a pending review keep their precedence.
+    const [live] = await ctx.db.insert(heartbeatRuns).values({ companyId: f.companyId, agentId: f.agentId, issueId: f.issueId, status: "running" }).returning();
+    expect((await displayStatus(f.issueId)).displayStatus).toBe("in_progress");
+    await ctx.db.update(heartbeatRuns).set({ status: "succeeded" }).where(eq(heartbeatRuns.id, live!.id));
+    const [hold] = await ctx.db.insert(issueRecoveryActions).values({ companyId: f.companyId, sourceIssueId: f.issueId, kind: "source", ownerType: "board", cause: "process_lost", fingerprint: randomUUID(), nextAction: "Inspect stopped run" }).returning();
+    expect((await displayStatus(f.issueId)).displayStatus).toBe("blocked");
+    await ctx.db.update(issueRecoveryActions).set({ status: "resolved" }).where(eq(issueRecoveryActions.id, hold!.id));
+    await ctx.db.update(issues).set({ executionState: { status: "pending", currentStageId: "review", currentStageType: "review", currentParticipant: { type: "user", userId: "reviewer" } } }).where(eq(issues.id, f.issueId));
+    expect((await displayStatus(f.issueId)).displayStatus).toBe("in_review");
+    await ctx.db.update(issues).set({ executionState: null }).where(eq(issues.id, f.issueId));
+    expect((await displayStatus(f.issueId)).displayStatus).toBe("monitoring");
+    // A finished wait no longer counts, and neither does a wait still owned by a previous assignee.
+    for (const status of ["completed", "cancelled"] as const) {
+      await ctx.db.update(issueExternalWaits).set({ status }).where(eq(issueExternalWaits.id, wait!.id));
+      expect((await displayStatus(f.issueId)).displayStatus).toBe("todo");
+    }
+    await ctx.db.update(issueExternalWaits).set({ status: "waiting" }).where(eq(issueExternalWaits.id, wait!.id));
+    const nextAgentId = randomUUID();
+    await ctx.db.insert(agents).values({ id: nextAgentId, companyId: f.companyId, name: "Next owner", role: "engineer", status: "paused", adapterType: "process", adapterConfig: {} });
+    await ctx.db.update(issues).set({ assigneeAgentId: nextAgentId }).where(eq(issues.id, f.issueId));
+    expect((await displayStatus(f.issueId)).displayStatus).toBe("todo");
+    // An unowned wait still applies, but never across companies.
+    await ctx.db.update(issueExternalWaits).set({ agentId: null }).where(eq(issueExternalWaits.id, wait!.id));
+    expect((await displayStatus(f.issueId)).displayStatus).toBe("monitoring");
+    const foreign = await fixture();
+    await ctx.db.update(issues).set({ monitorNextCheckAt: null, executionPolicy: null }).where(eq(issues.id, foreign.issueId));
+    await ctx.db.insert(issueExternalWaits).values({ companyId: f.companyId, issueId: foreign.issueId, agentId: foreign.agentId,
+      service: "long-running-harness", externalRef: "lrh-run-foreign" });
+    expect((await displayStatus(foreign.issueId)).displayStatus).toBe("todo");
+    // Presentation only: the lifecycle status stays in_progress.
+    expect((await ctx.db.select({ status: issues.status }).from(issues).where(eq(issues.id, f.issueId)))[0]).toEqual({ status: "in_progress" });
   });
 
   it("shows an overdue monitor behind an open execution hold as Blocked, and behind a resolved no-replay hold as Monitoring", async () => {
