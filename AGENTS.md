@@ -313,6 +313,11 @@ include routine agent IDs and the dashboard routine filter; see `doc/PRODUCT.md`
 
 ## 9. UI Expectations
 
+The Bridge main Chat model picker refreshes expired catalogs on open. Exact options
+take precedence. Hidden Codex selectors use only complete `collapsedMembers` records
+that match their saved qualified ID and the current host and provider. Effort and tier
+edits keep the original selector. See `docs/agents/ui-features.md` (HOM-1413).
+
 Task browser viewers require a human cookie instance_admin plus active task-company
 membership; agents always receive 403. Keep task/session/user-bound one-use tickets,
 upgrade-time scope/readiness checks and companion-enforced input ownership. The

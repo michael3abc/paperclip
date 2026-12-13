@@ -8,11 +8,11 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { useToastActions } from "@/context/ToastContext";
-import { ACCOUNT_BOUND_MODEL_DISCOVERY_QUERY_OPTIONS } from "@/lib/native-model-catalog";
 import { queryKeys } from "@/lib/queryKeys";
 import { cn } from "@/lib/utils";
 import {
-  BRIDGE_ADAPTER_TYPE, MAIN_AGENT_EFFORT_SAVE_DELAY, bridgeCatalogForScope, bridgeModelDisplayName, bridgeModelEfforts,
+  BRIDGE_ADAPTER_TYPE, MAIN_AGENT_EFFORT_SAVE_DELAY, MAIN_AGENT_MODEL_CATALOG_STALE_TIME, bridgeCatalogForScope,
+  bridgeCollapsedModelCapabilities, bridgeModelDisplayName, bridgeModelEfforts,
   bridgeModelHasFastTier, canEditAgentConfiguration, compactBridgeModelName, effortForModel, groupBridgeCatalog,
   mainAgentEffortLabel, readMainAgentModelScope, sameSelection, saveMainAgentModel, serviceTierForModel,
   type BridgeCatalogModel, type MainAgentModelSelection,
@@ -72,17 +72,19 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
     queryFn: () => accessApi.getCurrentBoardAccess(),
   });
   const canEdit = canEditAgentConfiguration(boardAccess, companyId);
-  // Same scoped Bridge catalog query (and cache identity) as the Agent settings model picker.
   const catalogQuery = useQuery({
     queryKey: queryKeys.agents.adapterModels(companyId, BRIDGE_ADAPTER_TYPE, agent.defaultEnvironmentId ?? null,
-      JSON.stringify([saved.hostId, saved.provider, saved.hostId ? agent.id : undefined])),
+      JSON.stringify([saved.hostId, saved.provider, agent.id])),
     queryFn: () => agentsApi.adapterModels(companyId, BRIDGE_ADAPTER_TYPE, {
       environmentId: agent.defaultEnvironmentId ?? null, hostId: saved.hostId || undefined, provider: saved.provider, agentId: saved.hostId ? agent.id : undefined,
     }),
-    ...ACCOUNT_BOUND_MODEL_DISCOVERY_QUERY_OPTIONS,
+    staleTime: MAIN_AGENT_MODEL_CATALOG_STALE_TIME,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     enabled: open && canEdit,
   });
-  const catalog = bridgeCatalogForScope((catalogQuery.data ?? []) as BridgeCatalogModel[], saved);
+  const catalog = bridgeCatalogForScope(Array.isArray(catalogQuery.data) ? catalogQuery.data as BridgeCatalogModel[] : [], saved);
 
   useEffect(() => {
     savedRef.current = saved;
@@ -176,7 +178,8 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
   useEffect(() => () => flushRef.current(), []);
 
   const shown = draft ?? optimistic ?? saved;
-  const selectedModel = catalog.find((model) => model.id === shown.model);
+  const selectedOption = catalog.find((model) => model.id === shown.model);
+  const selectedModel = selectedOption ?? bridgeCollapsedModelCapabilities(shown.model, catalog, saved);
   const efforts = bridgeModelEfforts(selectedModel);
   const stops = ["", ...efforts];
   const effortIndex = Math.max(0, stops.indexOf(effortForModel(shown.effort, efforts)));
@@ -365,7 +368,7 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
   );
 
   const groups = groupBridgeCatalog(catalog, saved);
-  const tabStopId = selectedModel?.id ?? catalog[0]?.id;
+  const tabStopId = selectedOption?.id ?? catalog[0]?.id;
   const modelView = (
     <div className="flex min-h-0 flex-col" data-testid="main-agent-model-models-view">
       <div className={cn("flex shrink-0 items-center gap-2", mobile ? "px-2 pb-1" : "p-2")}>

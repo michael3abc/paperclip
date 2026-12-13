@@ -342,6 +342,13 @@ fast tier", though a saved fast setting can still be turned off. Picking a model
 `"standard"`. When on, the icon uses the accent color and the pill adds "· Fast"; while saving, a
 spinner replaces the icon. The adapter drops fast on a family's Compass route instead of failing.
 
+The Chat picker reads the scoped Bridge catalog when opened and fetches again on reopen after
+60 seconds. A saved ID that matches a selectable option uses that option's capabilities. A saved
+explicit Codex selector hidden by `hideRawPairs` can use a same-host, same-provider family member
+with its exact qualified ID, billing `source`, `efforts` and `serviceTiers` in `collapsedMembers`.
+Effort and tier edits keep the saved ID. The family remains a separate choice and is saved only
+when selected. Older catalogs without valid member data keep the existing unavailable-model warning.
+
 
 ## Artifacts V1 audio and untyped file rows
 
