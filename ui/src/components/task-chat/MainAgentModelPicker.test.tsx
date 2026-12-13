@@ -132,6 +132,53 @@ afterEach(() => {
 });
 
 describe("MainAgentModelPicker", () => {
+  it("uses a collapsed Codex member's capabilities and saves the same explicit selector", async () => {
+    const model = "controller-host/codex/compass-6.1-sol";
+    const family = {
+      id: "controller-host/codex/family:gpt-6.1-sol", label: "GPT-6.1 Sol", efforts: ["high"], serviceTiers: [],
+      collapsedMembers: [{ id: model, source: "Compass", efforts: ["high", "xhigh"], serviceTiers: ["fast"] }],
+    };
+    serverAgent = { ...agent, adapterConfig: { ...agent.adapterConfig, model, effort: "xhigh", serviceTier: "fast" } };
+    vi.mocked(agentsApi.adapterModels).mockResolvedValue([family]);
+    const update = mockSavedUpdate();
+    await render();
+    await click(pill());
+    expect(slider()?.getAttribute("aria-valuetext")).toBe("Extra high");
+    expect(fastToggle()?.getAttribute("title")).toBe("Fast mode is on");
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(update).not.toHaveBeenCalled();
+
+    setRange(slider()!, "1");
+    await release(slider()!);
+    expect(update).toHaveBeenLastCalledWith(agent.id, {
+      adapterConfig: { model, effort: "high" }, expectedConfigurationRevision: "rev-1",
+    }, agent.companyId);
+    expect(serverAgent.adapterConfig.serviceTier).toBe("fast");
+
+    await click(byTestId("main-agent-model-current"));
+    expect(options().map((item) => [item.title, item.getAttribute("aria-selected"), item.tabIndex]))
+      .toEqual([[family.id, "false", 0]]);
+    await click(options()[0]);
+    expect(update).toHaveBeenLastCalledWith(agent.id, {
+      adapterConfig: { model: family.id, effort: "high", serviceTier: "standard" }, expectedConfigurationRevision: "rev-1",
+    }, agent.companyId);
+  });
+
+  it("refreshes an expired Bridge catalog when the picker reopens", async () => {
+    const queryClient = await render();
+    await click(pill());
+    expect(agentsApi.adapterModels).toHaveBeenCalledTimes(1);
+    await click(pill());
+    const key = queryKeys.agents.adapterModels(agent.companyId, agent.adapterType, null,
+      JSON.stringify(["controller-host", "codex", agent.id]));
+    queryClient.setQueryData(key, catalog, { updatedAt: Date.now() - 61_000 });
+    vi.mocked(agentsApi.adapterModels).mockResolvedValueOnce(catalog.slice(1));
+    expect(agentsApi.adapterModels).toHaveBeenCalledTimes(1);
+    await click(pill());
+    expect(agentsApi.adapterModels).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("isn't offered");
+  });
+
   it("shows the saved effort and a compact model name without loading the Bridge catalog", async () => {
     await render();
     expect(pillEffort()).toBe("High");

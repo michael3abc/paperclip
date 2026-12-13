@@ -8,6 +8,7 @@ import type { CurrentBoardAccess } from "@/api/access";
  * next turn of the same native session.
  */
 export const BRIDGE_ADAPTER_TYPE = "ccpocket_bridge";
+export const MAIN_AGENT_MODEL_CATALOG_STALE_TIME = 60_000;
 
 /** Slider changes are saved once the effort has rested this long (milliseconds). */
 export const MAIN_AGENT_EFFORT_SAVE_DELAY = 400;
@@ -29,7 +30,8 @@ export interface MainAgentModelScope extends MainAgentModelSelection {
 }
 
 /** The Bridge catalog response carries capability metadata beyond the shared AdapterModel fields. */
-export type BridgeCatalogModel = AdapterModel & { efforts?: unknown; serviceTiers?: unknown };
+type BridgeModelCapabilities = Partial<AdapterModel> & { efforts?: unknown; serviceTiers?: unknown };
+export type BridgeCatalogModel = AdapterModel & BridgeModelCapabilities & { collapsedMembers?: unknown };
 
 type CatalogScope = Pick<MainAgentModelScope, "hostId" | "provider">;
 
@@ -87,18 +89,44 @@ export function mainAgentNativePlan(agent: Agent): MainAgentNativePlan {
  * adapter returns every host's models.
  */
 export function bridgeCatalogForScope(models: readonly BridgeCatalogModel[], scope: CatalogScope) {
-  if (!scope.hostId) return [...models];
   const prefix = `${scope.hostId}/${scope.provider}/`;
-  return models.filter((model) => model.id.startsWith(prefix));
+  return models.filter((model) => typeof model?.id === "string" && (!scope.hostId || model.id.startsWith(prefix)));
 }
 
-export function bridgeModelEfforts(model: BridgeCatalogModel | undefined): string[] {
+function isCapabilityList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string" && entry.trim().length > 0);
+}
+
+/** A saved explicit selector can use its own capabilities when a routing family hides it. */
+export function bridgeCollapsedModelCapabilities(
+  modelId: string, catalog: readonly BridgeCatalogModel[], scope: CatalogScope,
+): BridgeModelCapabilities | undefined {
+  if (!scope.hostId || scope.provider !== "codex") return undefined;
+  const prefix = `${scope.hostId}/${scope.provider}/`;
+  const familyPrefix = `${prefix}family:`;
+  if (!modelId.startsWith(prefix) || modelId.length === prefix.length || modelId.startsWith(familyPrefix)) return undefined;
+
+  for (const family of catalog) {
+    if (!family.id.startsWith(familyPrefix) || !Array.isArray(family.collapsedMembers)) continue;
+    for (const value of family.collapsedMembers as unknown[]) {
+      if (!value || typeof value !== "object") continue;
+      const member = value as Record<string, unknown>;
+      if (member.id === modelId && (member.source === "Subscription" || member.source === "Compass")
+        && isCapabilityList(member.efforts) && isCapabilityList(member.serviceTiers)) {
+        return { id: modelId, source: member.source, efforts: member.efforts, serviceTiers: member.serviceTiers };
+      }
+    }
+  }
+  return undefined;
+}
+
+export function bridgeModelEfforts(model: BridgeModelCapabilities | undefined): string[] {
   if (!model || !Array.isArray(model.efforts)) return [];
   return [...new Set(model.efforts.filter((value): value is string => typeof value === "string" && value.trim().length > 0))];
 }
 
 /** Whether the catalog entry offers the fast service tier (Codex models and route families that report it). */
-export function bridgeModelHasFastTier(model: BridgeCatalogModel | undefined): boolean {
+export function bridgeModelHasFastTier(model: BridgeModelCapabilities | undefined): boolean {
   return Boolean(model && Array.isArray(model.serviceTiers) && model.serviceTiers.includes("fast"));
 }
 
