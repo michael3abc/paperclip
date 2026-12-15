@@ -412,9 +412,45 @@ describeEmbeddedPostgres("agent secret routes", () => {
       [{ kind: "skill_test", issueId: f.input.issueId }, "agent_jwt"],
       [{ kind: "standard" }, "agent_key"],
     ] as const) expect((await request(createApp(f.main, scope, source)).post("/api/agents/me/secret-delegations").send(f.input)).status).toBe(403);
+    const foreignWorker = await request(mainApp).post("/api/agents/me/secret-delegations").send({ ...f.input, workerAgentId: foreign.agentId });
+    expect(foreignWorker.body.details).toEqual({ code: "WORKER_SECRET_TASK" });
     await db.update(agents).set({ runtimeConfig: {} }).where(eq(agents.id, f.main.agentId));
-    expect((await request(mainApp).post("/api/agents/me/secret-delegations").send(f.input)).status).toBe(403);
+    const noPolicy = await request(mainApp).post("/api/agents/me/secret-delegations").send(f.input);
+    expect(noPolicy.status).toBe(403);
+    expect(noPolicy.body.details).toEqual({ code: "WORKER_SECRET_POLICY" });
     expect(await db.select().from(companySecretBindings)).toHaveLength(1);
+  });
+
+  it("checks a shared multi-host worker against the task's routed host, not its base host", async () => {
+    const f = await seedDelegation(), mainApp = createApp(f.main), workerApp = createApp(f.worker);
+    const main = (await db.select().from(agents).where(eq(agents.id, f.main.agentId)))[0]!;
+    await db.update(agents).set({ adapterConfig: { ...main.adapterConfig, hostId: "shopee-d" } }).where(eq(agents.id, f.main.agentId));
+    await db.update(agents).set({ adapterConfig: { provider: "codex", hostId: "shopee-e" },
+      runtimeConfig: { requireProjectWorkspace: true, bridgeWorkerHostCapacity: { "shopee-d": 2, "shopee-e": 2 } } }).where(eq(agents.id, f.worker.agentId));
+    const route = (hostId: string) => ({ adapterConfig: { model: `${hostId}/codex/family:test` } });
+    await db.update(issues).set({ assigneeAdapterOverrides: route("shopee-d") }).where(eq(issues.id, f.input.issueId));
+
+    expect((await request(mainApp).post("/api/agents/me/secret-delegations").send(f.input)).status).toBe(201);
+    expect((await request(workerApp).post("/api/agents/me/secrets/api_key/value")).status).toBe(200);
+
+    // A run pinned to another host never reads the grant, even if the task setting later points back.
+    await db.update(heartbeatRuns).set({ contextSnapshot: { bridgeWorkerRoute: { hostId: "shopee-e", provider: "codex", model: "shopee-e/codex/family:test" } } })
+      .where(eq(heartbeatRuns.id, f.worker.heartbeatRunId));
+    expect((await request(workerApp).get("/api/agents/me/secrets")).body.secrets).toEqual([]);
+    await db.update(heartbeatRuns).set({ contextSnapshot: { bridgeWorkerRoute: { hostId: "shopee-d", provider: "codex", model: "shopee-d/codex/family:test" } } })
+      .where(eq(heartbeatRuns.id, f.worker.heartbeatRunId));
+    expect((await request(workerApp).get("/api/agents/me/secrets")).body.secrets).toEqual([expect.objectContaining({ key: "api_key" })]);
+
+    await db.update(issues).set({ assigneeAdapterOverrides: route("shopee-e") }).where(eq(issues.id, f.input.issueId));
+    expect((await request(workerApp).get("/api/agents/me/secrets")).body.secrets).toEqual([]);
+    const otherHost = await request(mainApp).post("/api/agents/me/secret-delegations").send(f.input);
+    expect(otherHost.status).toBe(403);
+    expect(otherHost.body.details).toMatchObject({ code: "WORKER_SECRET_HOST_MISMATCH" });
+    for (const overrides of [null, route("yoyo-server")]) {
+      await db.update(issues).set({ assigneeAdapterOverrides: overrides }).where(eq(issues.id, f.input.issueId));
+      expect((await request(workerApp).get("/api/agents/me/secrets")).body.secrets).toEqual([]);
+      expect((await request(mainApp).post("/api/agents/me/secret-delegations").send(f.input)).status).toBe(403);
+    }
   });
 
   it("withdraws grants when the task completes, the main loses its project, or the source binding changes", async () => {
