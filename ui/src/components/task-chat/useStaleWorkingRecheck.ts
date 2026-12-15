@@ -7,7 +7,7 @@ const RECHECK_INTERVAL_MS = 5_000;
 const MAX_RECHECKS = 6;
 
 /** Reconcile a Working placeholder after a missed or racing completion event. */
-export function useStaleWorkingRecheck(issueId: string | null | undefined, enabled: boolean) {
+export function useStaleWorkingRecheck(issueId: string | null | undefined, enabled: boolean, refreshLinkedRuns = false) {
   const client = useQueryClient();
   const { visible } = usePageVisibility();
   const attempts = useRef(0);
@@ -36,10 +36,11 @@ export function useStaleWorkingRecheck(issueId: string | null | undefined, enabl
         queryKeys.issues.detail(ref),
         queryKeys.issues.liveRuns(ref),
         queryKeys.issues.activeRun(ref),
+        ...(refreshLinkedRuns ? [queryKeys.issues.runs(ref)] : []),
       ]).map((queryKey) => client.invalidateQueries({ queryKey }, { cancelRefetch: false })));
       schedule();
     };
     schedule();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [client, issueId, enabled, visible]);
+  }, [client, issueId, enabled, visible, refreshLinkedRuns]);
 }

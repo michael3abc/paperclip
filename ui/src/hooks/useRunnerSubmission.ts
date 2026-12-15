@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isAgentStatusInvokable, type Agent, type TaskInterruptionPresentation } from "@paperclipai/shared";
 import type { IssueChatComment, IssueChatLinkedRun } from "@/lib/issue-chat-messages";
 import { CommentSubmissionUnknownError } from "@/lib/comment-submit-result";
-import { isTerminalIssueStatus } from "@/lib/liveIssueIds";
+import { isLiveIssueRun, isTerminalIssueStatus } from "@/lib/liveIssueIds";
 
 interface Submission {
   attemptId: number;
@@ -24,6 +24,42 @@ function agentBlocksStartup(agent: SubmissionAgent | undefined) {
     agent?.orgChainHealth?.status === "invalid_org_chain";
 }
 
+function hasWorkingInterruption(
+  interruption: TaskInterruptionPresentation | null | undefined,
+  agentId: string | null,
+  linkedRuns: readonly IssueChatLinkedRun[],
+  comments: readonly IssueChatComment[],
+  continuationPending: boolean,
+): boolean {
+  if (interruption?.state !== "working") return false;
+  const { observedRunId } = interruption;
+  if (!observedRunId || continuationPending || interruption.intentId || interruption.recoveryStep ||
+    interruption.retryWait || interruption.retryAction || interruption.canRetry || interruption.nextRetryAt ||
+    interruption.userAction || interruption.responsibility !== "system" ||
+    interruption.sourceRunIds.some(id => id !== observedRunId)) return true;
+
+  // Detail and run history can arrive in either order. Only the exact
+  // observed run's completed success can settle this synthetic startup row.
+  const run = linkedRuns.find(run => run.runId === observedRunId);
+  if (!run || run.agentId !== agentId || run.status !== "succeeded" ||
+    (run.execution && run.execution.phase !== "completed")) return true;
+  const finishedAt = run.finishedAt ? new Date(run.finishedAt).getTime() : NaN;
+  if (!Number.isFinite(finishedAt)) return true;
+  const runCreatedAt = new Date(run.createdAt).getTime();
+  if (linkedRuns.some(candidate => isLiveIssueRun(candidate) ||
+    (candidate.status === "scheduled_retry" && new Date(candidate.createdAt).getTime() >= runCreatedAt))) return true;
+
+  return comments.some(comment => {
+    if (comment.authorType !== "user") return false;
+    if (comment.clientStatus || comment.queueState) return true;
+    if (comment.consumedByRunId || comment.steeredIntoRunId) return false;
+    const submittedAt = new Date(comment.createdAt).getTime();
+    return submittedAt > finishedAt || (comment.followUpRequested === true && submittedAt >= runCreatedAt);
+  });
+}
+
+const EMPTY_LINKED_RUNS: readonly IssueChatLinkedRun[] = [];
+
 export function useRunnerSubmission({
   issueId,
   agentId,
@@ -32,8 +68,9 @@ export function useRunnerSubmission({
   comments,
   issueStatus,
   runId,
-  linkedRuns = [],
+  linkedRuns = EMPTY_LINKED_RUNS,
   interruption,
+  continuationPending = false,
   onRefresh,
 }: {
   issueId: string | null;
@@ -45,6 +82,7 @@ export function useRunnerSubmission({
   runId: string | null;
   linkedRuns?: readonly IssueChatLinkedRun[];
   interruption?: TaskInterruptionPresentation | null;
+  continuationPending?: boolean;
   onRefresh?: () => void | Promise<unknown>;
 }) {
   const [submission, setSubmission] = useState<Submission | null>(null);
@@ -54,6 +92,10 @@ export function useRunnerSubmission({
   const interruptionKey = JSON.stringify([
     interruption?.intentId, interruption?.state, interruption?.observedRunId,
   ]);
+  const interruptionWorking = useMemo(
+    () => hasWorkingInterruption(interruption, agentId, linkedRuns, comments, continuationPending),
+    [interruption, agentId, linkedRuns, comments, continuationPending],
+  );
   // A reassignment can still be saving. The previous assignee's availability
   // does not decide whether the selected recipient can respond.
   const startupBlocked = blocked ||
@@ -123,5 +165,5 @@ export function useRunnerSubmission({
     });
   }, []);
 
-  return { pending, agentId: pending ? submission.agentId : null, takingLonger, begin, reject, blocked: startupBlocked };
+  return { pending, agentId: pending ? submission.agentId : null, takingLonger, begin, reject, blocked: startupBlocked, interruptionWorking };
 }
