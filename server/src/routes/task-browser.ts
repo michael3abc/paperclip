@@ -3,7 +3,7 @@ import type { Db } from "@paperclipai/db";
 import { taskBrowserControlSchema, taskBrowserOpenSchema, taskBrowserProfileAuthorizationSchema, taskBrowserViewerTicketRequestSchema } from "@paperclipai/shared";
 import { z } from "zod";
 import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
-import { assertBoard, assertCompanyAccess, assertInstanceAdmin } from "./authz.js";
+import { assertBoard, assertCompanyAccess, assertInstanceAdmin, hasCompanyAccess } from "./authz.js";
 import { requireTaskBrowserAgentRun, taskBrowserHolderIssue, taskBrowserIssue, taskBrowserMember, taskBrowserProfilePolicy } from "../services/task-browser-access.js";
 import { taskBrowserPersonalProfile, type BrowserScope, type TaskBrowser } from "../services/task-browser.js";
 import { logActivity } from "../services/activity-log.js";
@@ -19,8 +19,9 @@ export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
     const { id } = req.params;
     const parsed = taskBrowserProfileAuthorizationSchema.safeParse(req.body);
     if (!z.string().uuid().safeParse(id).success || !parsed.success) throw badRequest("Expected a task UUID and browser challenge");
-    const scope = { issueId: id, companyId: req.actor.companyId };
-    assertCompanyAccess(req, scope.companyId);
+    const companyId = req.actor.companyId;
+    assertCompanyAccess(req, companyId);
+    const scope = { issueId: id, companyId };
     const row = await taskBrowserProfilePolicy(db, scope);
     if (!row) throw notFound("Task browser policy not found");
     const token = (req.get("authorization") ?? "").replace(/^Bearer /i, "");
@@ -52,7 +53,7 @@ export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
     if (req.params.id) {
       if (!z.string().uuid().safeParse(req.params.id).success) throw badRequest("Expected task UUID");
       const issue = await taskBrowserIssue(db, req.params.id as string);
-      if (!issue) throw notFound("Issue not found");
+      if (!issue || !hasCompanyAccess(req, issue.companyId)) throw notFound("Issue not found");
       assertCompanyAccess(req, issue.companyId);
       if (!await taskBrowserMember(db, req.actor.userId, issue.companyId)) throw forbidden("Active company membership is required");
       res.locals.browserScope = { issueId: issue.id, companyId: issue.companyId };

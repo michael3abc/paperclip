@@ -18,6 +18,8 @@ const { WebSocket, WebSocketServer } = createRequire(import.meta.url)("ws") as t
 
 const issueId = "11111111-1111-4111-8111-111111111111";
 const foreignId = "22222222-2222-4222-8222-222222222222";
+const outsideCompanyIssueId = "11111111-1111-4111-8111-111111111112";
+const missingIssueId = "11111111-1111-4111-8111-111111111113";
 const scope = { issueId, companyId: "company" };
 const owner = { type: "board", source: "session", isInstanceAdmin: true, userId: "owner", companyIds: ["company"] };
 let root: string, companion: Server, gateway: Server, browser: TaskBrowser, personalBrowser: TaskBrowser, scopedBrowser: TaskBrowser;
@@ -39,7 +41,10 @@ let options: { graceMs: number; audit: typeof autoRelease; onError: typeof autoE
 const db = { select: () => ({ from: (table: unknown) => ({ where: async (condition: SQL) => {
   if (table === issues) {
     const [id, company] = new PgDialect().sqlToQuery(condition).params;
-    if (company === undefined) return [{ id, companyId: "company" }];
+    if (company === undefined) {
+      if (id === missingIssueId) return [];
+      return [{ id, companyId: id === outsideCompanyIssueId ? "other-company" : scope.companyId }];
+    }
     return id === foreignId && company === holderCompany ? [{ issueId: id, identifier: "HOM-2", title: "Holder task" }] : [];
   }
   return (table === instanceUserRoles ? admin : table === companyMemberships && member) ? [{ id: "allowed" }] : [];
@@ -163,6 +168,18 @@ it.each([
     await test.post(`${base}/control`).send({ mode: "human" }), await test.delete(base),
     await test.get("/api/task-browser/novnc/core/rfb.js")]) expect(response.status).toBe(403);
   expect(calls).toEqual([]);
+});
+it("returns an identical issue 404 for missing and cross-company browser sessions", async () => {
+  const api = request(app(owner, personalBrowser));
+  for (const id of [missingIssueId, outsideCompanyIssueId]) {
+    const path = `/api/issues/${id}/browser-session`;
+    for (const response of [await api.get(path), await api.post(path).send({})]) {
+      expect(response.status).toBe(404);
+      expect(response.body).toEqual({ error: "Issue not found" });
+    }
+  }
+  expect(calls).toEqual([]);
+  expect(audit).not.toHaveBeenCalled();
 });
 it("requires active membership even for an instance admin", async () => {
   member = false;

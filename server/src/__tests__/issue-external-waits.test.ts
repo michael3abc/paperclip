@@ -198,6 +198,50 @@ suite("LRH external waits", () => {
       expect(unchanged).toMatchObject({ monitorNextCheckAt: null, monitorWakeRequestedAt: null });
     } finally { vi.unstubAllEnvs(); }
   });
+  it("uses the same issue 404 for missing and cross-company external waits before service work", async () => {
+    const f = await fixture();
+    const missingId = randomUUID();
+    const downstreamDb = { select: vi.fn(), transaction: vi.fn() };
+    const wakeup = vi.fn();
+    const mutate = vi.fn(async () => true);
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      req.actor = { type: "agent", source: "agent_jwt", companyId: randomUUID(), agentId: f.agent.id };
+      next();
+    });
+    const router = express.Router();
+    registerIssueExternalWaitRoutes(router, downstreamDb as never, {
+      heartbeat: { wakeup },
+      read: async (req, res) => {
+        if (req.params.id === f.issue.id) return f.issue;
+        res.status(404).json({ error: "Issue not found" });
+        return null;
+      },
+      mutate,
+    });
+    app.use("/api", router);
+    app.use(errorHandler);
+
+    const base = (id: string) => `/api/issues/${id}/external-waits`;
+    const client = request(app);
+    const exercise = async (id: string) => [
+      await client.get(base(id)),
+      await client.post(base(id)).send(f.body),
+      await client.post(`${base(id)}/complete`).send(f.body),
+      await client.post(`${base(id)}/cancel`).send(f.body),
+    ];
+    for (const id of [missingId, f.issue.id]) {
+      for (const response of await exercise(id)) {
+        expect(response.status).toBe(404);
+        expect(response.body).toEqual({ error: "Issue not found" });
+      }
+    }
+    expect(mutate).not.toHaveBeenCalled();
+    expect(downstreamDb.select).not.toHaveBeenCalled();
+    expect(downstreamDb.transaction).not.toHaveBeenCalled();
+    expect(wakeup).not.toHaveBeenCalled();
+  });
   it("allows the assignee with monitors disabled and rejects other agents, malformed refs and foreign comments", async () => {
     const f = await queueFixture();
     vi.stubEnv("PAPERCLIP_AGENT_ISSUE_MONITORS", "disabled");

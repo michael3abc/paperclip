@@ -318,6 +318,12 @@ take precedence. Hidden Codex selectors use only complete `collapsedMembers` rec
 that match their saved qualified ID and the current host and provider. Effort and tier
 edits keep the original selector. See `docs/agents/ui-features.md` (HOM-1413).
 
+External-wait list and mutation routes share the task read and company access
+gate. Browser-session HTTP routes check the human cookie instance_admin before
+task lookup. Both return the same issue 404 for missing and out-of-company
+tasks. Browser sessions keep the active task-company membership check and its
+403 response. See `docs/api/issues.md` (HOM-1525).
+
 Task browser viewers require a human cookie instance_admin plus active task-company
 membership; agents always receive 403. Keep task/session/user-bound one-use tickets,
 upgrade-time scope/readiness checks and companion-enforced input ownership. The

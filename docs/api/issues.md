@@ -10,7 +10,10 @@ Issues are the unit of work in Paperclip. They support hierarchical relationship
 These task UUID routes require a human cookie session, `instance_admin` and active
 membership in the task company. Agents always receive 403, including run JWTs;
 board API keys and implicit local-board identity are also rejected. Responses
-are `Cache-Control: no-store`; session company/task mismatches appear absent.
+are `Cache-Control: no-store`. After the human administrator check, requests for
+a missing task or a task outside the session's companies return the same
+`404 {"error":"Issue not found"}`. A failed live membership check for a task
+in the session's company returns 403. Session company/task mismatches appear absent.
 
 | Method/path | Contract |
 | --- | --- |
@@ -59,6 +62,13 @@ local MCP client. Only the signed, active agent run for that exact task can bind
 it. The route returns `{authorized:true}` and audits the binding. The challenge
 does not grant access on its own. This route supports Bridge MCP clients whose
 run credential is available only through the current Paperclip helper.
+
+## External waits
+
+The external-wait list, register, complete and cancel routes return the same
+`404 {"error":"Issue not found"}` for missing tasks and tasks outside the
+caller's company access. They retain task read checks and require the
+existing task mutation and assignee checks for writes.
 
 ## Onboarding chat
 
