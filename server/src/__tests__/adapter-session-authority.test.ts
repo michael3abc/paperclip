@@ -71,8 +71,12 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(await adapterSessionWriteAllowed(db, next)).toBe(false);
   });
 
-  it("only rejects runs that are not running, cancel-requested or bound to another task", async () => {
+  it("keeps the saved session and receipt when the run is stopped, foreign, or bound to another task", async () => {
     const f = await fixture(); await claimAdapterSessionAuthority(db, f.first, f.claim);
+    const savedSessions = () => db.select().from(agentTaskSessions).where(eq(agentTaskSessions.agentId, f.agentId));
+    const savedRun = () => db.select({ profile: heartbeatRuns.runnerProfileJson }).from(heartbeatRuns).where(eq(heartbeatRuns.id, f.first.runId));
+    const before = await savedSessions();
+    const beforeRun = await savedRun();
     const cancelRequested = await f.run();
     await db.update(heartbeatRuns).set({ resultJson: { executionCancellation: { state: "requested" } } })
       .where(eq(heartbeatRuns.id, cancelRequested.runId));
@@ -81,13 +85,23 @@ const support = await getEmbeddedPostgresTestSupport();
     await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.id, cancelled.runId));
     await expect(claimAdapterSessionAuthority(db, cancelled, { ...f.claim, operationId: randomUUID() })).rejects.toThrow("no longer owns");
     const otherTask = randomUUID();
-    await db.insert(issues).values({ id: otherTask, companyId: f.companyId, title: "Other task" });
+    const otherIdentifier = `${f.companyId.slice(0, 8).toUpperCase()}-2`;
+    await db.insert(issues).values({ id: otherTask, identifier: otherIdentifier, companyId: f.companyId, title: "Other task" });
+    for (const taskKey of [otherIdentifier, otherTask]) {
+      await expect(claimAdapterSessionAuthority(db, { ...f.first, taskKey }, { ...f.claim, operationId: randomUUID() }))
+        .rejects.toMatchObject({ details: { code: "session_task_mismatch" } });
+    }
     const foreign = await f.run(otherTask);
     await expect(claimAdapterSessionAuthority(db, { ...foreign, taskKey: f.taskKey }, { ...f.claim, operationId: randomUUID() }))
       .rejects.toMatchObject({ details: { code: "session_task_mismatch" } });
+    const otherCompany = await fixture();
+    await expect(claimAdapterSessionAuthority(db, { ...f.first, companyId: otherCompany.companyId }, f.claim))
+      .rejects.toThrow("no longer owns");
     await expect(claimAdapterSessionAuthority(db, f.first, { ...f.claim, hostId: " " }))
       .rejects.toMatchObject({ details: { code: "session_identity_invalid" } });
     expect(await adapterSessionWriteAllowed(db, f.first)).toBe(true);
+    expect(await savedSessions()).toEqual(before);
+    expect(await savedRun()).toEqual(beforeRun);
   });
 
   it("cancellation revokes writes immediately without requiring stop or cleanup receipts", async () => {

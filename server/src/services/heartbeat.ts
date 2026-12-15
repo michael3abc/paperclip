@@ -2423,7 +2423,6 @@ export function heartbeatService(
           );
         }
       }
-      const taskKey = deriveTaskKeyWithHeartbeatFallback(context, null);
       const sessionCodec = getAdapterSessionCodec(agent.adapterType);
       const issueId = readNonEmptyString(context.issueId);
       let freshWorkspace = await timePreparation("workspace_selection", async () => {
@@ -2867,6 +2866,13 @@ export function heartbeatService(
         context.executionPolicy = retainedTrust.executionPolicy;
       }
       let config = parseObject(agent.adapterConfig);
+      const wakeTaskKey = deriveTaskKeyWithHeartbeatFallback(context, null);
+      // External chat wakes can use the readable identifier. Only the exact
+      // identifier of the company-scoped issue can name its Bridge session.
+      const taskKey = agent.adapterType === "ccpocket_bridge" &&
+        issueContext?.identifier && wakeTaskKey === issueContext.identifier
+          ? issueContext.id
+          : wakeTaskKey;
       const taskSession = taskKey
         ? await getTaskSession(
             agent.companyId,

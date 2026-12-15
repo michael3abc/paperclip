@@ -5,7 +5,10 @@ import path from "node:path";
 import request from "supertest";
 import { and, asc, desc, eq, like, or, sql } from "drizzle-orm";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { agentWakeupRequests, activityLog, authUsers, chatActions, chatConversations, chatDeliveries, chatEndpointLeases, chatEndpointResources, chatEndpoints, chatExternalPrincipals, chatIdentityLinks, chatMessageLinks, chatPublications, companySecretBindings, companySecrets, companies, companyMemberships, heartbeatRuns, issueComments, issueQuestionResponseDeliveries, issueThreadInteractions, issues, toolConnections } from "@paperclipai/db";
+import { agentTaskSessions, agents, agentWakeupRequests, activityLog, authUsers, chatActions, chatConversations, chatDeliveries, chatEndpointLeases, chatEndpointResources, chatEndpoints, chatExternalPrincipals, chatIdentityLinks, chatMessageLinks, chatPublications, companySecretBindings, companySecrets, companies, companyMemberships, heartbeatRuns, issueComments, issueQuestionResponseDeliveries, issueThreadInteractions, issues, toolConnections } from "@paperclipai/db";
+import { registerServerAdapter, unregisterServerAdapter, type AdapterExecutionContext } from "../../adapters/index.js";
+import { readAdapterSessionAuthority } from "../../services/adapter-session-authority.js";
+import { heartbeatService } from "../../services/heartbeat.js";
 import { chatChannelService, type ChatChannelServiceOptions } from "../../services/chat-channels.js";
 import type { ChatSdkRuntime } from "../../services/chat-sdk-runtime.js";
 import type { InternalSetupState } from "../../services/chat-channels/runtime-types.js";
@@ -31,6 +34,158 @@ describeEmbeddedPostgres("chat channels: telegram ingress and callbacks", () => 
   const gh = createGitHubHarness(h);
   const { retireFixtureState, seedCompany, readChatConversationsByEndpointId, readChatEndpointsById, readChatDeliveriesByEndpointId, readChatActionsById, readChatPublicationsByEndpointId, readChatPublicationsById, readIssuesByCompanyId, readChatPublicationsByCommentId, readChatPublicationsByIdempotencyKey, receiptBackedWakeup, createService, retirePublicationFixture, chatWakeContext, addSelectedChatFinal, qualifySetupRoundTrip, configuredSlackEndpoint, configuredTelegramEndpoint, deliverMessage } = h;
   const { configuredGitHubEndpoint } = gh;
+
+  it("claims and resumes one UUID-keyed Bridge session for a Telegram DM and publishes only its authorized replies", async () => {
+    const fixture = await seedCompany();
+    const heartbeat = heartbeatService(db);
+    const adapterType = "ccpocket_bridge";
+    const otherAdapterType = "telegram_non_bridge_fixture";
+    await db.update(agents).set({ adapterType, runtimeConfig: { heartbeat: { enabled: true } } })
+      .where(eq(agents.id, fixture.assignedAgentId));
+    const nativeSessionId = randomUUID();
+    const bridgeSessionId = randomUUID();
+    const turns = new Map<string, AdapterExecutionContext["runtime"]>();
+    registerServerAdapter({
+      type: adapterType,
+      supportsLocalAgentJwt: false,
+      execute: async ({ runId, runtime, onSessionAuthority, onDispatch }) => {
+        turns.set(runId, runtime);
+        if (runtime.taskKey === "__heartbeat__") return { exitCode: 0, signal: null, timedOut: false };
+        await onSessionAuthority!({ hostId: "telegram-fixture", provider: "codex", nativeSessionId, bridgeSessionId,
+          operationId: randomUUID(), expectedPreviousRunId: null, expectedGeneration: 0 });
+        onDispatch?.();
+        const summary = `Telegram fixture reply ${turns.size}`;
+        return { exitCode: 0, signal: null, timedOut: false, sessionDisplayId: nativeSessionId,
+          sessionParams: { nativeSessionId, bridgeSessionId, hostId: "telegram-fixture", provider: "codex" },
+          summary, resultJson: { finalResponse: { disposition: "final", text: summary } } };
+      },
+      testEnvironment: async () => ({ adapterType, status: "pass", checks: [], testedAt: new Date().toISOString() }),
+    });
+    try {
+      const { endpoint, service, runtime } = await configuredTelegramEndpoint(fixture, { heartbeat });
+      const chatId = "771234569";
+      const [configured] = await readChatEndpointsById(endpoint.id);
+      const [principal] = await db.insert(chatExternalPrincipals).values({ companyId: fixture.companyId,
+        provider: "telegram", providerAccountId: configured!.providerAccountId!, externalId: chatId, kind: "user" }).returning();
+      const link = await service.createLinkIntent(endpoint.id, principal!.id, 1800);
+      await service.confirmIdentityLink(new URL(link.confirmationUrl).searchParams.get("token")!, "owner-user");
+      const { thread } = makeThread({ channelId: chatId, id: `telegram:${chatId}`, isDM: true });
+      async function send(number: number) {
+        const providerMessageId = `${chatId}:${number}`;
+        const { callbacks } = runtime.configurations.get(endpoint.id)!;
+        await deliverMessage({ callbacks, endpointId: endpoint.id, provider: "telegram", thread,
+          message: makeMessage({ id: providerMessageId, text: `Telegram fixture input ${number}`, userId: chatId }),
+          trigger: "direct_message" });
+        await heartbeat.drainActiveRunExecutions();
+        return providerMessageId;
+      }
+      const firstMessageId = await send(1);
+      const [conversation] = await readChatConversationsByEndpointId(endpoint.id);
+      expect(conversation).toBeDefined();
+      const { issueId } = conversation!;
+      const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
+      expect(issue!.identifier).toBeTruthy();
+      expect(issue!.identifier).not.toBe(issueId);
+      async function inboundRun(providerMessageId: string) {
+        const { wakeCommentId } = await chatWakeContext({ endpointId: endpoint.id, issueId, provider: "telegram", providerMessageId });
+        const [run] = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.issueId, issueId),
+          eq(sql<string>`${heartbeatRuns.contextSnapshot}->>'wakeCommentId'`, wakeCommentId)));
+        if (!run) {
+          const receipts = await db.select({ status: agentWakeupRequests.status, reason: agentWakeupRequests.reason,
+            error: agentWakeupRequests.error }).from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, fixture.companyId),
+            eq(sql<string>`${agentWakeupRequests.payload}->>'wakeCommentId'`, wakeCommentId)));
+          throw new Error(`Expected a Telegram run for message ${providerMessageId}. Wake receipts: ${JSON.stringify(receipts)}`);
+        }
+        expect(run!.status, run!.error ?? undefined).toBe("succeeded");
+        expect(run!.contextSnapshot).toMatchObject({ issueId, taskKey: issue!.identifier, source: "chat:telegram", wakeCommentId,
+          chatConversationId: conversation!.id });
+        const [receipt] = await h.readAgentWakeupRequestsById(run!.wakeupRequestId!);
+        expect(receipt).toMatchObject({ companyId: fixture.companyId, agentId: fixture.assignedAgentId, runId: run!.id,
+          requestedByActorType: "user", requestedByActorId: "owner-user", payload: { issueId, taskKey: issue!.identifier, wakeCommentId } });
+        expect(readAdapterSessionAuthority(run!.runnerProfileJson)).toMatchObject({ taskKey: issueId, runId: run!.id,
+          nativeSessionId, bridgeSessionId });
+        return run!;
+      }
+      async function runPublications(runId: string) {
+        const replies = await db.select({ id: issueComments.id }).from(issueComments).where(eq(issueComments.createdByRunId, runId));
+        return (await readChatPublicationsByEndpointId(endpoint.id))
+          .filter((publication) => replies.some((reply) => publication.commentId === reply.id));
+      }
+      const run = await inboundRun(firstMessageId);
+      expect(turns.get(run.id)).toMatchObject({ taskKey: issueId, sessionParams: null });
+      await service.processPendingPublications();
+      expect(await runPublications(run.id)).toEqual([
+        expect.objectContaining({ state: "published", attempts: 1, conversationId: conversation!.id }),
+      ]);
+      expect(runtime.endpoints.get(endpoint.id)?.posts.filter((post) => post.text.startsWith("Telegram fixture reply"))).toHaveLength(1);
+      await service.test(endpoint.id);
+      const provider = runtime.endpoints.get(endpoint.id)!;
+      const finalPosts = () => provider.posts.filter((post) => post.text.startsWith("Telegram fixture reply"));
+      const initialPostCount = finalPosts().length;
+
+      const attempts = vi.fn(async () => undefined);
+      provider.postHook = attempts;
+      provider.postError = new TypeError("fetch failed");
+      const unknown = await inboundRun(await send(2));
+      expect(turns.get(unknown.id)).toMatchObject({ taskKey: issueId, sessionParams: { nativeSessionId, bridgeSessionId } });
+      expect(readAdapterSessionAuthority(unknown.runnerProfileJson)?.previousRunId).toBe(run.id);
+      await service.processPendingPublications();
+      expect(await runPublications(unknown.id)).toEqual([
+        expect.objectContaining({ state: "delivery_unknown", attempts: 1, providerMessageId: null }),
+      ]);
+      provider.postError = null;
+      const next = await inboundRun(await send(3));
+      await service.processPendingPublications();
+      expect(await runPublications(next.id)).toEqual([expect.objectContaining({ state: "pending", attempts: 0 })]);
+      expect(attempts).toHaveBeenCalledTimes(1);
+      expect(finalPosts()).toHaveLength(initialPostCount);
+
+      const queued = await heartbeat.wakeup(fixture.assignedAgentId, { source: "on_demand", triggerDetail: "manual",
+        reason: "manual", payload: { issueId }, contextSnapshot: { issueId, taskKey: issueId } });
+      expect(queued).not.toBeNull();
+      await heartbeat.drainActiveRunExecutions();
+      const continued = (await heartbeat.getRun(queued!.id))!;
+      expect(continued.status, continued.error ?? undefined).toBe("succeeded");
+      expect(continued.contextSnapshot?.wakeCommentId).toBeFalsy();
+      expect(turns.get(continued.id)).toMatchObject({ taskKey: issueId, sessionParams: { nativeSessionId, bridgeSessionId } });
+      expect(readAdapterSessionAuthority(continued.runnerProfileJson)).toMatchObject({ runId: continued.id,
+        previousRunId: next.id, nativeSessionId, bridgeSessionId });
+      const readSessions = () => db.select().from(agentTaskSessions).where(eq(agentTaskSessions.agentId, fixture.assignedAgentId));
+      const sessions = await readSessions();
+      expect(sessions).toEqual([expect.objectContaining({ taskKey: issueId, sessionDisplayId: nativeSessionId })]);
+      await service.processPendingPublications();
+      expect(await runPublications(continued.id)).toEqual([]);
+      expect(attempts).toHaveBeenCalledTimes(1);
+      expect(finalPosts()).toHaveLength(initialPostCount);
+
+      const timer = await heartbeat.wakeup(fixture.assignedAgentId, { source: "timer", triggerDetail: "system", reason: "heartbeat_timer" });
+      expect(timer).toBeDefined();
+      await heartbeat.drainActiveRunExecutions();
+      expect(await heartbeat.getRun(timer!.id)).toMatchObject({ status: "succeeded" });
+      expect(turns.get(timer!.id)?.taskKey).toBe("__heartbeat__");
+
+      registerServerAdapter({ type: otherAdapterType, supportsLocalAgentJwt: false,
+        execute: async ({ runId, runtime }) => {
+          turns.set(runId, runtime);
+          return { exitCode: 0, signal: null, timedOut: false, summary: "Non-Bridge fixture completed" };
+        },
+        testEnvironment: async () => ({ adapterType: otherAdapterType, status: "pass", checks: [], testedAt: new Date().toISOString() }),
+      });
+      await db.update(agents).set({ adapterType: otherAdapterType }).where(eq(agents.id, fixture.replacementAgentId));
+      const separateIssue = await issueService(db).create(fixture.companyId, { title: "Non-Bridge fixture task",
+        status: "todo", assigneeAgentId: fixture.replacementAgentId });
+      const separate = await heartbeat.wakeup(fixture.replacementAgentId, { source: "assignment", triggerDetail: "system", reason: "issue_assigned",
+        payload: { issueId: separateIssue.id }, contextSnapshot: { issueId: separateIssue.id, taskKey: separateIssue.identifier } });
+      expect(separate).toBeDefined();
+      await heartbeat.drainActiveRunExecutions();
+      expect(await heartbeat.getRun(separate!.id)).toMatchObject({ status: "succeeded" });
+      expect(turns.get(separate!.id)?.taskKey).toBe(separateIssue.identifier);
+    } finally {
+      await heartbeat.drainActiveRunExecutions();
+      unregisterServerAdapter(adapterType);
+      unregisterServerAdapter(otherAdapterType);
+    }
+  }, 45_000);
 
   async function telegramConfirmationRecoveryFixture(decision: "accept" | "reject" = "accept") {
     const fixture = await seedCompany();

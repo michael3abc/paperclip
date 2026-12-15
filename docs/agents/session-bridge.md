@@ -44,6 +44,13 @@ cancellation, agent pause or requester ownership; a subsequent authorized input
 still passes ordinary admission. Unclaimed inherited follow-ups restart preparation
 without attaching to the predecessor's active execution.
 
+External chat assignment wakes can carry a readable issue identifier as the task
+key alongside its UUID. Before Bridge session lookup, heartbeat maps an exact,
+non-empty identifier match on the issue loaded in that company to its UUID. The
+lookup, claim and saved session use the UUID. The recorded wake, source comment
+and conversation authorization retain their original values. Other task keys and
+adapters follow their existing paths, including the claim's admitted-task check.
+
 ## Startup failures and original-main notices
 
 Original-main blocker delivery uses the recovery action's evidence and the existing

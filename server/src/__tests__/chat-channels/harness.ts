@@ -372,6 +372,7 @@ export function createChatChannelHarness() {
         | "reachAuthorizationBarrier"
       >
     > & {
+      heartbeat?: ChatChannelServiceOptions["heartbeat"];
       cancelRun?: NonNullable<
         ChatChannelServiceOptions["heartbeat"]["cancelRun"]
       >;
@@ -379,6 +380,7 @@ export function createChatChannelHarness() {
     } = {},
   ) {
     const {
+      heartbeat,
       cancelRun: cancelRunOverride,
       wakeup: wakeupOverride,
       ...serviceOverrides
@@ -389,7 +391,7 @@ export function createChatChannelHarness() {
     );
     const service = chatChannelService(db, {
       fetch: providerFetch,
-      heartbeat: { cancelRun, wakeup: receiptBackedWakeup(wakeup) },
+      heartbeat: heartbeat ?? { cancelRun, wakeup: receiptBackedWakeup(wakeup) },
       publicBaseUrl: "https://paperclip.example",
       runtime: runtime as unknown as ChatSdkRuntime,
       ...serviceOverrides,

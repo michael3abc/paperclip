@@ -82,6 +82,9 @@ notice with the saved retry time. See `docs/agents/execution-semantics.md`.
 Scheduled disposition-repair supersession proofs cover slots 2 through the saved
 episode's 2/5-attempt limit and bind the immediately preceding source slot.
 
+Bridge execution uses the issue UUID for session lookup, authority and persistence
+when the wake task key exactly matches the non-empty identifier loaded in the run's
+company. Preserve the original wake and its authorization. See `docs/agents/session-bridge.md`.
 Before session authority is claimed, a running Bridge run may only relay an explicit
 human-only, no-continuation question for its current execution/checkout issue or
 withdraw its own source-run interaction. Keep the shared middleware/service fence;
