@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { IssueDocument } from "@paperclipai/shared";
-import { ArrowUpRight, FileQuestion, Loader2 } from "lucide-react";
+import { ArrowUpRight, Download, FileQuestion, Loader2 } from "lucide-react";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { ApiError } from "@/api/client";
 import { issuesApi } from "@/api/issues";
@@ -9,6 +9,8 @@ import { DocumentAnnotationsCountChip, IssueDocumentAnnotations } from "@/compon
 import { DocumentMarkdownBody } from "@/components/DocumentMarkdownBody";
 import { MarkdownBody } from "@/components/MarkdownBody";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
+import { Button } from "@/components/ui/button";
+import { downloadDocumentFile } from "@/lib/document-download";
 import { queryKeys } from "@/lib/queryKeys";
 import { documentDisplayTitle } from "@/lib/issue-artifacts";
 import { createIssueDetailPath } from "@/lib/issueDetailBreadcrumb";
@@ -129,6 +131,11 @@ export function TaskDocumentPanel({
             panelOpen={annotationPanelOpen}
             onToggle={() => setAnnotationPanelOpen((open) => !open)}
           /> : <span>· Reviewed version</span>}
+          <Button type="button" variant="ghost" size="xs" className="ml-auto text-muted-foreground"
+            aria-label={`Download ${title}`} onClick={() => downloadDocumentFile(document.key, document.body)}>
+            <Download aria-hidden />
+            Download
+          </Button>
         </div>
       </header>
       {storedTodo ? (

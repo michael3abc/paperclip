@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatSidebarDocumentHash, resolveIssueDocumentDeepLink, sameIssueDocumentHash } from "./issue-document-deep-link";
+import { resolveIssueDocumentDeepLink, sameIssueDocumentHash, sidebarDocumentLinkHash } from "./issue-document-deep-link";
 
 describe("resolveIssueDocumentDeepLink", () => {
   it("preserves continuation-summary routing", () => {
@@ -59,12 +59,12 @@ describe("sameIssueDocumentHash", () => {
   });
 });
 
-describe("chatSidebarDocumentHash", () => {
+describe("sidebarDocumentLinkHash", () => {
   const current = new URL("https://paperclip.example/PAP/chats/codex?from=inbox");
   const references = ["PAP-1", "issue-uuid"];
 
   it("keeps the revision and annotation target when opening a linked task document", () => {
-    expect(chatSidebarDocumentHash("/PAP/issues/PAP-2#document-plan&thread=note&revision=rev&documentIssue=PAP-3", current, references))
+    expect(sidebarDocumentLinkHash("/PAP/issues/PAP-2#document-plan&thread=note&revision=rev&documentIssue=PAP-3", current, references))
       .toBe("#document-plan&thread=note&revision=rev&documentIssue=PAP-3");
   });
 
@@ -75,6 +75,29 @@ describe("chatSidebarDocumentHash", () => {
     "/PAP/issues/PAP-2#comment-1",
     "/PAP/issues/%E0%A4%A#document-plan",
   ])("preserves normal navigation to %s", (href) => {
-    expect(chatSidebarDocumentHash(href, current, references)).toBeNull();
+    expect(sidebarDocumentLinkHash(href, current, references)).toBeNull();
+  });
+});
+
+describe("sidebarDocumentLinkHash from a task page", () => {
+  const current = new URL("https://paperclip.example/PAP/issues/PAP-1");
+  const references = ["PAP-1", "issue-uuid"];
+
+  it("opens another task's document beside the current task", () => {
+    expect(sidebarDocumentLinkHash("/PAP/issues/PAP-2#document-spec", current, references))
+      .toBe("#document-spec&documentIssue=PAP-2");
+  });
+
+  it("keeps the current task's own document without a source owner", () => {
+    expect(sidebarDocumentLinkHash("/PAP/issues/issue-uuid#document-spec", current, references))
+      .toBe("#document-spec");
+  });
+
+  it.each([
+    "/OTHER/issues/OTHER-1#document-spec",
+    "/PAP/issues/PAP-2?file=other#document-spec",
+    "/PAP/issues/PAP-2#comment-1",
+  ])("preserves normal navigation to %s", (href) => {
+    expect(sidebarDocumentLinkHash(href, current, references)).toBeNull();
   });
 });
