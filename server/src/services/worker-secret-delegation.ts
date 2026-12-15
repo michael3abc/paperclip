@@ -4,7 +4,7 @@ import { z } from "zod";
 import { conflict, forbidden, notFound } from "../errors.js";
 import { logActivity } from "./activity-log.js";
 import { secretService } from "./secrets.js";
-import { eligibleSecretWorker, sourceBindingHash, workerSecretProvenance, WORKER_ACCESS_PREFIX } from "./worker-secret-access.js";
+import { secretWorkerRefusal, sourceBindingHash, workerSecretProvenance, WORKER_ACCESS_PREFIX } from "./worker-secret-access.js";
 
 export const delegateWorkerSecretSchema = z.object({
   issueId: z.string().uuid(), workerAgentId: z.string().uuid(),
@@ -45,8 +45,12 @@ export function workerSecretDelegationService(db: Db) {
       const worker = people.find(row => row.id === input.workerAgentId);
       const [task] = await tx.select().from(issues).where(and(eq(issues.id, input.issueId), eq(issues.companyId, companyId))).for("update");
       if (!owner || !worker || !task?.projectId || task.createdByAgentId !== owner.id
-        || task.assigneeAgentId !== worker.id || ["done", "cancelled"].includes(task.status)
-        || !eligibleSecretWorker(owner, worker, task.projectId)) throw forbidden("Secret delegation requires your own task and an approved worker");
+        || task.assigneeAgentId !== worker.id || ["done", "cancelled"].includes(task.status)) {
+        throw forbidden("Secret delegation requires your own open task assigned to that worker", { code: "WORKER_SECRET_TASK" });
+      }
+      const refusal = secretWorkerRefusal(owner, worker, { projectId: task.projectId, assigneeAdapterOverrides: task.assigneeAdapterOverrides });
+      if (refusal?.code === "WORKER_SECRET_POLICY") throw forbidden("Your current worker policy does not approve that worker for this project", refusal);
+      if (refusal) throw forbidden("That worker runs this task on a different host than you", refusal);
       const [project] = await tx.select().from(projects).where(and(eq(projects.id, task.projectId), eq(projects.companyId, companyId))).for("share");
       if (!project || project.archivedAt || project.leadAgentId !== owner.id) throw forbidden("Only the current project main agent may delegate secrets");
       const available = await secretService(tx).listAgentSecretAccess(companyId, context);
