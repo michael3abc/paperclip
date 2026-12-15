@@ -717,8 +717,9 @@ POST /api/companies/{companyId}/issues/{issueId}/attachments
 Content-Type: multipart/form-data
 ```
 
-`GET /api/health/attachment-upload-limit` returns `{ "maxBytes": number }` with
-the effective instance attachment limit (`PAPERCLIP_ATTACHMENT_MAX_BYTES`).
+`GET /api/health/attachment-upload-limit` is public and returns
+`{ "maxBytes": number }` with the effective instance attachment limit
+(`PAPERCLIP_ATTACHMENT_MAX_BYTES`). The response sets `Cache-Control: no-store`.
 A file exactly at that size is accepted. Larger files return `422` with the
 limit in `details.maxBytes` and the observed lower bound in `message`.
 

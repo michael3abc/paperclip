@@ -7,6 +7,11 @@ export interface BrowserRfb {
   showDotCursor: boolean;
   /** Sends one key press or release; ignored by noVNC while view-only or disconnected. */
   sendKey(keysym: number, code: string | null, down: boolean): void;
+  /**
+   * Offers text as the server clipboard; with the extended clipboard the server requests it
+   * when the guest pastes. Ignored by noVNC while view-only or disconnected.
+   */
+  clipboardPasteFrom(text: string): void;
   disconnect(): void;
   addEventListener(event: string, listener: EventListener): void;
   removeEventListener(event: string, listener: EventListener): void;

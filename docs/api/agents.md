@@ -383,6 +383,9 @@ Returns selectable models for an adapter type.
 - For `codex_local`, models are merged with OpenAI discovery when available.
 - For `opencode_local`, models are discovered from `opencode models` and returned in `provider/model` format.
 - `opencode_local` does not return static fallback models; if discovery is unavailable, this list can be empty.
+- For `ccpocket_bridge`, the scoped adapter response may include `collapsedMembers` on a Codex family.
+  Each member describes a hidden saved selector with its qualified `id`, billing `source`, `efforts`
+  and `serviceTiers`. Only top-level entries can be selected as a new model.
 
 ## Config Revisions
 

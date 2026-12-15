@@ -313,6 +313,11 @@ include routine agent IDs and the dashboard routine filter; see `doc/PRODUCT.md`
 
 ## 9. UI Expectations
 
+The Bridge main Chat model picker refreshes expired catalogs on open. Exact options
+take precedence. Hidden Codex selectors use only complete `collapsedMembers` records
+that match their saved qualified ID and the current host and provider. Effort and tier
+edits keep the original selector. See `docs/agents/ui-features.md` (HOM-1413).
+
 Task browser viewers require a human cookie instance_admin plus active task-company
 membership; agents always receive 403. Keep task/session/user-bound one-use tickets,
 upgrade-time scope/readiness checks and companion-enforced input ownership. The
@@ -373,7 +378,8 @@ Preserve modifier clicks and raw/download actions. Open raw serves explicitly li
 audio MIME types inline; attachment `?download=1` still forces a download. See `docs/agents/ui-features.md`.
 
 HOM-1332: issue attachment uploads preflight against the server's effective
-inclusive limit. Chat reports byte progress, separates stall and response
+inclusive limit. Keep the anonymous, no-store attachment limit endpoint in
+OpenAPI. Chat reports byte progress, separates stall and response
 deadlines, and aborts removed uploads. Route preflight denials drain the body
 up to the attachment limit plus 1 MiB before replying. See
 `docs/api/issues.md` and `docs/agents/ui-features.md`.
@@ -402,9 +408,13 @@ Video tiles use the saved thumbnail or a play affordance. Playback starts on dem
 Task and Agent Chat first paint uses core/bootstrap without execution projections.
 Visible agent/system task status and execution-lock updates refresh detail immediately;
 updates whose raw details were omitted also refresh conservatively. Ordinary updates
-with known details retain deferred refetches. A runless in-progress Working placeholder
-rechecks detail/live/active queries every five visible seconds, at most six times per
-episode; hidden tabs pause without resetting that budget. See `docs/agents/ui-features.md`.
+with known details retain deferred refetches. Chat and Classic suppress synthetic
+Working on the observed run's successful finish, preserving new sends, continuations
+and recovery (HOM-1501). Runless Task Chat `in_progress` placeholders recheck
+detail/live/active queries. In both layouts, an observed Working run in `in_progress`
+or `in_review` also rechecks linked runs. Rechecks run every five visible seconds,
+at most six per episode. Hidden tabs pause without resetting the budget. See
+`docs/agents/ui-features.md`.
 Full detail and task-sidebar reads start after paint/idle (bounded by five seconds);
 saved completed Chat transcripts follow the same deferral. Live or missing-answer
 transcripts remain immediate. Known UUID/identifier aliases share the canonical

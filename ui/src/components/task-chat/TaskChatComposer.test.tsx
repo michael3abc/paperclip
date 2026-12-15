@@ -2957,8 +2957,10 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
     const pill = () => container.querySelector('[data-testid="main-agent-model-pill"]');
     try {
       paint(bridge("main"), true);
-      await flushAsync();
-      expect(pill()?.textContent).toBe("High·GPT-6 Sol");
+      await vi.waitFor(async () => {
+        await flushAsync();
+        expect(pill()?.textContent).toBe("High·GPT-6 Sol");
+      });
       expect(pill()?.getAttribute("aria-label")).toBe("Effort and model: High, GPT-6 Sol");
       expect(container.querySelector('[aria-label="Select model and effort"]')).toBeNull();
       paint(bridge(""), true);

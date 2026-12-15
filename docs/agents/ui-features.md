@@ -180,6 +180,32 @@ trailing newline handling and non-ASCII warning as desktop paste. The field
 blurs and disappears when control is lost, the viewer disconnects or the user
 leaves. The companion's x11vnc keymap applies to all forwarded text.
 
+### Tiny11 native paste (Owner 2026-12-12)
+
+QEMU's VNC server resolves keysyms to unshifted US keys, so typed paste lost
+case, shifted symbols and Chinese on Tiny11. A Tiny11 viewer pastes through the
+guest clipboard instead. The paste shortcut, `paste` event and limits above
+change as follows:
+
+- The viewer offers the local text with noVNC `clipboardPasteFrom` (VNC extended
+  clipboard). QEMU's `qemu-vdagent` channel hands it to the Windows clipboard
+  through the guest SPICE agent. After 200 ms the viewer presses Ctrl+V as
+  scancodes. Control goes down before Shift, Alt and Win are released, so a
+  held Cmd or Alt is never released alone to open the Start or Chrome menu.
+  Control stays down while the local Left Control is still held.
+- Text goes as copied, including line breaks. Over 96 KB of UTF-8, counting
+  each line break as CRLF the way noVNC sends it, is refused with a notice.
+  noVNC's Deflator drops compressed output past its first 100 KiB chunk, and
+  QEMU then closes the connection on the short payload; on the real VM a
+  456 KB paste of hard-to-compress text disconnected the viewer, while 96 KiB
+  of random ASCII pasted intact. There is no non-ASCII warning.
+- The touch keyboard types committed US text with explicit Shift chords.
+  Committed text a US keyboard cannot type (Chinese, accents) and system paste
+  go through the clipboard.
+- The viewer cannot detect whether the guest agent runs, because QEMU always
+  advertises the extended clipboard. Deploy the VM channel and guest agent
+  before a viewer with this behavior. Linux viewers are unchanged.
+
 Moved verbatim from `AGENTS.md` on 2026-11-13. These rules and records stay binding; read this file before acting on the topic. Sidebar status, coordinator sidebar, PDF preview, live work cards, worker-card collapse UI
 
 Worker-card collapse is presentation only. The session-bridge proof endpoint
@@ -315,6 +341,13 @@ report their subscription model's tiers); otherwise it is muted with the tooltip
 fast tier", though a saved fast setting can still be turned off. Picking a model without fast saves
 `"standard"`. When on, the icon uses the accent color and the pill adds "· Fast"; while saving, a
 spinner replaces the icon. The adapter drops fast on a family's Compass route instead of failing.
+
+The Chat picker reads the scoped Bridge catalog when opened and fetches again on reopen after
+60 seconds. A saved ID that matches a selectable option uses that option's capabilities. A saved
+explicit Codex selector hidden by `hideRawPairs` can use a same-host, same-provider family member
+with its exact qualified ID, billing `source`, `efforts` and `serviceTiers` in `collapsedMembers`.
+Effort and tier edits keep the saved ID. The family remains a separate choice and is saved only
+when selected. Older catalogs without valid member data keep the existing unavailable-model warning.
 
 
 ## Artifacts V1 audio and untyped file rows
@@ -576,10 +609,17 @@ therefore conservatively refresh the visible task, including metadata-only event
 that cannot prove locks stayed unchanged. Known ordinary updates keep deferred
 refetches. This stays UI-only and does not widen the server event payload.
 
-A Task Chat Working placeholder with `in_progress` and no queued/running run in its
-active/live/history inputs rechecks the existing detail, live-runs and active-run
-queries every five seconds while visible, for at most six checks per episode.
-Cached UUID/identifier aliases are included. Checks wait for outstanding reads,
-pause in hidden tabs without resetting the budget, and stop on a real run, changed
-status, removed placeholder or unmount. Query errors keep their existing surfaces;
-the bounded check does not authorize dispatch or change server state.
+Chat and Classic suppress the synthetic Working / Getting ready row when the
+interruption's observed run has a matching successful finish in linked history
+and there is no pending input, continuation or recovery (HOM-1501). A saved agent
+comment alone leaves the row in place. Local sends, Retry preparation and live
+turns keep their own indicators.
+
+Task Chat's runless `in_progress` placeholder rechecks detail, live runs and the
+active run (HOM-1058). In both layouts, a runless `in_progress` or `in_review`
+placeholder with an observed Working run also rechecks linked history. Rechecks
+include cached UUID/identifier aliases and run every five seconds while visible,
+for at most six checks per episode. They wait for outstanding reads, preserve
+the budget across visibility changes, and stop when the qualifying placeholder
+clears or the thread unmounts. Existing query error surfaces and server admission
+still apply.
