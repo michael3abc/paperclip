@@ -438,6 +438,7 @@ import { AgentQueueWaitChip } from "@/components/AgentQueueWait";
 import { agentQueueWaitOf, isWaitingToStart } from "@/lib/agent-queue-wait";
 import { taskStatusIconProps } from "@/lib/task-status-presentation";
 import { openSafeUrl } from "@/lib/safe-url";
+import { hasReadableSavedMessages } from "@/lib/saved-chat-readable";
 
 // Stable empty array for React Query `data` defaults. A literal `= []` default
 // creates a new array reference on every render while `data` is undefined
@@ -1707,6 +1708,7 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
     [...queryKeys.issues.runs(issueQueryRef), "comment-window"], observedRunIds,
     ids => activityApi.runsByIdsForIssue(issueQueryRef, ids), !!issueId && !!conversationMode && !historyExpanded,
   );
+  const savedMessagesReadable = hasReadableSavedMessages(comments, { issueId, companyId, conversationMode });
   const linkedRuns = useMemo(() => [...new Map([
     ...(Array.isArray(linkedRunHistory) ? linkedRunHistory : linkedRunHistory?.runs ?? []),
     ...(conversationMode && !historyExpanded ? commentRuns.data ?? [] : []),
@@ -2767,7 +2769,9 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
               initialMetadataPending ||
               activityPending ||
               linkedRunsPending ||
-              (conversationMode && observedRunIds.length > 0 && commentRuns.isPending) ||
+              // HOM-1534: the per-comment run summaries only wait the first reveal
+              // while this Chat has no readable saved message of its own.
+              (conversationMode && observedRunIds.length > 0 && commentRuns.isPending && !savedMessagesReadable) ||
               inputFacts.isLoading ||
               !runtimeSelectionKnown)
             }
