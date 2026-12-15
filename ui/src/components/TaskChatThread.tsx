@@ -2746,6 +2746,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
     begin: beginSubmission,
     reject: rejectSubmission,
     blocked: startupBlocked,
+    interruptionWorking,
   } = useRunnerSubmission({
     issueId: issueId ?? null,
     agentId: issueAssigneeAgentId,
@@ -2756,6 +2757,8 @@ export function TaskChatThread(props: TaskChatThreadProps) {
     runId: liveRun?.id ?? null,
     linkedRuns,
     interruption: props.interruption,
+    continuationPending: Boolean(queuedCommentQueue?.entries.length || props.successfulRunHandoff?.hasLiveContinuation ||
+      (props.scheduledRetry && props.scheduledRetry.status !== "cancelled")),
     onRefresh: props.onRefreshLatestComments,
   });
   const tailAgentName =
@@ -3055,17 +3058,19 @@ export function TaskChatThread(props: TaskChatThreadProps) {
     hasAgentAssignee &&
     !startupBlocked &&
     !tailRunId &&
-    (props.retryPreparing || props.interruption?.state === "working" || runnerSubmissionPending ||
+    (props.retryPreparing || interruptionWorking || runnerSubmissionPending ||
       commentItems.some(
         (item) =>
           item.kind === "message" &&
           item.author === "human" &&
           item.optimistic === "pending",
       ));
+  const recheckObservedRun = interruptionWorking && Boolean(props.interruption?.observedRunId);
   useStaleWorkingRecheck(issueId, Boolean(
-    optimisticRunnerStartup && issueStatus === "in_progress" && !liveRun &&
+    optimisticRunnerStartup && !liveRun &&
+    (issueStatus === "in_progress" || (issueStatus === "in_review" && recheckObservedRun)) &&
     !linkedRuns?.some((run) => run.status === "queued" || run.status === "running"),
-  ));
+  ), recheckObservedRun);
 
   // Feedback votes keyed by the comment they target (targetType
   // "issue_comment"), mirroring IssueChatThread — the redesign attaches the

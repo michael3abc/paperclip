@@ -19,6 +19,7 @@ import { ThemeProvider } from "@/context/ThemeContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { queryKeys } from "@/lib/queryKeys";
+import { recentIssueRunWindowQueryKey } from "@/lib/issue-chat-history-queries";
 import { ConnectivityProvider, createConnectivityStore } from "@/lib/connectivity";
 import { INITIAL_TRANSCRIPT_REVEAL_BUDGET_MS, TaskChatThread } from "./TaskChatThread";
 import { STARTUP_LABEL_SHOW_DELAY_MS, startupLabelHoldMs } from "./task-chat/run-startup-stage";
@@ -668,6 +669,158 @@ it.each((["task", "legacy"] as const).flatMap(surface =>
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe.each(["Chat", "Classic"] as const)("HOM-1501 %s finished-turn startup", (surface) => {
+  const Thread = surface === "Chat" ? TaskChatThread : IssueChatThread;
+  const runId = "finished-turn";
+  const reply: IssueComment = {
+    id: "finished-reply", companyId: "company", issueId: "issue", authorType: "agent",
+    authorAgentId: "agent", authorUserId: null, createdByRunId: runId, body: "Saved finished-turn reply.",
+    createdAt: new Date("2026-11-08T01:00:00Z"), updatedAt: new Date("2026-11-08T01:00:00Z"),
+    metadata: null, presentation: null,
+  };
+  const succeeded = {
+    runId, status: "succeeded", runtimeMode: "legacy" as const, adapterType: "ccpocket_bridge", agentId: "agent",
+    createdAt: "2026-11-08T00:59:00Z", startedAt: "2026-11-08T00:59:00Z", finishedAt: "2026-11-08T01:00:23Z",
+  };
+  const working = {
+    state: "working" as const, responsibility: "system" as const, canRetry: false, nextRetryAt: null,
+    userAction: null, intentId: null, sourceRunIds: [runId], observedRunId: runId,
+  };
+  const props = {
+    issueId: "issue", issueAssigneeAgentId: "agent", activeRun: null, liveRuns: [], onAdd: async () => {},
+    agentMap: new Map([["agent", { id: "agent", name: "Worker", status: "idle", adapterType: "ccpocket_bridge" } as Agent]]),
+  };
+  const startupRows = () => [...container.querySelectorAll('[data-testid="task-chat-current-activity-label"]')]
+    .filter(label => label.textContent === "Getting ready");
+  const workingRows = () => [...container.querySelectorAll('[data-testid="task-chat-turn-status-header"]')]
+    .filter(header => header.textContent?.includes("Working"));
+
+  it.each(["in_review", "in_progress"])("keeps the saved reply and removes stale Working in %s", (issueStatus) => {
+    render(<Thread {...props} issueStatus={issueStatus} comments={[reply]} linkedRuns={[succeeded]} interruption={working} />);
+
+    expect(container.textContent).toContain(reply.body);
+    expect(startupRows()).toHaveLength(0);
+    expect(workingRows()).toHaveLength(0);
+  });
+
+  it.each(["answer first", "success first"])("converges on the mounted thread with %s", (order) => {
+    const show = (comments: IssueComment[], linkedRuns: typeof succeeded[], interruption: ComponentProps<typeof Thread>["interruption"] = working) =>
+      render(<Thread {...props} issueStatus="in_review" comments={comments} linkedRuns={linkedRuns} interruption={interruption} />);
+    const progress = { ...reply, id: "progress", body: "Still checking the result." };
+    show([progress], []);
+    expect(container.textContent).toContain(progress.body);
+    expect(startupRows()).toHaveLength(1);
+    expect(workingRows()).toHaveLength(1);
+
+    if (order === "answer first") {
+      show([progress, reply], []);
+      expect(container.textContent).toContain(reply.body);
+      expect(startupRows()).toHaveLength(1);
+    } else {
+      show([progress], [succeeded]);
+      expect(container.textContent).not.toContain(reply.body);
+      expect(startupRows()).toHaveLength(0);
+    }
+    show([progress, reply], [succeeded]);
+    expect(container.textContent).toContain(reply.body);
+    expect(startupRows()).toHaveLength(0);
+    show([progress, reply], [succeeded], { ...working, state: "resolved" });
+    show([progress, reply], [succeeded]);
+    expect(startupRows()).toHaveLength(0);
+    expect(workingRows()).toHaveLength(0);
+  });
+
+  it("refreshes the observed run once and stops rechecking when the startup row clears", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const runRead = vi.fn(async () => ({ runs: [succeeded] }));
+    function View() {
+      const history = useQuery({ queryKey: recentIssueRunWindowQueryKey("issue"), queryFn: runRead,
+        initialData: { runs: [] }, staleTime: Infinity });
+      return <Thread {...props} issueStatus="in_review" comments={[reply]} linkedRuns={history.data.runs} interruption={working} />;
+    }
+    try {
+      render(<View />);
+      expect(startupRows()).toHaveLength(1);
+      visibility.mockReturnValue("hidden");
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(runRead).not.toHaveBeenCalled();
+      visibility.mockReturnValue("visible");
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(startupRows()).toHaveLength(0);
+      expect(workingRows()).toHaveLength(0);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(runRead).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  const followUp = {
+    ...reply, id: "follow-up", createdByRunId: null, authorType: "user" as const,
+    authorAgentId: null, authorUserId: "owner", body: "Please continue.",
+    createdAt: new Date("2026-11-08T01:00:05Z"), followUpRequested: true,
+  };
+  it("settles after the observed success despite a previous retry and already delivered input", () => {
+    const oldRetry = { ...succeeded, runId: "old-retry", status: "scheduled_retry", createdAt: "2026-11-08T00:58:00Z" };
+    render(<Thread {...props} issueStatus="in_progress" comments={[reply, { ...followUp, steeredIntoRunId: runId }]}
+      linkedRuns={[succeeded, oldRetry]} interruption={working} />);
+    expect(container.textContent).toContain(reply.body);
+    expect(startupRows()).toHaveLength(0);
+    expect(workingRows()).toHaveLength(0);
+  });
+
+  type StartupCase = [string, Partial<Pick<ComponentProps<typeof TaskChatThread>, "comments" | "interruption" | "linkedRuns" | "retryPreparing">>];
+  it.each<StartupCase>([
+    ["new observed run", { interruption: { ...working, sourceRunIds: ["next"], observedRunId: "next" } }],
+    ["no observed run", { interruption: { ...working, observedRunId: null } }],
+    ["Retry preparing", { retryPreparing: true }],
+    ["recovery step", { interruption: { ...working, recoveryStep: "finishing_recovery" } }],
+    ["saved Retry wait", { interruption: { ...working, intentId: "retry", retryWait: { reason: "remote_cleanup", message: "Cleaning up." } } }],
+    ["unconsumed follow-up within the succeeded run", { comments: [reply, followUp] }],
+    ["new input after success", { comments: [reply, { ...followUp, createdAt: new Date("2026-11-08T01:01:00Z"), followUpRequested: false }] }],
+    ["a later scheduled Retry while detail still names the succeeded run", { linkedRuns: [succeeded,
+      { ...succeeded, runId: "later-retry", status: "scheduled_retry", createdAt: "2026-11-08T01:01:00Z" }] }],
+    ...["failed", "cancelled", "scheduled_retry"].map<StartupCase>(status => [status, {
+      linkedRuns: [succeeded, { ...succeeded, runId: "next", status }],
+      interruption: { ...working, sourceRunIds: ["next"], observedRunId: "next" },
+    }]),
+  ])("retains a startup row for %s", (_scenario, current) => {
+    render(<Thread {...props} issueStatus="in_progress" comments={[reply]} linkedRuns={[succeeded]} interruption={working} {...current} />);
+    expect(container.textContent).toContain(reply.body);
+    expect(startupRows()).toHaveLength(1);
+    expect(workingRows()).toHaveLength(1);
+  });
+
+  it("keeps an optimistic send and then shows its live turn alongside the old success", async () => {
+    const onAdd = vi.fn(async () => {});
+    const show = (liveRuns: ComponentProps<typeof TaskChatThread>["liveRuns"]) =>
+      render(<Thread {...props} issueStatus="in_progress" comments={[reply]} linkedRuns={[succeeded]}
+        interruption={working} onAdd={onAdd} liveRuns={liveRuns} />);
+    show([]);
+    expect(startupRows()).toHaveLength(0);
+    await act(async () => { editorCallbacks.change("Start the next turn."); });
+    const send = surface === "Chat"
+      ? container.querySelector<HTMLButtonElement>('[data-testid="task-chat-composer-send"]')
+      : [...container.querySelectorAll<HTMLButtonElement>('[data-testid="issue-chat-composer"] button')].find(button => button.textContent === "Send");
+    await act(async () => { send!.click(); });
+    expect(onAdd).toHaveBeenCalledTimes(1);
+    expect(startupRows()).toHaveLength(1);
+    const liveProgress = "The next turn is checking the inputs.";
+    transcriptState.transcriptByRun.set("live-next", [
+      { kind: "assistant", channel: "progress", ts: "2026-11-08T01:01:30Z", text: liveProgress },
+    ]);
+    show([{ ...succeeded, id: "live-next", status: "running", finishedAt: null,
+      createdAt: "2026-11-08T01:01:00Z", startedAt: "2026-11-08T01:01:00Z",
+      invocationSource: "issue", triggerDetail: null, agentName: "Worker" }]);
+    expect(container.textContent).toContain(liveProgress);
+    expect(startupRows()).toHaveLength(0);
+  });
 });
 
 it.each(["Chat", "Classic"])("shows persisted unexecuted calls beside only the affected %s reply", surface => {

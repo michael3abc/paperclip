@@ -407,9 +407,13 @@ Video tiles use the saved thumbnail or a play affordance. Playback starts on dem
 Task and Agent Chat first paint uses core/bootstrap without execution projections.
 Visible agent/system task status and execution-lock updates refresh detail immediately;
 updates whose raw details were omitted also refresh conservatively. Ordinary updates
-with known details retain deferred refetches. A runless in-progress Working placeholder
-rechecks detail/live/active queries every five visible seconds, at most six times per
-episode; hidden tabs pause without resetting that budget. See `docs/agents/ui-features.md`.
+with known details retain deferred refetches. Chat and Classic suppress synthetic
+Working on the observed run's successful finish, preserving new sends, continuations
+and recovery (HOM-1501). Runless Task Chat `in_progress` placeholders recheck
+detail/live/active queries. In both layouts, an observed Working run in `in_progress`
+or `in_review` also rechecks linked runs. Rechecks run every five visible seconds,
+at most six per episode. Hidden tabs pause without resetting the budget. See
+`docs/agents/ui-features.md`.
 Full detail and task-sidebar reads start after paint/idle (bounded by five seconds);
 saved completed Chat transcripts follow the same deferral. Live or missing-answer
 transcripts remain immediate. Known UUID/identifier aliases share the canonical

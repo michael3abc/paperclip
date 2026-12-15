@@ -609,10 +609,17 @@ therefore conservatively refresh the visible task, including metadata-only event
 that cannot prove locks stayed unchanged. Known ordinary updates keep deferred
 refetches. This stays UI-only and does not widen the server event payload.
 
-A Task Chat Working placeholder with `in_progress` and no queued/running run in its
-active/live/history inputs rechecks the existing detail, live-runs and active-run
-queries every five seconds while visible, for at most six checks per episode.
-Cached UUID/identifier aliases are included. Checks wait for outstanding reads,
-pause in hidden tabs without resetting the budget, and stop on a real run, changed
-status, removed placeholder or unmount. Query errors keep their existing surfaces;
-the bounded check does not authorize dispatch or change server state.
+Chat and Classic suppress the synthetic Working / Getting ready row when the
+interruption's observed run has a matching successful finish in linked history
+and there is no pending input, continuation or recovery (HOM-1501). A saved agent
+comment alone leaves the row in place. Local sends, Retry preparation and live
+turns keep their own indicators.
+
+Task Chat's runless `in_progress` placeholder rechecks detail, live runs and the
+active run (HOM-1058). In both layouts, a runless `in_progress` or `in_review`
+placeholder with an observed Working run also rechecks linked history. Rechecks
+include cached UUID/identifier aliases and run every five seconds while visible,
+for at most six checks per episode. They wait for outstanding reads, preserve
+the budget across visibility changes, and stop when the qualifying placeholder
+clears or the thread unmounts. Existing query error surfaces and server admission
+still apply.

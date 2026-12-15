@@ -9,6 +9,7 @@ import { DispositionRecoveryNotice, useDispositionRecoverySnapshot } from "./Dis
 import { AgentAvatar } from "@/components/AgentAvatar";
 import { TaskChatRunnerTurn } from "./task-chat/TaskChatRunnerTurn";
 import { useRunnerSubmission } from "@/hooks/useRunnerSubmission";
+import { useStaleWorkingRecheck } from "@/components/task-chat/useStaleWorkingRecheck";
 import type { ComposerRunSettings } from "./task-chat/composer-run-settings";
 import { ComposerRunSettingsPicker } from "./task-chat/ComposerRunSettingsPicker";
 import { ComposerAddMenu, ComposerModeChip } from "./task-chat/ComposerAddMenu";
@@ -5837,6 +5838,7 @@ export function IssueChatThread({
   recoveryAction = null,
   interruption,
   retryPreparing = false,
+  queuedCommentQueue,
   onResolveRecoveryAction,
   onReissueIsolatedRecoveryAction,
   reissueIsolatedRecoveryActionPending = false,
@@ -6163,6 +6165,7 @@ export function IssueChatThread({
     begin: beginSubmission,
     reject: rejectSubmission,
     blocked: startupBlocked,
+    interruptionWorking,
   } = useRunnerSubmission({
     issueId,
     agentId: issueAssigneeAgentId,
@@ -6173,8 +6176,16 @@ export function IssueChatThread({
     runId: displayLiveRuns[0]?.id ?? null,
     linkedRuns,
     interruption,
+    continuationPending: Boolean(queuedCommentQueue?.entries.length || successfulRunHandoff?.hasLiveContinuation ||
+      (scheduledRetry && scheduledRetry.status !== "cancelled")),
     onRefresh: onRefreshLatestComments,
   });
+  const showRunnerStartup = !isRunning && !startupBlocked && Boolean(issueAssigneeAgentId) &&
+    (submissionPending || retryPreparing || interruptionWorking);
+  const recheckObservedRun = interruptionWorking && Boolean(interruption?.observedRunId);
+  useStaleWorkingRecheck(issueId, showRunnerStartup && recheckObservedRun &&
+    (issueStatus === "in_progress" || issueStatus === "in_review") &&
+    !linkedRuns.some((run) => run.status === "queued" || run.status === "running"), recheckObservedRun);
   const sendComposerComment = useCallback<IssueChatThreadProps["onAdd"]>(
     async (body, reopen, reassignment, attachmentIds, clientRequestId, runSettings, nativeCommand) => {
       pendingSubmitScrollRef.current = true;
@@ -6720,7 +6731,7 @@ export function IssueChatThread({
                     />
                   ))
                 )}
-                {!isRunning && !startupBlocked && issueAssigneeAgentId && (submissionPending || retryPreparing || interruption?.state === "working") ? (
+                {showRunnerStartup && issueAssigneeAgentId ? (
                   <TaskChatRunnerTurn items={[]} status="queued" startedAtMs={null}
                     agent={agentMap?.get(issueAssigneeAgentId)}
                     agentName={agentMap?.get(issueAssigneeAgentId)?.name}
