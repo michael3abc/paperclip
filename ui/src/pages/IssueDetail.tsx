@@ -366,7 +366,7 @@ import {
   buildAnsweredQuestionsDeliveryText,
   buildIssueThreadInteractionSummary,
 } from "../lib/issue-thread-interactions";
-import { chatSidebarDocumentHash, resolveIssueDocumentDeepLink, sameIssueDocumentHash } from "../lib/issue-document-deep-link";
+import { resolveIssueDocumentDeepLink, sameIssueDocumentHash, sidebarDocumentLinkHash } from "../lib/issue-document-deep-link";
 import {
   buildIssueSiblingNavigation,
   shouldRenderRichSubIssuesSection,
@@ -6871,26 +6871,30 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   // query cache. Native anchors reset thread scroll or reload alias URLs.
   useEffect(() => {
     const handleDocumentClick = (event: MouseEvent) => {
-      if (
-        event.defaultPrevented ||
-        event.button !== 0 ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.altKey
-      )
-        return;
+      if (event.defaultPrevented || event.altKey) return;
+      // Browsers report a middle click as auxclick; other buttons stay native.
+      const middleClick = event.type === "auxclick";
+      if (event.button !== (middleClick ? 1 : 0)) return;
+      const newTabGesture = middleClick || event.metaKey || event.ctrlKey || event.shiftKey;
       const target = event.target;
       if (!(target instanceof Element)) return;
       const anchor = target.closest<HTMLAnchorElement>("a[href]");
       if (!anchor || anchor.hasAttribute("download") || (anchor.target && anchor.target !== "_self")) return;
       const rawHref = anchor.getAttribute("href");
       if (!rawHref) return;
+      // Authored document links open in the side panel of the chat shell, even
+      // when another task owns the document; the classic interface keeps its
+      // center-column documents and ordinary navigation to other tasks.
+      const sidePanelDocumentLink = (persistedAgentChat || taskChatShellEnabled) && anchor.hasAttribute("data-sidebar-document-link");
+      // Document chips are a side-panel affordance, so middle and modified
+      // clicks open the panel instead of a new tab of the source task. Other
+      // links keep the browser's new-tab gestures.
+      if (newTabGesture && !sidePanelDocumentLink) return;
 
       const currentUrl = new URL(`${location.pathname}${location.search}${location.hash}`, window.location.origin);
       const issueReferences = [issue?.id, issue?.identifier, issueId].filter((id): id is string => !!id);
-      const hash = persistedAgentChat && anchor.hasAttribute("data-sidebar-document-link")
-        ? chatSidebarDocumentHash(rawHref, currentUrl, issueReferences)
+      const hash = sidePanelDocumentLink
+        ? sidebarDocumentLinkHash(rawHref, currentUrl, issueReferences)
         : sameIssueDocumentHash(rawHref, currentUrl, issueReferences);
       if (!hash) return;
       const route = resolveIssueDocumentDeepLink(hash);
@@ -6914,8 +6918,11 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     };
 
     document.addEventListener("click", handleDocumentClick, true);
-    return () =>
+    document.addEventListener("auxclick", handleDocumentClick, true);
+    return () => {
       document.removeEventListener("click", handleDocumentClick, true);
+      document.removeEventListener("auxclick", handleDocumentClick, true);
+    };
   }, [
     issue?.id,
     issue?.identifier,

@@ -99,6 +99,29 @@ describe("exact reviewed revision panel", () => {
     expect(readonly?.textContent).toContain("#1 Merge branches");
     expect(container.textContent).not.toContain('"type":"todo"');
   });
+  it("downloads the displayed revision of another task's document", async () => {
+    mocks.get.mockResolvedValue({ id: "doc", companyId: "company-1", key: "copy", body: "LATEST BODY", updatedAt: new Date() });
+    mocks.revision.mockResolvedValue({ id: "old", title: "Reviewed copy", body: "REVIEWED BODY", format: "markdown", revisionNumber: 2, createdAt: new Date() });
+    const blobs: Blob[] = [];
+    const createObjectURL = vi.fn((blob: Blob) => { blobs.push(blob); return "blob:copy"; });
+    const revokeObjectURL = vi.fn();
+    Object.assign(URL, { createObjectURL, revokeObjectURL });
+    const clicked: Array<{ href: string; download: string }> = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      clicked.push({ href: this.getAttribute("href") ?? "", download: this.download });
+    });
+    try {
+      await render("task-b");
+      const button = container.querySelector<HTMLButtonElement>('button[aria-label="Download Reviewed copy"]');
+      expect(button?.textContent).toBe("Download");
+      await act(async () => { button!.click(); });
+      expect(clicked).toEqual([{ href: "blob:copy", download: "copy.md" }]);
+      expect(await blobs[0]!.text()).toBe("REVIEWED BODY");
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:copy");
+    } finally {
+      click.mockRestore();
+    }
+  });
   it("keeps an older markdown TODO as an ordinary document", async () => {
     mocks.get.mockResolvedValue({ id: "doc", companyId: "company-1", key: "todo", title: null, body: "- [ ] plain markdown item", format: "markdown", latestRevisionNumber: 1, updatedAt: new Date() });
     await render("task", "todo", null);
