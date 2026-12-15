@@ -172,6 +172,7 @@ import { usePageSettled } from "@/hooks/usePageSettled";
 import { TaskChatPresentationProvider } from "@/components/task-chat/presentation-mode";
 import { isRunStopConfirmed } from "@/lib/wait-for-stopped-runs";
 import { safeNavigableUrl } from "@/lib/safe-url";
+import { hasReadableSavedMessages } from "@/lib/saved-chat-readable";
 
 const EMPTY_BROWSERS: TaskBrowser[] = [];
 const EMPTY_DOCUMENTS: NonNullable<TaskChatThreadProps["documents"]> = [];
@@ -3385,7 +3386,12 @@ export function TaskChatThread(props: TaskChatThreadProps) {
     (decisionReceipts.enabled && decisionReceipts.isPending) ||
     (taskHandoffs.enabled && taskHandoffs.isPending)
   ));
-  const savedHistoryPending = initialHistoryPending || planLoading || chatMetadataPending;
+  // HOM-1534: a saved Chat with readable messages of its own opens on them; the
+  // three coordination reads keep their queries and merge in when they return.
+  // An unreturned or failed read is never treated as "empty": the error and its
+  // Retry stay in the header, and a Chat with nothing readable keeps the wait.
+  const savedMessagesReadable = hasReadableSavedMessages(comments, { issueId, companyId, conversationMode });
+  const savedHistoryPending = initialHistoryPending || planLoading || (chatMetadataPending && !savedMessagesReadable);
   const historyPending = savedHistoryPending || transcriptHistoryPending;
   useEffect(() => {
     recordIssueDetailReadiness({ plan: !planLoading, transcripts: !transcriptHistoryPending, history: !historyPending });

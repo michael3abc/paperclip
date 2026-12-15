@@ -615,6 +615,18 @@ and there is no pending input, continuation or recovery (HOM-1501). A saved agen
 comment alone leaves the row in place. Local sends, Retry preparation and live
 turns keep their own indicators.
 
+Agent Chat opens a conversation on its saved messages first (HOM-1534). When the
+current account, company and target Chat already have readable saved messages
+(`hasReadableSavedMessages`: matching issue and company, not optimistic or queued,
+non-blank body), the pending-questions, decision-receipts, chat-handoffs and
+comment-run summary reads no longer hold the list back. They keep their queries,
+errors with Retry and late-response isolation per Chat; cards merge by time and
+appear once, and bottom-pinned or scrolled-up readers do not jump. The plan,
+interactions, activity, linked-run, input-fact, runtime-selection and deep-link
+waits still gate the first reveal, so an outdated confirmation is never briefly
+clickable. A Chat with no readable saved message keeps the original wait. Rig:
+`tests/perf/chat-switch` (`--exp hom1534`, `--exp hom1534-anchor`).
+
 Task Chat's runless `in_progress` placeholder rechecks detail, live runs and the
 active run (HOM-1058). In both layouts, a runless `in_progress` or `in_review`
 placeholder with an observed Working run also rechecks linked history. Rechecks
