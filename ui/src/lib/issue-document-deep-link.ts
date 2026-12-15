@@ -45,7 +45,13 @@ export function sameIssueDocumentHash(href: string, currentUrl: URL, issueRefere
   } catch { return null; }
 }
 
-export function chatSidebarDocumentHash(href: string, currentUrl: URL, issueReferences: string[]): string | null {
+/**
+ * Resolve an authored document link inside an Agent Chat or a chat-shell task
+ * to a side-panel hash. Documents owned by another task in the same company
+ * keep their owner in `documentIssue`, so the reader stays on the current
+ * conversation or task instead of navigating to the source task.
+ */
+export function sidebarDocumentLinkHash(href: string, currentUrl: URL, issueReferences: string[]): string | null {
   let url: URL;
   try { url = new URL(href, currentUrl); } catch { return null; }
   if (url.origin !== currentUrl.origin || (url.search && url.search !== currentUrl.search)) return null;
@@ -54,8 +60,9 @@ export function chatSidebarDocumentHash(href: string, currentUrl: URL, issueRefe
   if (url.pathname === currentUrl.pathname) return url.hash;
 
   const task = url.pathname.match(ISSUE_DETAIL_PATH);
-  const chatPrefix = currentUrl.pathname.match(/^\/([^/]+)\/chats\//)?.[1];
-  if (!task || (task[1] && task[1].toLowerCase() !== chatPrefix?.toLowerCase())) return null;
+  const currentPrefix = currentUrl.pathname.match(/^\/([^/]+)\/chats\//)?.[1]
+    ?? currentUrl.pathname.match(ISSUE_DETAIL_PATH)?.[1];
+  if (!task || (task[1] && task[1].toLowerCase() !== currentPrefix?.toLowerCase())) return null;
   let owner: string;
   try { owner = target.documentIssueId ?? decodeURIComponent(task[2]!); } catch { return null; }
   if (!/^[\w-]+$/.test(owner)) return null;

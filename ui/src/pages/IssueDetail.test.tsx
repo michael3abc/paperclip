@@ -3523,6 +3523,42 @@ describe("IssueDetail", () => {
   });
 
   it.each([
+    [false, "/PAP/issues/PAP-1#document-spec&documentIssue=PAP-2"],
+    [true, null],
+  ])("opens another task's authored document beside a task page (Classic: %s)", async (classic, destination) => {
+    const pathname = "/PAP/issues/PAP-1";
+    mockLocation.pathname = pathname;
+    mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableClassicTaskInterface: classic });
+    mockIssuesApi.get.mockResolvedValue(createIssue());
+    await act(async () => { renderIssueView(); });
+    await waitForAssertion(() => {
+      expect(queryClient.getQueryState(queryKeys.instance.experimentalSettings)?.status).toBe("success");
+      expect(container.textContent).toContain("Issue detail smoke");
+    });
+    await flushReact();
+
+    const link = document.createElement("a");
+    link.href = "/PAP/issues/PAP-2#document-spec";
+    link.dataset.sidebarDocumentLink = "true";
+    container.appendChild(link);
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    let preventedByTask = false;
+    // Keep jsdom from following the native link after observing our handler.
+    link.addEventListener("click", (click) => { preventedByTask = click.defaultPrevented; click.preventDefault(); }, { once: true });
+    await act(async () => { link.dispatchEvent(event); });
+
+    expect(preventedByTask).toBe(destination !== null);
+    if (destination) {
+      expect(mockNavigate).toHaveBeenCalledWith(destination, {
+        preventScrollReset: true,
+        state: expect.objectContaining({ taskDocumentScrollEntry: { key: "task-entry", hash: "", pathname } }),
+      });
+    } else {
+      expect(mockNavigate).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
     ["issue-1", "#document-plan&revision=saved-revision"],
     ["PAP-2", "#document-plan&revision=saved-revision&documentIssue=PAP-2"],
   ])("opens the saved plan from %s in the current agent chat", async (sourceTask, hash) => {
@@ -3560,6 +3596,73 @@ describe("IssueDetail", () => {
       });
     });
     expect(mockLocation.pathname).toBe(pathname);
+  });
+
+  it.each([
+    ["Ctrl click", "click", { ctrlKey: true }, true],
+    ["Cmd click", "click", { metaKey: true }, true],
+    ["Shift click", "click", { shiftKey: true }, true],
+    ["middle click", "auxclick", { button: 1 }, true],
+    ["Alt click", "click", { altKey: true }, false],
+    ["right click", "auxclick", { button: 2 }, false],
+  ] as const)("opens an agent chat document chip beside the chat on %s", async (_gesture, type, init, opensPanel) => {
+    const pathname = "/PAP/chats/codex";
+    mockLocation.pathname = pathname;
+    mockPanelState.panelVisible = false;
+    coordinatorPreference.enabled = true;
+    const agent = createAgent();
+    const issue = createIssue({ conversationAgentId: agent.id, conversationUserId: "user-1" });
+    mockIssuesApi.get.mockResolvedValue(issue);
+    const conversation = { agent, issue, ensureIssue: async () => issue };
+    await act(async () => renderIssueView(<TaskDetailSurface conversation={conversation} />));
+    await waitForAssertion(() => expect(mockOpenPanel).toHaveBeenCalled());
+
+    const link = document.createElement("a");
+    link.href = "/PAP/issues/PAP-2#document-spec";
+    link.dataset.sidebarDocumentLink = "true";
+    container.appendChild(link);
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init });
+    let preventedByChat = false;
+    // Keep jsdom from following the native link after observing our handler.
+    link.addEventListener(type, (click) => { preventedByChat = click.defaultPrevented; click.preventDefault(); }, { once: true });
+    await act(async () => { link.dispatchEvent(event); });
+
+    expect(preventedByChat).toBe(opensPanel);
+    if (opensPanel) {
+      expect(mockNavigate).toHaveBeenCalledWith(`${pathname}#document-spec&documentIssue=PAP-2`, {
+        preventScrollReset: true,
+        state: { taskDocumentScrollEntry: { key: "task-entry", hash: "", pathname } },
+      });
+    } else {
+      expect(mockNavigate).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    ["Ctrl click", "click", { ctrlKey: true }],
+    ["middle click", "auxclick", { button: 1 }],
+  ] as const)("keeps the %s new-tab gesture on Classic document chips", async (_gesture, type, init) => {
+    mockLocation.pathname = "/PAP/issues/PAP-1";
+    mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableClassicTaskInterface: true });
+    mockIssuesApi.get.mockResolvedValue(createIssue());
+    await act(async () => { renderIssueView(); });
+    await waitForAssertion(() => {
+      expect(queryClient.getQueryState(queryKeys.instance.experimentalSettings)?.status).toBe("success");
+      expect(container.textContent).toContain("Issue detail smoke");
+    });
+    await flushReact();
+
+    const link = document.createElement("a");
+    link.href = "/PAP/issues/PAP-1#document-spec";
+    link.dataset.sidebarDocumentLink = "true";
+    container.appendChild(link);
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...init });
+    let preventedByTask = true;
+    link.addEventListener(type, (click) => { preventedByTask = click.defaultPrevented; click.preventDefault(); }, { once: true });
+    await act(async () => { link.dispatchEvent(event); });
+
+    expect(preventedByTask).toBe(false);
+    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
   it.each(["modifier", "new-tab", "download"])("preserves native document-link behavior for %s", async (kind) => {
