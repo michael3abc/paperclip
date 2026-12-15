@@ -57,9 +57,11 @@ Outputs per experiment: `<exp>-raw.json` (every click with timeline), `<exp>.csv
 - **A3** the same Alpha/Beta back-and-forth with no event, an `issue.read_marked`
   event, or an `issue.document_updated` event injected over the WebSocket after each click.
 
-- **HOM-1534** `hom1534` compares control with the four supplementary reads delayed; the CSV column
-  `readableBeforeMetaDoneMs` is negative when the messages became readable before the last delayed read
-  returned. `hom1534-anchor` serves non-empty late cards (two receipts, one handoff) and reports pinned gap,
+- **HOM-1534** `hom1534` compares the control with four delayed supplementary reads.
+  `readableBeforeMetaDoneMs` is the time of the first delayed response minus the time the message
+  became readable. A positive value means the message appeared before any delayed response.
+  The column is blank when no supplementary read was delayed.
+  `hom1534-anchor` serves non-empty late cards (two receipts, one handoff) and reports pinned gap,
   anchor shift, duplicates and in-order placement.
 
 ## Caveats
