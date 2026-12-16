@@ -309,12 +309,28 @@ describe("GitHub bot management", () => {
     expect(container.textContent).not.toContain("Paperclip is restarting.");
     expect(container.textContent).not.toContain("tenant_app_unavailable");
   });
+  async function repositoryProjectPicker(editor: Element) {
+    const label = [...editor.querySelectorAll("label")].find(el => el.textContent?.trim() === "Project");
+    const project = label?.control as HTMLButtonElement;
+    await vi.waitFor(() => expect(project.disabled).toBe(false));
+    expect(editor.querySelector("select")).toBeNull();
+    expect(editor.textContent).not.toContain("Workspace");
+    const choose = async (name: string) => {
+      await act(async () => project.click());
+      const option = await vi.waitFor(() => {
+        const button = [...document.querySelectorAll<HTMLButtonElement>("[data-mobile-entity-picker-list] button")]
+          .find(el => el.textContent?.trim() === name);
+        expect(button).toBeDefined();
+        return button!;
+      });
+      await act(async () => option.click());
+    };
+    return { project, choose };
+  }
+
   it("saves repository task defaults with explicit, cleared, and inherited values without changing access", async () => {
     let executionDefaults: ChatExecutionDefaults | null = null;
     mocks.projects.mockResolvedValue([{ id: "project", name: "Website", workspaces: [] }]);
-    mocks.workspaces.mockResolvedValue([{ id: "workspace", projectId: "project", name: "Shared website", status: "active", closedAt: null, metadata: { mainManagedWorktree: { schema: "paperclip.main-managed-worktree.v1", phase: "open",
-      sourceCwd: "/source", parentDir: "/trees", branch: "michael/feature", targetBranch: "main",
-      hostId: null, pendingOperationId: null, participants: {} } } }]);
     mocks.resources.mockImplementation(async () => [{
       id: "repo", label: "acme/web", type: "repository", enabled: false,
       availability: "available", executionDefaults,
@@ -327,13 +343,9 @@ describe("GitHub bot management", () => {
     await vi.waitFor(() => expect(container.querySelector('[role="region"] summary')).not.toBeNull());
     await act(async () => (container.querySelector('[role="region"] summary') as HTMLElement).click());
     const editor = container.querySelector('[role="region"] form')!;
-    const [project, workspace] = [...editor.querySelectorAll("select")];
-    await vi.waitFor(() => expect(workspace.disabled).toBe(false));
+    const { project, choose } = await repositoryProjectPicker(editor);
     expect(mocks.projects).toHaveBeenCalledWith("company", { includeArchived: true });
-    expect(mocks.workspaces).toHaveBeenCalledWith("company", { selectableForTask: true });
-    expect(project.value).toBe("inherit");
-    expect(workspace.value).toBe("inherit");
-    expect(editor.textContent).toContain("Use connection defaults");
+    expect(project.textContent).toContain("Use connection defaults");
 
     const save = async (expected: ChatExecutionDefaults | null) => {
       const calls = mocks.updateResources.mock.calls.length;
@@ -345,40 +357,37 @@ describe("GitHub bot management", () => {
       expect(mocks.updateResources).toHaveBeenLastCalledWith("bot", [{ id: "repo", executionDefaults: expected }]);
       expect(container.querySelector('[role="region"] [role="switch"]')?.getAttribute("aria-checked")).toBe("false");
     };
-    await input(project, "project");
-    await input(workspace, "existing:workspace");
-    await save({ projectId: "project", workspace: { kind: "existing", workspaceId: "workspace" } });
-    expect(project.value).toBe("project");
-    expect(workspace.value).toBe("existing:workspace");
-    await input(project, "none");
-    await input(workspace, "clear");
-    await save({ projectId: null, workspace: null });
-    await input(project, "inherit");
-    await save({ workspace: null });
-    await input(workspace, "inherit");
+    await choose("Website");
+    await save({ projectId: "project" });
+    expect(project.textContent).toContain("Website");
+    await choose("No project");
+    await save({ projectId: null });
+    expect(project.textContent).toContain("No project");
+    await choose("Use connection defaults");
     await save(null);
-    await vi.waitFor(() => {
-      expect(project.value).toBe("inherit");
-      expect(workspace.value).toBe("inherit");
-    });
+    expect(project.textContent).toContain("Use connection defaults");
+    expect(mocks.workspaces).not.toHaveBeenCalled();
     expect(mocks.save).not.toHaveBeenCalled();
     expect(mocks.toggleAll).not.toHaveBeenCalled();
   });
   it("keeps a rejected repository task-defaults draft visible for retry", async () => {
-    mocks.updateResources.mockRejectedValueOnce(new Error("Workspace access denied"));
+    mocks.projects.mockResolvedValue([{ id: "project", name: "Website", workspaces: [] }]);
+    mocks.updateResources.mockRejectedValueOnce(new Error("Project access denied"));
     await render("access");
     await vi.waitFor(() => expect(container.querySelector('[role="region"] summary')).not.toBeNull());
     await act(async () => (container.querySelector('[role="region"] summary') as HTMLElement).click());
     const editor = container.querySelector('[role="region"] form')!;
-    const workspace = editor.querySelectorAll("select")[1];
-    await vi.waitFor(() => expect(workspace.disabled).toBe(false));
-    await input(workspace, "session");
+    const { project, choose } = await repositoryProjectPicker(editor);
+    await choose("Website");
     await click("Save defaults");
-    await vi.waitFor(() => expect(editor.querySelector('[role="alert"]')?.textContent).toBe("Workspace access denied"));
-    expect(workspace.value).toBe("session");
+    await vi.waitFor(() => expect(editor.querySelector('[role="alert"]')?.textContent).toBe("Project access denied"));
+    expect(mocks.updateResources).toHaveBeenCalledWith("bot", [{ id: "repo", executionDefaults: { projectId: "project" } }]);
+    expect(project.textContent).toContain("Website");
     expect(container.querySelector('[role="region"] [role="switch"]')?.getAttribute("aria-checked")).toBe("true");
     await click("Cancel");
-    expect(workspace.value).toBe("inherit");
+    expect(project.textContent).toContain("Use connection defaults");
+    expect(mocks.updateResources).toHaveBeenCalledTimes(1);
+    expect(mocks.workspaces).not.toHaveBeenCalled();
     expect(editor.querySelector('[role="alert"]')).toBeNull();
   });
   it("stops automatic paging after a settled 429 while retaining rows and manual retry", async () => {

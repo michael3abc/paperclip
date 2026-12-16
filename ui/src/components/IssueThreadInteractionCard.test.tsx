@@ -851,10 +851,10 @@ describe("IssueThreadInteractionCard", () => {
   });
 
   it.each([
-    pendingRequestConfirmationInteraction,
-    pendingRequestCheckboxConfirmationInteraction,
-    pendingSecretProposalInteraction,
-  ])("keeps $kind approval disabled while preparing without disabling rejection", async (fixture) => {
+    { label: "standard confirmation", fixture: pendingRequestConfirmationInteraction },
+    { label: "checkbox confirmation", fixture: pendingRequestCheckboxConfirmationInteraction },
+    { label: "secret proposal", fixture: pendingSecretProposalInteraction },
+  ])("keeps $label approval disabled while preparing without disabling rejection", async ({ fixture }) => {
     const onAcceptInteraction = vi.fn();
     const host = renderCard({
       interaction: { ...fixture, acceptanceBlocker: "workspace_sync_pending" },
