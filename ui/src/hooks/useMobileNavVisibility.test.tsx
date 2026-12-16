@@ -172,6 +172,27 @@ describe("useMobileNavVisibility with a bottom-anchored task thread", () => {
     expect(visible).toBe(true);
   });
 
+  it("keeps a focused Chat editor visible without a soft keyboard and resumes hiding after blur", () => {
+    act(() => root.render(<Host />));
+    const editor = document.createElement("div");
+    editor.setAttribute("contenteditable", "true");
+    editor.tabIndex = 0;
+    main.querySelector('[data-testid="task-chat-composer-dock"]')!.append(editor);
+    editor.focus();
+    scrollThread(0);
+    scrollThread(400);
+    expect(visible).toBe(true);
+
+    editor.blur();
+    scrollThread(410);
+    expect(visible).toBe(true);
+    scrollThread(600);
+    expect(visible).toBe(false);
+    scrollThread(0);
+    expect(visible).toBe(true);
+    expect(document.activeElement).not.toBe(editor);
+  });
+
   it("keeps the composer on screen while the keyboard is open", () => {
     const shell = document.createElement("div");
     shell.className = "paperclip-app-shell";

@@ -82,6 +82,8 @@ the thread takes the freed height. The chrome hides only after the reader is
 farther back than that freed height, so hiding never snaps the thread to the
 latest message. Moving back toward the latest message, or reaching it, brings
 both back. An open keyboard always keeps the composer on screen.
+With a hardware keyboard, keep both visible while the thread’s editor has focus.
+After blur, only new scrolling counts toward hiding them.
 
 Cold task opens reveal the instruction and recent conversation independently of
 recovery, related metadata, and historical run activity. Saved document cards,
