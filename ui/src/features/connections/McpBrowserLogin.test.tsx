@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ToolConnection } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ANALYTICS_NO_CAPTURE_CLASS } from "@/lib/analytics/privacy";
 import { McpBrowserLogin } from "./McpBrowserLogin";
 
 const api = vi.hoisted(() => ({ browserLoginStatus: vi.fn(), startBrowserLogin: vi.fn() }));
@@ -25,6 +26,14 @@ describe("custom connector account login", () => {
     await act(async () => root.render(<QueryClientProvider client={client}><McpBrowserLogin connection={value} canConfigure={canConfigure} /></QueryClientProvider>));
     await flush(); await flush();
   }
+  function expectPrivateTicket(selector: string) {
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(container.contains(dialog)).toBe(false);
+    const ticket = dialog!.querySelector(selector);
+    expect(ticket).not.toBeNull();
+    expect(ticket!.closest(`.${ANALYTICS_NO_CAPTURE_CLASS}`)).toBe(dialog);
+  }
   beforeEach(() => {
     vi.clearAllMocks();
     api.browserLoginStatus.mockResolvedValue({ status: "waiting", mode: "browser" });
@@ -42,6 +51,8 @@ describe("custom connector account login", () => {
   it("does not fetch login material without configuration access", async () => {
     await render(connection, false);
     expect(container.textContent).toContain("需要連線管理權限");
+    await click("登入帳號");
+    expect(api.startBrowserLogin).not.toHaveBeenCalled();
     expect(api.browserLoginStatus).not.toHaveBeenCalled();
   });
   it("opens 104 in a separate browser and clears its private link on close", async () => {
@@ -50,8 +61,18 @@ describe("custom connector account login", () => {
     api.startBrowserLogin.mockResolvedValue({ status: "waiting", mode: "browser", url: "https://login.example/login#token=owned" });
     await render(); await click("登入帳號");
     expect(popup.opener).toBeNull(); expect(replace).toHaveBeenCalledWith("https://login.example/login#token=owned");
-    expect(document.querySelector('a[href*="token=owned"]')).toBeTruthy();
+    expectPrivateTicket('a[href*="token=owned"]');
     await click("關閉"); expect(document.querySelector('a[href*="token=owned"]')).toBeNull();
+  });
+  it("blocks capture of the QR ticket and removes it on close", async () => {
+    api.browserLoginStatus.mockResolvedValue({ status: "waiting", mode: "qr" });
+    const qrImage = "data:image/png;base64,iVBORw==";
+    api.startBrowserLogin.mockResolvedValue({ status: "waiting", mode: "qr", qrImage });
+    await render();
+    await click("登入帳號");
+    expectPrivateTicket(`img[src="${qrImage}"]`);
+    await click("關閉");
+    expect(document.querySelector(`img[src="${qrImage}"]`)).toBeNull();
   });
   it("shows the connection service QR and only reports success after the service confirms it", async () => {
     api.browserLoginStatus.mockResolvedValue({ status: "waiting", mode: "qr" });
@@ -71,5 +92,8 @@ describe("custom connector account login", () => {
     api.browserLoginStatus.mockRejectedValue(new Error("Login unavailable"));
     await click("檢查登入狀態"); expect(container.textContent).toContain("Login unavailable");
     expect(container.textContent).not.toContain("已登入");
+    const section = container.querySelector("section")!;
+    expect(section.querySelector("p")?.textContent).toContain(connection.name);
+    expect(section.querySelector('[role="alert"]')?.closest(`.${ANALYTICS_NO_CAPTURE_CLASS}`)).toBe(section);
   });
 });
