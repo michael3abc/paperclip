@@ -76,3 +76,46 @@ Outputs per experiment: `<exp>-raw.json` (every click with timeline), `<exp>.csv
 - **rapid** clicks the next tab `--rapid-gap-ms` after the previous one became readable (no quiet wait), so earlier
   background reads are still in flight; conditions control, completed-history, detail+list, prod-like.
 - `*-only` groups (detail-only, list-only, detail-documents-only, detail-other-only) are excluded from the default A2 set.
+
+## Already visible Chat 2 interactions (HOM-1561)
+
+Use a dedicated Chromium installed for the root Playwright dependency. Build the
+baseline at bc0b8005d7 and the candidate in their respective clean source trees
+with `pnpm --filter @paperclipai/ui exec vite build --minify=false`. Keep each
+`ui/dist` separately and pass its absolute path below. Disabling minification
+preserves names in CPU samples. Run the candidate's script for both builds.
+
+```sh
+probe=tests/perf/chat-switch/interaction.mjs
+for mode in idle single plain ws return; do
+  node "$probe" "$BASE_DIST" "$mode" || exit 1
+done
+for dist in "$BASE_DIST" "$FIX_DIST" "$BASE_DIST" "$FIX_DIST" "$BASE_DIST" "$FIX_DIST"; do
+  node "$probe" "$dist" live || exit 1
+done
+node "$probe" "$FIX_DIST" panel
+```
+
+The default two pages use Alpha and Alpha/2. After a 2.2 s settling period the
+probe applies 3× CPU throttling, delays mock API responses by 600 ms (log reads
+are fulfilled directly), drags across eight table characters and ten paragraph
+characters, then types 15 keys interleaved with wheel input. Each completed
+Bridge run has 1,000 synthetic log records by default. The optional third
+argument changes that count. Older answers contain 60 formatted list items each
+to stress repeated parsing. This synthetic size does not estimate user content.
+
+- `idle` adds no background stimulus. `return` simulates a 600 ms hidden interval
+  via visibility events. `ws` injects document updates every 150 ms.
+- `live` combines both. `plain` removes the last table and link. `single` uses
+  four short messages in one tab with a visibility change.
+- `panel` uses the current issue's document instead of the cross-task link.
+  It clicks the link, verifies the synthetic body and closes the panel.
+
+Each JSON line includes selection equality and anchor identity, focus tags,
+DOM mutation batches, scroll count, typing equality and request counts.
+Times are milliseconds except CDP duration metrics (seconds). `queue` ends at
+the capture listener and `paint` at the second animation frame after the event,
+a presentation proxy. `blocking` sums time above 50 ms per long task.
+`stacks` and `hot` summarize approximate profiler samples during the longest
+task, aligned to the page clock immediately before Profiler.start. Sample counts
+are inclusive per function in `hot`. Compare distributions on the same idle host.

@@ -835,6 +835,10 @@ function MermaidDiagramBlock({ source, darkMode }: { source: string; darkMode: b
   );
 }
 
+// Context and wrapper updates can reach every mounted chat row. Reparse only
+// when the source or one of the Markdown rendering inputs changes.
+const MemoizedMarkdown = memo(Markdown);
+
 function MarkdownBodyImpl({
   children,
   className,
@@ -1138,14 +1142,14 @@ function MarkdownBodyImpl({
       )}
       style={mergeWrapStyle(style)}
     >
-      <Markdown
+      <MemoizedMarkdown
         remarkPlugins={remarkPlugins}
         rehypePlugins={streamWords ? [rehypeStreamingWords] : undefined}
         components={components}
         urlTransform={documentIssueId ? scopedUrlTransform : safeMarkdownUrlTransform}
       >
         {children}
-      </Markdown>
+      </MemoizedMarkdown>
     </div>
   );
 }
