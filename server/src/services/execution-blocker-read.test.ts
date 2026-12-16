@@ -87,7 +87,11 @@ describe.skipIf(!support.supported)("execution blocker PostgreSQL read projectio
       const measured = await census.measure(async () => {
         expect(await getExecutionBlocker(db, f.companyId, f.issueId, { issue })).toBeNull();
       });
-      expect(measured.statements).toBe(2);
+      // HOM-1560: the candidate selection runs in one short transaction that turns
+      // JIT off for that statement only, so the count is the two queries plus
+      // BEGIN, set_config and COMMIT. Nothing else may be added.
+      expect(measured.statements).toBe(5);
+      expect(measured.transactions).toBe(1);
     } finally { census.uninstall(); }
   });
 

@@ -242,7 +242,10 @@ describeEmbeddedPostgres("GET /api/issues/:id statements per request", () => {
         .toEqual([fixture.parent.id, fixture.grandparent.id]);
       expect(response!.body.blockedBy.map((relation: { id: string }) => relation.id)).toEqual([fixture.blocker.id]);
       expect(response!.body.mentionedProjects.map((project: { id: string }) => project.id)).toEqual([fixture.project.id]);
-      expect(measured.statements, formatStatementCensus(path, measured, 80)).toBeLessThanOrEqual(54);
+      // HOM-1560: the detail blocker selection runs in its own short transaction that
+      // turns JIT off for that one statement (BEGIN, set_config, COMMIT = 3 statements).
+      // The ceiling is the previous one plus exactly those 3.
+      expect(measured.statements, formatStatementCensus(path, measured, 80)).toBeLessThanOrEqual(57);
     } finally {
       census.uninstall();
     }
@@ -274,7 +277,10 @@ describeEmbeddedPostgres("GET /api/issues/:id statements per request", () => {
       saveCensus("detail-many", measured, normalizeResponse(response!.body, fixture.issuePrefix));
       expect(response!.body.blockedBy).toHaveLength(5);
       expect(response!.body.mentionedProjects.map((project: { id: string }) => project.id)).toEqual([fixture.project.id, ...mentioned.map(project => project.id)]);
-      expect(measured.statements, formatStatementCensus(path, measured, 80)).toBeLessThanOrEqual(56);
+      // HOM-1560: the detail blocker selection runs in its own short transaction that
+      // turns JIT off for that one statement (BEGIN, set_config, COMMIT = 3 statements).
+      // The ceiling is the previous one plus exactly those 3.
+      expect(measured.statements, formatStatementCensus(path, measured, 80)).toBeLessThanOrEqual(59);
     } finally {
       census.uninstall();
     }

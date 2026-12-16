@@ -224,10 +224,14 @@ export function executionReconciliationPredicate() {
   );
 }
 
+// The run is matched uuid to uuid so the primary key serves the lookup
+// (HOM-1560). `id::text = text` cannot use it. The canonical-text guard keeps
+// the old equality: only a lowercase hyphenated uuid string equals a uuid's text
+// form, and any other text (or NULL) matches no run.
 export function nativeExecutionRecoveryActionPredicate() {
   return sql`exists (select 1 from ${heartbeatRuns}
     where ${heartbeatRuns.companyId} = ${issueRecoveryActions.companyId}
-      and ${heartbeatRuns.id}::text = coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')
+      and ${heartbeatRuns.id} = ${canonicalExecutionUuid(sql`coalesce(${issueRecoveryActions.evidence}->>'runId', ${issueRecoveryActions.evidence}->>'sourceRunId')`)}
       and ${heartbeatRuns.runtimeMode} = 'native')`;
 }
 
@@ -339,13 +343,18 @@ export function restoreHoldReleasedForCurrentOwnerPredicate() {
     then ${issueRecoveryActions.evidence}#>'{systemRecovery,preservationOperationIds}' else '[]'::jsonb end`;
   // JSON reads are NULL for other holds. Callers negate this predicate, so it
   // must be strictly true or false: NOT NULL would hide unrelated blockers.
+  // The stopped run is matched uuid to uuid so the primary key serves the
+  // lookup (HOM-1560): `id::text = text` cannot use it, and every candidate
+  // row then scanned all runs of the company. The canonical-text guard keeps
+  // the old text equality: only a lowercase hyphenated uuid string equals a
+  // uuid's text form, and any other text (or NULL) matches no run.
   return sql`coalesce((${and(
     sql`${issueRecoveryActions.evidence}->'workspaceRestoreRecovery'->>'schema' = ${LEGACY_WORKSPACE_RECOVERY_SCHEMA}`,
     sql`coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') <> 'restore_unsafe_archive'`,
     sql`exists (select 1 from ${heartbeatRuns} stopped
       join ${issues} task on task.company_id = stopped.company_id and task.id = ${issueRecoveryActions.sourceIssueId}
       where stopped.company_id = ${issueRecoveryActions.companyId}
-        and stopped.id::text = ${sourceRunId}
+        and stopped.id = ${canonicalExecutionUuid(sourceRunId)}
         and stopped.status in ('failed', 'timed_out', 'interrupted', 'cancelled')
         and stopped.finished_at is not null
         and ((task.assignee_agent_id is not null
@@ -455,6 +464,24 @@ type ExecutionBlockerOptions = {
   recoveryHoldOnly?: boolean;
 };
 
+/**
+ * Runs one read with JIT compilation off for its own transaction (HOM-1560).
+ * The candidate selection is one expression tree of about 1,200 JIT functions.
+ * The planner adds the cost of every sub-query for every scanned row, so the
+ * estimate passes `jit_above_cost` for any task, and passes the inlining and
+ * optimization thresholds for a task with about ten recovery rows. Compiling it
+ * took 1.1 to 1.4 s for a task without records and 21 s for a long history,
+ * against 2 to 280 ms to run it. The setting is local to this transaction, so
+ * the server configuration and other statements keep their JIT behavior.
+ * JIT changes how a plan runs, never its rows.
+ */
+async function withoutJit<T>(db: Db, read: (db: Db) => Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('jit', 'off', true)`);
+    return read(tx as unknown as Db);
+  });
+}
+
 async function loadDetailBlockerAction(db: Db, companyId: string, issueId: string, issue: NonNullable<ExecutionBlockerOptions["issue"]>) {
   const boundary = db.$with("blocker_boundary").as(db.select({ createdAt: issueComments.createdAt }).from(issueComments).where(and(
     eq(issueComments.companyId, companyId), eq(issueComments.issueId, issueId),
@@ -472,12 +499,12 @@ async function loadDetailBlockerAction(db: Db, companyId: string, issueId: strin
   }).from(issueRecoveryActions).where(and(
     eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.sourceIssueId, issueId), effectiveBlockerPredicate(),
   )));
-  const [selected] = await db.with(boundary, candidates).select().from(candidates)
+  const [selected] = await withoutJit(db, (read) => read.with(boundary, candidates).select().from(candidates)
     .where(or(candidates.isRestoreHold, candidates.afterBoundary))
     .orderBy(desc(candidates.isRestoreHold), desc(candidates.updatedAt),
       // The restore query historically orders only by updatedAt; the ordinary
       // query also orders by id. Keep both orders and restore-before-boundary.
-      desc(sql`case when not ${candidates.isRestoreHold} then ${candidates.id} end`)).limit(1);
+      desc(sql`case when not ${candidates.isRestoreHold} then ${candidates.id} end`)).limit(1));
   if (!selected) return { action: undefined, restoreHold: undefined };
   const { isRestoreHold, afterBoundary: _afterBoundary, ...action } = selected;
   return { action, restoreHold: isRestoreHold ? action : undefined };
