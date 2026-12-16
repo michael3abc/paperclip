@@ -119,3 +119,23 @@ a presentation proxy. `blocking` sums time above 50 ms per long task.
 `stacks` and `hot` summarize approximate profiler samples during the longest
 task, aligned to the page clock immediately before Profiler.start. Sample counts
 are inclusive per function in `hot`. Compare distributions on the same idle host.
+
+For the viewport and tab comparison, run the following on the same baseline.
+
+```sh
+result=0
+for mode in wide narrow fresh other; do
+  node "$probe" "$BASE_DIST" "$mode" || result=1
+done
+test "$result" = 0
+```
+
+Each condition opens two tabs at the same URL in one new context, waits for
+the target text in both, brings the measured tab forward and injects 30 rounds of
+document updates to all intercepted sockets at 150 ms intervals. The same visibility sequence
+runs in each condition. Compare the original Alpha/2 tab at 1440×1050 (`wide`)
+and 390×1050 (`narrow`) with the newly opened Alpha/2 tab at 1440×1050
+(`fresh`). The `other` control uses the original Alpha/1 tab at 1440×1050
+with its ordinary shorter answers and the same final selection targets.
+Narrow Chromium tests responsive layout only. The original tab has one
+additional open interval, so this comparison cannot exclude long-session effects.

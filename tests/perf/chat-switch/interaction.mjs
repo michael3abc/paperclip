@@ -3,12 +3,13 @@ import { buildFixture, startMock, CO } from "./mock-api.mjs";
 import path from "node:path";
 // Run against a local Vite build only. See README for the comparison protocol.
 const [dist, mode = "live", size = "1000"] = process.argv.slice(2);
-if (!dist || !["live", "idle", "single", "plain", "ws", "return", "panel"].includes(mode))
+const comparison = ["wide", "narrow", "fresh", "other"].includes(mode);
+if (!dist || (!comparison && !["live", "idle", "single", "plain", "ws", "return", "panel"].includes(mode)))
   throw Error("Expected dist and a documented mode");
 const fixture = buildFixture(mode === "single" ? { recent: 4, history: 0 } : { recent: 24, history: 40 });
-const chat = fixture.chats.find((c) => c.slot === 2);
+const chat = fixture.chats.find((c) => c.key === "alpha" && c.slot === (mode === "other" ? 1 : 2));
 for (const c of chat.comments)
-  if (mode !== "single" && c.authorType === "agent")
+  if (mode !== "single" && mode !== "other" && c.authorType === "agent")
     c.body +=
       "\n\n" +
       Array.from({ length: 60 }, (_, i) => "- **檢查項目 " + i + "** 已完成，保留原始紀錄和相關文件。").join(
@@ -42,7 +43,10 @@ const browser = await chromium.launch({
 });
 let timer;
 try {
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 1050 }, serviceWorkers: "block" });
+  const ctx = await browser.newContext({
+    viewport: { width: mode === "narrow" ? 390 : 1440, height: 1050 },
+    serviceWorkers: "block",
+  });
   const origin = "http://127.0.0.1:" + mock.port;
   let logs = 0;
   await ctx.route("**/*", (route) => {
@@ -83,12 +87,20 @@ try {
   });
   const sockets = [];
   await ctx.routeWebSocket(/.*/, (ws) => sockets.push(ws));
-  if (mode !== "single") await (await ctx.newPage()).goto(origin + "/HOM/chats/alpha");
-  const p = await ctx.newPage();
-  p.setDefaultTimeout(6000);
-  await p.goto(origin + "/HOM/chats/alpha/2");
-  await p.getByText(para, { exact: true }).first().waitFor();
-  await p.waitForTimeout(2200);
+  const target = origin + "/HOM/chats/alpha" + (chat.slot === 2 ? "/2" : "");
+  async function openTarget() {
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(8000);
+    await page.goto(target);
+    await page.getByText(para, { exact: true }).first().waitFor();
+    await page.waitForTimeout(2200);
+    return page;
+  }
+  if (mode !== "single" && !comparison) await (await ctx.newPage()).goto(origin + "/HOM/chats/alpha");
+  const original = await openTarget();
+  const fresh = comparison ? await openTarget() : null;
+  const p = mode === "fresh" ? fresh : original;
+  if (comparison) await p.bringToFront();
   if (mode === "panel") {
     const close = p.getByRole("button", { name: "Close side panel", exact: true }).first();
     if (await close.isVisible()) await close.click();
@@ -157,7 +169,9 @@ try {
       m.long = [];
     });
     let id = 0;
+    let ticks = 0;
     const tick = () => {
+      if (comparison && ++ticks === 30) clearInterval(timer);
       for (const ws of sockets)
         ws.send(
           JSON.stringify({
@@ -178,7 +192,7 @@ try {
     };
     const firstRequest = mock.state.log.length;
     mock.state.delays = new Proxy({}, { get: () => 600 });
-    timer = ["live", "plain", "ws"].includes(mode) ? setInterval(tick, 150) : null;
+    timer = comparison || ["live", "plain", "ws"].includes(mode) ? setInterval(tick, 150) : null;
 
     const selections = [];
     for (const s of [cell, para]) {
@@ -221,7 +235,15 @@ try {
     }
     const input = p.locator("[contenteditable=true]:visible,textarea:visible").last();
     await input.click();
-    await p.mouse.move(700, 500);
+    await p.evaluate(() => {
+      window.m.inputLengths = [];
+      document.addEventListener(
+        "input",
+        (e) => m.inputLengths.push((e.target.value ?? e.target.textContent).length),
+        true,
+      );
+    });
+    await p.mouse.move(mode === "narrow" ? 195 : 700, 500);
     for (const ch of "abcdefghijklmno") {
       await p.keyboard.type(ch);
       await p.mouse.wheel(0, -80);
@@ -229,7 +251,7 @@ try {
     }
     clearInterval(timer);
     await p.waitForTimeout(500);
-    const typed = await input.evaluate((el) => el.value ?? el.textContent);
+    const typed = await input.evaluateAll((els) => els.at(-1)?.value ?? els.at(-1)?.textContent ?? "");
     const { profile } = await cdp.send("Profiler.stop");
     const metrics = await cdp.send("Performance.getMetrics");
     const m = await p.evaluate(() => window.m);
@@ -258,6 +280,8 @@ try {
     console.log(
       JSON.stringify({
         chromium: browser.version(),
+        viewport: p.viewportSize(),
+        ticks,
         stacks: [...stacks].sort((a, b) => b[1] - a[1]).slice(0, 3),
         metrics: metrics.metrics.filter((x) =>
           ["JSHeapUsedSize", "TaskDuration", "LayoutDuration"].includes(x.name),
@@ -282,7 +306,8 @@ try {
       !selections.every((s) => s.correct && s.same) ||
       typed !== "abcdefghijklmno" ||
       (mode !== "single" && !m.scrolls) ||
-      (timer && !id)
+      (timer && !id) ||
+      (comparison && ticks !== 30)
     )
       process.exitCode = 1;
   }
