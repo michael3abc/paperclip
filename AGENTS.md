@@ -272,6 +272,9 @@ Notes:
 
 ## 7. Verification Before Hand-off
 
+HOM-1567 single-page Chat retention checks run sequentially against synthetic
+loopback data. See `tests/perf/chat-switch/README.md`. Keep heaps local.
+
 Run the smallest relevant checks first; keep behavior with its owning module
 (`rules/module-boundaries.mdc`). Use owned disposable DBs/test notifications;
 never wake real agents. See `docs/agents/testing-and-maps.md` before changing

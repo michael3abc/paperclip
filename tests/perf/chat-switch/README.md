@@ -198,3 +198,42 @@ and estimated presentation. Long tasks contain start and duration. Compare
 overlapping timestamps. High queue suggests work before dispatch, high
 processing points to handlers and high residual time warrants checking
 rendering. Discard hidden intervals. Do not share console dumps or profiles.
+
+### HOM-1567 single-page retention
+
+Build the production UI as above. Run sequentially from the repository root.
+Each command launches one isolated Chromium with no interaction probe.
+
+```sh
+for mode in switch update mixed; do
+  node tests/perf/chat-switch/soak.mjs --retention="$mode" > "$mode.jsonl" || exit 1
+done
+node tests/perf/chat-switch/soak.mjs --retention=mixed --long > mixed-long.jsonl
+```
+
+One round visits Chat 1 then Chat 2, checking route and reply. In update-only
+the page stays on Chat 2 and waits 550 and 1150 ms in place of those clicks.
+These approximate the switch durations on the investigation host. Mixed and
+update send one document event at the start and end of each step, then wait
+95 ms. The mock serves a PNG and synthetic report, plan and TODO documents.
+Compare the initial sample with 10 rounds (30 with --long), then another
+10 and 50 seconds of idle time. Delay 0 includes 1.1 s settling and network
+idle. Ordinary polling continues. The script drains requests, clears console
+entries and forces GC. HTTP errors, transport failures other than aborted
+requests, missing fixture reads and wrong send counts fail the run.
+
+JSONL reports cumulative requests, cancellations, errors, document reads and
+socket sends, DOM elements, text length, decoded image count, CDP document,
+node and listener counts and JS heap bytes. Times are per-step wall milliseconds
+(including automation, or synthetic waits for update-only). Check visible
+counts across modes before attributing deltas. A surviving delta at 60 seconds
+does not establish unbounded growth. For local inspection only, append
+`--heap=/new/local/file.heapsnapshot` to capture after the final sample.
+
+The final sample fails at 1,000 or more extra nodes over the initial sample.
+This is a regression threshold for this fixture, well above the tens of nodes
+seen in controls. It is not a general memory budget. For a separate interaction
+check run `node tests/perf/chat-switch/soak.mjs --retention=mixed --interact`.
+This loads history and checks for a loaded responsive avatar, then runs the
+original probe with live events every 150 ms. Inspect typed and selections
+for focus, equality and anchor identity. Do not mix this row into GC results.
