@@ -1,9 +1,11 @@
+import { retention } from "./retention.mjs";
 import { chromium } from "@playwright/test";
 import { buildFixture, startMock, CO } from "./mock-api.mjs";
 import path from "node:path";
 // Run against a local Vite build only. See README for the comparison protocol.
 import { readFileSync, writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
+const mode = process.argv.find(arg => arg.startsWith("--retention="))?.split("=")[1];
 const probe = readFileSync(new URL("./probe.js", import.meta.url), "utf8");
 const quiet = process.argv.includes("--quiet");
 const switching = process.argv.includes("--between");
@@ -68,9 +70,12 @@ try {
   });
   const origin = "http://127.0.0.1:" + mock.port;
   let logs = 0;
+  const experiment = mode && retention(ctx, mode, CO);
   await ctx.route("**/*", (route) => {
     const u = new URL(route.request().url());
     if (u.origin !== origin) return route.abort();
+    const response = experiment?.respond(route, u);
+    if (response) return response;
     if (u.pathname.endsWith("/comments") && u.searchParams.has("after")) {
       const rows = chat.comments;
       const end = rows.findIndex((c) => c.id === u.searchParams.get("after"));
@@ -125,7 +130,7 @@ try {
   async function open() {
     const p = await ctx.newPage();
     p.setDefaultTimeout(12000);
-    await p.addInitScript("window.measure=" + probe);
+    if (!experiment) await p.addInitScript("window.measure=" + probe);
     await p.goto(origin + "/HOM/chats/alpha/2");
     await label(p, para).waitFor();
     const c = await ctx.newCDPSession(p);
@@ -265,40 +270,54 @@ try {
     );
   }
   const p = await open();
-  let fresh = await open();
-  if (!quiet) timer = setInterval(tick, 150);
-  for (let n = 0; n <= (quiet || switching ? 10 : 50); n++) {
-    if (n) {
+  if (experiment && process.argv.includes("--interact")) {
+    await history(p);
+    const loaded = await p.evaluate(() => Array.from(
+      document.querySelectorAll('[data-testid="task-chat-agent-avatar"] img'),
+    ).filter(img => img.naturalWidth && img.srcset.includes("2x")).length);
+    if (!loaded) throw Error("No loaded responsive Chat avatar");
+    console.error("loaded responsive avatars", loaded);
+    await p.evaluate("window.measure=" + probe);
+    timer = setInterval(tick, 150);
+    await sample(p, 0, "original", true);
+  } else if (experiment) {
+    await experiment.run(p, switchTo, () => { tick(); return id; });
+  } else {
+    let fresh = await open();
+    if (!quiet) timer = setInterval(tick, 150);
+    for (let n = 0; n <= (quiet || switching ? 10 : 50); n++) {
+      if (n) {
+        await switchTo(p, 1);
+        await switchTo(p, 2);
+      }
+      if (![0, 10, 50].includes(n)) continue;
+      if (n) {
+        await fresh.close();
+        fresh = await open();
+      }
+      for (const page of [p, fresh]) {
+        await page.bringToFront();
+        await history(page);
+        if (!quiet && !switching)
+          await sample(page, n, page === p ? "original" : "fresh", true);
+        clearInterval(timer);
+        await sample(page, n, page === p ? "original" : "fresh", false);
+        if (!quiet) timer = setInterval(tick, 150);
+      }
+      await p.bringToFront();
       await switchTo(p, 1);
+      if (switching) clearInterval(timer);
+      await sample(p, n, "short", !quiet && !switching);
+      if (switching) timer = setInterval(tick, 150);
       await switchTo(p, 2);
+      console.error(
+        "checkpoint",
+        n,
+        await p.evaluate(() =>
+          Math.max(0, ...measure.stats.long.map((e) => e[1])),
+        ),
+      );
     }
-    if (![0, 10, 50].includes(n)) continue;
-    if (n) {
-      await fresh.close();
-      fresh = await open();
-    }
-    for (const page of [p, fresh]) {
-      await page.bringToFront();
-      await history(page);
-      if (!quiet && !switching)
-        await sample(page, n, page === p ? "original" : "fresh", true);
-      clearInterval(timer);
-      await sample(page, n, page === p ? "original" : "fresh", false);
-      if (!quiet) timer = setInterval(tick, 150);
-    }
-    await p.bringToFront();
-    await switchTo(p, 1);
-    if (switching) clearInterval(timer);
-    await sample(p, n, "short", !quiet && !switching);
-    if (switching) timer = setInterval(tick, 150);
-    await switchTo(p, 2);
-    console.error(
-      "checkpoint",
-      n,
-      await p.evaluate(() =>
-        Math.max(0, ...measure.stats.long.map((e) => e[1])),
-      ),
-    );
   }
   if (heap) {
     const chunks = [];
