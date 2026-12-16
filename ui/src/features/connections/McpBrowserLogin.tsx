@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { hasMcpBrowserLogin, type McpBrowserLoginResult, type ToolConnection } from "@paperclipai/shared";
+import { ANALYTICS_NO_CAPTURE_CLASS } from "@/lib/analytics/privacy";
 import { toolsApi } from "@/api/tools";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -56,7 +57,7 @@ export function McpBrowserLogin({ connection, canConfigure }: { connection: Tool
       if (generation === attempt.current) setError(cause instanceof Error ? cause.message : "無法開啟登入，請重試。");
     } finally { if (generation === attempt.current) setBusy(false); }
   };
-  return <section className="space-y-3" aria-label="帳號登入">
+  return <section className={`space-y-3 ${ANALYTICS_NO_CAPTURE_CLASS}`} aria-label="帳號登入">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="space-y-1">
         <h3 className="text-sm font-medium">帳號登入</h3>
@@ -70,7 +71,7 @@ export function McpBrowserLogin({ connection, canConfigure }: { connection: Tool
     </div>
     {status.error && <p role="alert" className="text-sm text-destructive">{status.error.message}</p>}
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className={`max-w-lg ${ANALYTICS_NO_CAPTURE_CLASS}`}>
         <DialogHeader>
           <DialogTitle>{connection.name} 帳號登入</DialogTitle>
           <DialogDescription>{loggedIn ? "已確認登入成功，可以關閉此視窗。" : ticket?.mode === "qr" ? "使用連線服務的手機 App 掃描 QR Code，並在手機上確認登入。" : "請在開啟的瀏覽器視窗完成官方網站登入。"}</DialogDescription>

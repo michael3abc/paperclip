@@ -85,7 +85,7 @@ const WORK_CONTENT_SURFACES: Array<{ file: string; content: string }> = [
   { file: "components/FileViewerSheet.tsx", content: "{lines.map(" },
 ];
 
-const MASKED_SURFACES: Array<{ file: string; content: string }> = [
+const MASKED_SURFACES: Array<{ file: string; content: string; location?: string }> = [
   // The server strips hyphens and underscores from this text and cuts it at
   // 280 characters, so the board cannot find a credential in it.
   { file: "components/artifacts/ArtifactCard.tsx", content: "{preview}" },
@@ -120,8 +120,8 @@ const MASKED_SURFACES: Array<{ file: string; content: string }> = [
   { file: "pages/apps/ComposioAppManager.tsx", content: "“{connection.name}”" },
   { file: "pages/apps/TailscaleConnector.tsx", content: "{connected.map(connection => connection.name)" },
   { file: "pages/apps/TailscaleConnector.tsx", content: "{connection.name}</p>" },
-  { file: "pages/apps/TailscaleConnector.tsx", content: "<span className={ANALYTICS_MASK_CLASS}>{connection.name}</span></Button>\n" },
-  { file: "pages/apps/TailscaleConnector.tsx", content: "<span className={ANALYTICS_MASK_CLASS}>{connection.name}</span></Button>}" },
+  { file: "pages/apps/TailscaleConnector.tsx", location: "Disconnect", content: "<span className={ANALYTICS_MASK_CLASS}>{connection.name}</span></Button>\n" },
+  { file: "pages/apps/TailscaleConnector.tsx", location: "Reconnect", content: "<span className={ANALYTICS_MASK_CLASS}>{connection.name}</span></Button>}" },
   { file: "pages/apps/ArcadeDiscoverySetup.tsx", content: "“{connection.name}”" },
   { file: "pages/apps/ExecutorManagementSetup.tsx", content: "“{connection.name}”" },
   { file: "pages/apps/AggregatorConnectDialog.tsx", content: "{existing.map(" },
@@ -558,7 +558,8 @@ describe("session replay text masking", () => {
     expect(replayLeaks("Completed")).toEqual({ rendered: true, recorded: true });
   });
 
-  it.each(MASKED_SURFACES)("keeps the source mask on $content in $file", ({ file, content }) => {
+  it.each(MASKED_SURFACES.map(row => ({ ...row, surface: row.location ?? row.content })))(
+    "keeps the source mask on $surface in $file", ({ file, content }) => {
     const source = readFileSync(join(UI_SRC, file), "utf8");
     const index = source.indexOf(content);
     expect(index, `content not found in ${file}`).toBeGreaterThanOrEqual(0);
