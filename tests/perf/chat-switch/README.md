@@ -139,3 +139,62 @@ and 390×1050 (`narrow`) with the newly opened Alpha/2 tab at 1440×1050
 with its ordinary shorter answers and the same final selection targets.
 Narrow Chromium tests responsive layout only. The original tab has one
 additional open interval, so this comparison cannot exclude long-session effects.
+
+### HOM-1566 desktop soak
+
+From the repo root with the production UI built as above, run sequentially on
+an idle host. Keep stderr alongside JSONL for the history and checkpoint checks.
+
+```sh
+node tests/perf/chat-switch/soak.mjs > live.jsonl 2> live.log
+node tests/perf/chat-switch/soak.mjs --quiet > quiet.jsonl 2> quiet.log
+node tests/perf/chat-switch/soak.mjs --between > between.jsonl 2> between.log
+node tests/perf/chat-switch/summarize.mjs < live.jsonl
+node tests/perf/chat-switch/summarize.mjs < quiet.jsonl
+```
+
+One Chromium, two pages in one context, 1440×1050, normal CPU speed, no added
+network latency. Background throttling switches are disabled. Each numbered
+cycle clicks Chat 1 then Chat 2 on the original page and checks both the URL
+and the rendered reply. Each checkpoint also makes a control trip to Chat 1.
+The second page is replaced at 10 and 50. Both pages scroll up through 24
+recent plus 50 and 10 older comments (markers 10 and 2), then back to the
+same table. Cached history may already contain both markers. The diagnostic
+throws on missing markers. The short control has the same fixture count with
+short bodies and no added Bridge transcript. It is contextual, not a
+single-variable comparison.
+
+During replay each mock socket gets a document update every 150 ms. Compare
+live and stopped rows on the same page, then compare with the independent
+quiet run through cycle 10. The --between run repeats the quiet schedule but
+replays updates outside sample windows. Compare cumulative start IDs to check
+traffic between samples. Sent counts are socket sends across both pages,
+requests are mock HTTP activity including unrelated and in-flight reads.
+The active window includes real pointer drags, a 350 ms retention check,
+15 key presses, and a wheel gesture. Selection reports retained lengths with
+the same anchor node. Queue and second-frame times are measured from event
+timestamp to capture and to the second animation callback. Processing and
+estimated presentation use Event Timing (only reported events ≥16 ms,
+rounded duration). Triples give p50/p95/max in ms by nearest rank. With 15
+keys p95 equals max. A callback is only a proxy for presentation. Sequential
+automation cannot sample inputs while waiting on a previous command.
+
+DOM counts live elements. Nodes, listeners and JS heap are CDP counters after
+clearing the draft, returning to the bottom and forcing GC outside timing.
+TaskDuration and ScriptDuration are cumulative seconds per page. Stderr
+checkpoint maxima cover the original page's last 2,000 long tasks including
+navigation. Check visible, hidden, scroll and host one-minute load in JSONL.
+A heap investigation can add `--heap=/new/local/file.heapsnapshot` to the
+synthetic run only. Keep snapshots local and discard after inspection.
+
+For local timing alone, review probe.js and evaluate its IIFE once in the
+foreground Chromium DevTools console, assigning the result to
+`const sample = ...`. Reproduce a drag and typing, then evaluate
+`sample.stop()` to disconnect. Compare an affected tab with a fresh tab.
+The probe keeps up to 2,000 entries per series in memory without text, keys,
+URLs, targets or network calls. Events contain type, timestamp, queue and
+second-frame delay. Timing rows contain type, timestamp, queue, processing
+and estimated presentation. Long tasks contain start and duration. Compare
+overlapping timestamps. High queue suggests work before dispatch, high
+processing points to handlers and high residual time warrants checking
+rendering. Discard hidden intervals. Do not share console dumps or profiles.
