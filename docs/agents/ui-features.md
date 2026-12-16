@@ -541,6 +541,14 @@ user removes its chip. The upload is aborted after 30 seconds without byte
 progress or 120 seconds waiting for the response after sending the body. A
 `413` displays the file size and the upload path's size-limit error.
 
+## Narrow Chat input (HOM-1565)
+
+While typing with a hardware keyboard, scroll back through the thread without
+losing the caret. The focused editor and bottom navigation stay visible.
+Click outside the editor to resume reading with auto-hide. Scroll toward the
+latest message to reveal the composer again without focusing it. An open soft
+keyboard continues to keep the composer visible.
+
 ## Agent Chat switching (HOM-889)
 
 The already-loaded personal agent-chat list feeds the existing recent-task warmup.

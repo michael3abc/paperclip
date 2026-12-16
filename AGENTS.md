@@ -327,6 +327,10 @@ include routine agent IDs and the dashboard routine filter; see `doc/PRODUCT.md`
 
 ## 9. UI Expectations
 
+HOM-1565: scrolling a narrow Chat with its editor focused keeps the composer
+and navigation visible even without a soft keyboard. Resume ordinary scroll
+tracking after blur without restoring focus. See `docs/agents/ui-features.md`.
+
 The Bridge main Chat model picker refreshes expired catalogs on open. Exact options
 take precedence. Hidden Codex selectors use only complete `collapsedMembers` records
 that match their saved qualified ID and the current host and provider. Effort and tier

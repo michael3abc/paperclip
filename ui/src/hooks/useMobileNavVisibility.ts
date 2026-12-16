@@ -99,10 +99,17 @@ export function useMobileNavVisibility(enabled: boolean, pathname: string): bool
         if (!target?.isConnected) return;
         const { top, max } = threadBounds(target);
         let tracker = threadTrackers.get(target);
-        if (!tracker) {
+        const editor = document.activeElement;
+        const editing = editor?.matches('[contenteditable="true"], textarea, input') &&
+          editor.closest('[data-testid="task-chat-composer-dock"]')
+            ?.closest('[data-testid="task-chat-thread"]')?.contains(target);
+        if (!tracker || editing) {
           // The first event only establishes a baseline; it is never a swipe.
           tracker = new MobileNavScrollTracker(options, top, max);
           threadTrackers.set(target, tracker);
+          // Hardware keyboards do not resize the viewport. Discard scroll
+          // distance while editing so it cannot trigger a collapse after blur.
+          if (editing) apply(true);
           return;
         }
         const next = tracker.update(top, max);
