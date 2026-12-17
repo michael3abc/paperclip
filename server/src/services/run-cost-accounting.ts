@@ -20,7 +20,8 @@ import { priceAnthropicReceipt } from "./anthropic-pricing.js";
 import { priceCompassReceipt } from "./compass-pricing.js";
 import { priceCodexReceipt } from "./codex-pricing.js";
 import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
-import { lostReceiptContext, replayUsageReceipts, indexPendingUsageReceipts, readPendingRunUsageReceipts, persistUsageReceiptInTransaction, reconcileLateRunUsageReceiptInTransaction, type UsageReceiptIndex } from "./usage-receipts.js";
+import { resolveReceiptPricingContext } from "./receipt-pricing-context.js";
+import { replayUsageReceipts, indexPendingUsageReceipts, readPendingRunUsageReceipts, persistUsageReceiptInTransaction, reconcileLateRunUsageReceiptInTransaction, type UsageReceiptIndex } from "./usage-receipts.js";
 import { crashPoint } from "@paperclipai/shared/crash-points";
 
 const terminalStatuses = ["succeeded", "failed", "timed_out", "cancelled", "interrupted"];
@@ -228,7 +229,7 @@ function withClosureTimeoutEvidence(provenance: Record<string, unknown>, timedOu
  * the rate card as an estimate marked as a lower bound, instead of leaving
  * known numbers unpriced. Zero observed tokens stay unpriced: unknown is never
  * presented as zero cost. */
-function estimateLostReceipt(usage: Record<string, unknown>, pricingContext: NonNullable<ReturnType<typeof lostReceiptContext>>) {
+function estimateLostReceipt(usage: Record<string, unknown>, pricingContext: NonNullable<ReturnType<typeof resolveReceiptPricingContext>>) {
   const count = (key: string) => amount(usage[key]);
   const inputTokens = count("inputTokens") ?? 0, outputTokens = count("outputTokens") ?? 0;
   const cachedInputTokens = count("cachedInputTokens"), cacheWriteTokens = count("cacheWriteTokens");
@@ -374,9 +375,8 @@ export async function accountRunCost(db: Db, runId: string, hooks: BudgetService
       } catch { /* An unreadable projection proves nothing; keep the reported cost. */ }
     }
     const knownCostUsd = observedCostUsd ?? reportedCostUsd;
-    const needsEstimate = receiptUnavailable && knownCostUsd === null;
-    const context = needsEstimate ? lostReceiptContext(usage) : undefined;
-    const lostReceiptEstimate = context ? estimateLostReceipt(usage, context) : null;
+    const context = knownCostUsd === null ? resolveReceiptPricingContext(usage) : undefined;
+    const lostReceiptEstimate = receiptUnavailable && context ? estimateLostReceipt(usage, context) : null;
     // Invalid evidence must also exclude a standard short-context report reference.
     const unpricedEvidence = context === null
       ? { source: "unknown", serviceTier: "unknown", evidence: "Invalid or conflicting receipt pricing tiers" }

@@ -1,3 +1,4 @@
+import { pricingContextSchema, resolveReceiptPricingContext } from "./receipt-pricing-context.js";
 import { beginIdleTrackedWork } from "./task-admission.js";
 import { priceAnthropicReceipt } from "./anthropic-pricing.js";
 import { priceCodexReceipt } from "./codex-pricing.js";
@@ -28,21 +29,6 @@ import { crashPoint } from "@paperclipai/shared/crash-points";
 const token = z.number().int().nonnegative().max(2_147_483_647);
 const price = z.number().finite().nonnegative().nullable().optional();
 const usage = z.object({ inputTokens: token, outputTokens: token, cachedInputTokens: token.optional(), cacheWriteTokens: token.optional(), cacheWrite1hTokens: token.optional() });
-const pricingContextSchema = z.object({ serviceTier: z.string().max(50).optional(), contextTier: z.enum(["short", "long"]).optional() });
-
-// Resolve only the current checkpoint. Null means unsafe evidence, {} means no tiers.
-export function lostReceiptContext(usage: Record<string, unknown>) {
-  const context = pricingContextSchema.strict().safeParse(usage.pricingContext ?? {});
-  const provenance = pricingProvenanceSchema.safeParse(usage.pricingProvenance ?? {});
-  if (!context.success || !provenance.success) return null;
-  const { serviceTier, contextTier } = provenance.data;
-  const explicit = context.data;
-  const rate = (tier: string) => tier === "priority" ? "fast" : tier === "default" ? "standard" : tier;
-  if (explicit.serviceTier === "" || serviceTier === ""
-    || (explicit.serviceTier && serviceTier && rate(explicit.serviceTier) !== rate(serviceTier))
-    || (explicit.contextTier && contextTier && explicit.contextTier !== contextTier)) return null;
-  return { serviceTier: explicit.serviceTier ?? serviceTier, contextTier: explicit.contextTier ?? contextTier };
-}
 
 const checkpointSchema = z.object({
   attemptId: z.string().uuid().optional(), usage: usage.optional(),
@@ -691,8 +677,14 @@ export async function createRunUsageRecorder(db: Db, input: { companyId: string;
     const attempt = parsed.attemptId ?? currentAttempt;
     if (!attempts.has(attempt)) currentAttempt = attempt;
     const previous = attempts.get(attempt);
-    const priced = priceCompassReceipt(priceAnthropicReceipt(priceCodexReceipt({ ...parsed, usage: parsed.usage ?? previous?.usage,
-      complete: parsed.complete && !(previous?.usage && !parsed.usage) })));
+    const checkpoint = { ...parsed, usage: parsed.usage ?? previous?.usage,
+      complete: parsed.complete && !(previous?.usage && !parsed.usage) };
+    // Price a copy only. The journal keeps the context supplied by the producer.
+    const context = checkpoint.complete ? resolveReceiptPricingContext(checkpoint) : null;
+    const priced = context === null ? checkpoint : priceCompassReceipt(priceAnthropicReceipt(priceCodexReceipt({
+      ...checkpoint, pricingContext: context,
+    })));
+    priced.pricingContext = parsed.pricingContext;
     priced.pricingProvenance ??= {
       source: priced.costUsd != null || priced.costUsdExact != null || priced.cacheAdjustedCostUsd != null ? "provider_reported" : "unknown",
       version: "accounting-receipt/v1",

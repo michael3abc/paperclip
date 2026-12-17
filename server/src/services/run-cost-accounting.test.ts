@@ -304,6 +304,60 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(run.usageJson?.accountingReceiptUnavailable === true).toBe(!complete);
   });
 
+  it("validates Astra tiers before recorder estimates reach settlement and reports", async () => {
+    const companyId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Recorder", issuePrefix: "REC" });
+    const fast = { serviceTier: "fast", contextTier: "long" } as const;
+    const standard = { serviceTier: "standard", contextTier: "short" } as const;
+    const snapshot = async () => ({
+      booked: await db.select().from(costEvents).where(eq(costEvents.costStatus, "estimated")).orderBy(costEvents.id),
+      spend: await db.select({ cents: companies.spentMonthlyCents }).from(companies).where(eq(companies.id, companyId)),
+      reservations: await db.select().from(budgetReservations),
+    });
+    for (const biller of ["compass", "openai"]) {
+      const model = biller === "compass" ? "compass-6.3-astra" : "gpt-6.3-astra";
+      const cases = [
+        ["provenance", undefined, fast, false, 3200],
+        ["split", { serviceTier: "fast" }, { contextTier: "long" }, false, 3200],
+        ["conflict", fast, standard, false, null],
+        ["reverse", standard, fast, false, null],
+        ["flex", undefined, { serviceTier: "flex" }, false, null],
+        ["ultrafast", undefined, { serviceTier: "ultrafast" }, false, null],
+        ["complete conflict", { serviceTier: "flex" }, standard, true, null],
+        ["complete reverse", standard, fast, true, null],
+      ] as const;
+      let before: Awaited<ReturnType<typeof snapshot>> | undefined;
+      for (const [kind, pricingContext, tiers, complete, cents] of cases) {
+        const owner = await stoppedLegacy(companyId);
+        const recorder = await createRunUsageRecorder(db, { companyId, runId: owner.runId, adapterType: "codex_local" }, directory);
+        await recorder.capture({ complete, provider: "openai", biller, model, billingType: "metered_api",
+          usageBasis: "per_run", pricingContext, pricingProvenance: { source: "unknown", ...tiers },
+          usage: { inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 0 } });
+        const [run] = await db.update(heartbeatRuns).set({ legacyProcessSettlement: owner.proof })
+          .where(eq(heartbeatRuns.id, owner.runId)).returning();
+        expect(run.usageJson?.budgetExposure, kind).toMatchObject({ costCents: cents === null ? null : "3200.0000000" });
+        expect(run.usageJson?.pricingProvenance).toMatchObject(tiers);
+        expect(run.usageJson?.pricingContext).toEqual(pricingContext ?? null);
+        expect(await accountRunCost(db, owner.runId, {}, new Map())).toBe(true);
+        await accountRunCost(db, owner.runId, {}, new Map());
+        const events = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+        expect(events, kind).toMatchObject([{ costStatus: cents ? "estimated" : "unpriced", costCents: cents ?? 0 }]);
+        if (cents) {
+          expect(events[0].pricingProvenance).toMatchObject(fast);
+          expect(events[0].pricingProvenance?.evidence).toContain("lower bound");
+        }
+        if (kind === "split") before = await snapshot();
+      }
+      const after = await snapshot();
+      expect(after.booked).toEqual(before!.booked);
+      expect(after.spend).toEqual(before!.spend);
+      expect(after.reservations).toEqual(expect.arrayContaining(before!.reservations));
+      expect((await costService(db).byProvider(companyId)).find(row => row.model === model)).toMatchObject({
+        eventCount: 8, estimatedEventCount: 2, unpricedEventCount: 6, costCents: 6400, referenceUsage: null,
+      });
+    }
+  });
+
   it("settles Astra checkpoints across receipt formats without changing booked spend", async () => {
     const companyId = randomUUID();
     await db.insert(companies).values({ id: companyId, name: "Astra", issuePrefix: "ASTRA" });

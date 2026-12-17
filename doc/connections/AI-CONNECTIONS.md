@@ -1052,7 +1052,7 @@ Only unpriced, zero-cost `metered_api` events billed by `compass` for exact
 `compass-6.3-astra` with positive usage and no conflicting tier or amount qualify.
 The run projection retains explicit service and context tiers in pricing provenance
 even when a checkpoint cannot be priced. Settlement and cost events use those tiers.
-For missing final prices, explicit `pricingContext` fields take precedence.
+Before live or final rate-card estimates, explicit `pricingContext` fields take precedence.
 Only the same checkpoint's validated `pricingProvenance` can supply missing tiers.
 Malformed or contradictory evidence excludes both estimates. A new checkpoint
 clears omitted tiers, while ordinary metadata updates keep the accepted projection.
