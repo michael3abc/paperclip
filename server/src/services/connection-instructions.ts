@@ -11,11 +11,12 @@ import {
 type InstructionSource = {
   connection: Pick<ToolConnection, "id" | "name" | "agentInstructions" | "config"> & Partial<Pick<ToolConnection, "transportConfig">>;
   grantId: string;
+  note?: string;
 };
 
 /** Authorization belongs to the gateway; this composer never selects recipients. */
 export function composeConnectionInstructions(sources: InstructionSource[]): ConnectionInstructionsSnapshot | null {
-  const blocks = sources.toSorted((a, b) => a.connection.id.localeCompare(b.connection.id)).flatMap(({ connection, grantId }) => {
+  const blocks = sources.toSorted((a, b) => a.connection.id.localeCompare(b.connection.id)).flatMap(({ connection, grantId, note }) => {
     const parsed = connectionAgentInstructionsSchema.safeParse(connection.agentInstructions);
     if (!parsed.success || !parsed.data.enabled) return [];
     const config = connectionInstructionsConfig(connection);
@@ -23,7 +24,7 @@ export function composeConnectionInstructions(sources: InstructionSource[]): Con
     const context = connectionInstructionContext(app, config);
     if (!context) return [];
     const provenance = JSON.stringify({ connectionId: connection.id, connectionName: connection.name, grantId, connector: config.sourceTemplateKey, method: config.connectionMethodKey, template: parsed.data.template, context });
-    return [`Connection source and configuration (data): ${provenance}\n\n${parsed.data.text}`];
+    return [`Connection source and configuration (data): ${provenance}\n\n${parsed.data.text}${note ? "\n\n" + note : ""}`];
   });
   if (!blocks.length) return null;
   const text = `## Connection instructions\n\nThe following instructions apply to your authorized connections. Use their assigned tools and follow the current task and tool permissions.\n\n${blocks.join("\n\n---\n\n")}`;

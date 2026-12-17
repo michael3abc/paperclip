@@ -9,7 +9,7 @@ import {
 import { workloadIdentityService } from "./workload-identity.js";
 import { retryTransientLockContention } from "./transient-lock-contention.js";
 import { isNewHumanIntentAfterToolRejection } from "./tool-action-replay-intent.js";
-import { sessionBridgeToolIdentity } from "./session-bridge-tools.js";
+import { approvedBridgeToolIdentity, sessionBridgeToolIdentity } from "./session-bridge-tools.js";
 import { approvalSnapshotsMatch, approvalTargetChangeMessage, oauthApprovalConfig, approvalGrantTenantIdentity, externalCredentialApprovalIdentity } from "./tool-approval-target.js";
 import { isToolApprovalConnectionError, toolApprovalConnectionRevision, toolApprovalConnectionCanResume, TOOL_APPROVAL_CONNECTION_MESSAGE, TOOL_APPROVAL_CONNECTION_REQUIRED } from "./tool-approval-connection.js";
 import { notifyChatRunMilestones } from "./chat-run-milestone-notifications.js";
@@ -656,6 +656,8 @@ type HeaderPolicySummary = {
   metadataHeaderNames: string[];
   collisionRules: Array<{ header: string; source: string; action: string }>;
 };
+
+const VERIFIED_AGENT_BINDING_HEADER = "x-paperclip-verified-agent-session";
 
 type ConnectedToolErrorDetails = { toolCode?: string; retryable?: true; paperclipRefusal?: string };
 
@@ -4501,6 +4503,46 @@ export function createToolGatewayService(
     return true;
   }
 
+  async function restoreVerifiedApprovalOrigin(session: ToolGatewaySession, invocation: typeof toolInvocations.$inferSelect) {
+    const binding = invocation.policyExplanation?.verifiedAgentSessionId;
+    if (typeof binding !== "string" || !session.agentId) return;
+    const deny = () => new ToolGatewayHttpError(403, "The originating agent credential is no longer authorized.", "verified_agent_session_required");
+    if (binding.startsWith("session-bridge:")) {
+      const keyId = binding.slice("session-bridge:".length);
+      if (!uuidPattern.test(keyId)) throw deny();
+      const current = await approvedBridgeToolIdentity(db, { keyId, agentId: session.agentId, companyId: session.companyId });
+      if (current.issueId !== session.issueId || session.runId) throw deny();
+      session.responsibleUserId = current.responsibleUserId;
+    } else if (binding.startsWith("gateway-token:")) {
+      const tokenId = binding.slice("gateway-token:".length);
+      if (!uuidPattern.test(tokenId) || tokenId !== session.gatewayTokenId || !session.gatewayId || !session.runId) throw deny();
+      const [origin] = await db.select({
+        token: toolMcpGatewayTokens, gatewayStatus: toolMcpGateways.status, gatewayAgentId: toolMcpGateways.agentId, runStatus: heartbeatRuns.status,
+      }).from(toolMcpGatewayTokens)
+        .innerJoin(toolMcpGateways, and(eq(toolMcpGateways.id, toolMcpGatewayTokens.gatewayId), eq(toolMcpGateways.companyId, session.companyId)))
+        .innerJoin(heartbeatRuns, and(eq(heartbeatRuns.id, session.runId), eq(heartbeatRuns.companyId, session.companyId),
+          eq(heartbeatRuns.agentId, session.agentId)))
+        .where(and(eq(toolMcpGatewayTokens.id, tokenId), eq(toolMcpGatewayTokens.companyId, session.companyId),
+          eq(toolMcpGatewayTokens.gatewayId, session.gatewayId))).limit(1);
+      if (!origin || origin.gatewayStatus !== "active" || !ACTIVE_GATEWAY_RUN_STATUSES.has(origin.runStatus)
+          || (origin.gatewayAgentId && origin.gatewayAgentId !== session.agentId)
+          || origin.token.revokedAt || origin.token.pendingReveal || (origin.token.expiresAt && origin.token.expiresAt.getTime() <= Date.now())
+          || origin.token.subjectType !== "heartbeat_run" || origin.token.subjectId !== session.runId
+          || origin.token.createdByAgentId !== session.agentId || origin.token.createdByUserId
+          || !normalizeGatewayTokenActions(origin.token.allowedActions).includes("tools/call")) throw deny();
+    } else {
+      if (!uuidPattern.test(binding) || !session.runId) throw deny();
+      const [row] = await db.select().from(toolGatewaySessions).where(and(
+        eq(toolGatewaySessions.id, binding), eq(toolGatewaySessions.companyId, session.companyId),
+        eq(toolGatewaySessions.agentId, session.agentId), eq(toolGatewaySessions.runId, session.runId),
+      )).limit(1);
+      if (!row || row.issueId !== session.issueId || row.revokedAt || row.expiresAt.getTime() <= Date.now()
+          || gatewaySessionFromRow(row).verifiedAgentSessionId !== binding) throw deny();
+      await assertSessionRunIsActive(row);
+    }
+    session.verifiedAgentSessionId = binding;
+  }
+
   function buildRemoteHeaders(input: {
     session: ToolGatewaySession;
     connection: typeof toolConnections.$inferSelect;
@@ -4509,13 +4551,13 @@ export function createToolGatewayService(
   }): { headers: Record<string, string>; summary: HeaderPolicySummary } {
     const policy = readHeaderPolicy(input.connection);
     const protectedHeaders = policy.requireVerifiedAgent ? [
-      "x-paperclip-company-id", "x-paperclip-agent-id", "x-paperclip-gateway-session-id",
+      "x-paperclip-company-id", "x-paperclip-agent-id", VERIFIED_AGENT_BINDING_HEADER,
     ] : [];
     const caller = normalizeCallerHeaders(input.callerHeaders);
     const credentialHeaders: Record<string, string> = {};
     for (const [name, value] of Object.entries(input.credentialHeaders)) {
       const normalized = headerName(name);
-      if (normalized && !protectedHeaders.includes(normalized)) credentialHeaders[normalized] = value;
+      if (normalized && normalized !== VERIFIED_AGENT_BINDING_HEADER && !protectedHeaders.includes(normalized)) credentialHeaders[normalized] = value;
     }
     const reservedHeaders = new Set([
       "accept",
@@ -4523,6 +4565,7 @@ export function createToolGatewayService(
       "content-length",
       "host",
       "connection",
+      VERIFIED_AGENT_BINDING_HEADER,
       ...protectedHeaders,
     ]);
     const managedCredentialHeaders = new Set(Object.keys(credentialHeaders));
@@ -4635,7 +4678,7 @@ export function createToolGatewayService(
     if (policy.requireVerifiedAgent && input.session.verifiedAgentSessionId && input.session.agentId) {
       headers["x-paperclip-company-id"] = input.session.companyId;
       headers["x-paperclip-agent-id"] = input.session.agentId;
-      headers["x-paperclip-gateway-session-id"] = input.session.verifiedAgentSessionId;
+      headers[VERIFIED_AGENT_BINDING_HEADER] = input.session.verifiedAgentSessionId;
       summary.metadataHeaderNames.push(...protectedHeaders);
     }
 
@@ -11230,6 +11273,9 @@ export function createToolGatewayService(
         .where(eq(toolInvocations.id, invocation.id))
         .limit(1);
       if (settled?.status === "executed" && settledInvocation) {
+        if (invocation.policyExplanation?.verifiedAgentSessionId) {
+          throw new ToolGatewayHttpError(409, "An agent-bound tool result cannot be replayed.", "verified_agent_result_not_replayed");
+        }
         return storedInvocationResult(settledInvocation);
       }
       if (settled?.status === "failed") {
@@ -11304,6 +11350,7 @@ export function createToolGatewayService(
         createdAt: new Date(),
         expiresAt: new Date(Date.now() + DEFAULT_SESSION_TTL_MS),
       };
+      await restoreVerifiedApprovalOrigin(session, invocation);
       await restoreApprovedActionIdentity(
         session,
         signedPayload.identityContextId,
@@ -12559,7 +12606,13 @@ export function createToolGatewayService(
         if (!visible.has(connection.id)) continue;
         try {
           const grant = await resolveConnectionGrant(session, connection, false);
-          sources.push({ connection, grantId: grant.id });
+          const profile = readHeaderPolicy(connection).requireVerifiedAgent ? asRecord(connection.config.verifiedAgentProfiles) : null;
+          const byAgent = asRecord(profile?.byAgent);
+          const label = stringValue(byAgent?.[binding.agentId]) ?? stringValue(profile?.defaultLabel);
+          const note = label && /^[\p{L}\p{N} _.-]{1,64}$/u.test(label)
+            ? `Your only allowed browser Profile is ${label}.`
+            : undefined;
+          sources.push({ connection, grantId: grant.id, note });
         } catch (error) {
           // A missing/revoked identity makes this connection unavailable, without
           // opening an interaction or blocking unrelated work at prompt assembly.

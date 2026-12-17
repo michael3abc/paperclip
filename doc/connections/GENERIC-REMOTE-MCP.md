@@ -158,13 +158,21 @@ An operator can set `headerPolicy.requireVerifiedAgent` to `true` for a server
 that binds control to the original Agent. The gateway authenticates the active
 run credential or scoped Session Bridge credential and sends
 `X-Paperclip-Company-Id`, `X-Paperclip-Agent-Id` and
-`X-Paperclip-Gateway-Session-Id` from that identity. The connection's grant and
+`X-Paperclip-Verified-Agent-Session` from that identity. The connection's grant and
 tool policies still apply. An upstream stateful session is cached per verified
 credential. Header configuration and call arguments cannot select the identity.
 Catalog discovery can omit these headers. Execution from Apps Test or a detached
-approval without the authenticated original credential returns 403
-`verified_agent_session_required`. Enable this policy only after the consumer
-and its approval workflow are qualified together.
+approval with a missing, inactive or revoked origin returns 403
+`verified_agent_session_required`. An approval preserves the original Agent,
+credential binding and current grant, even when the person who approved differs
+from the Agent who requested the action. Tool results cannot be replayed from a
+previous operation.
+
+For a protected browser connection, `config.verifiedAgentProfiles` can supply
+`defaultLabel` and a `byAgent` object keyed by Agent UUID. Standing instructions
+for authorized Agents show their one effective Profile. Configure these labels
+from the same mapping used by the browser gateway. The gateway independently
+enforces the assigned Profile.
 
 ## How sign-in gets a client
 

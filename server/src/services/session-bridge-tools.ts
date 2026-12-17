@@ -9,6 +9,18 @@ import type { ToolGatewaySession } from "./tool-gateway.js";
 export async function sessionBridgeToolIdentity(db: Db, token: string): Promise<ToolGatewaySession> {
   const [key] = await db.select().from(agentApiKeys).where(and(
     eq(agentApiKeys.keyHash, createHash("sha256").update(token).digest("hex")), isNull(agentApiKeys.revokedAt)));
+  return verifySessionBridgeToolIdentity(db, key);
+}
+
+/** Internal only. The claimed approval provides a persisted origin binding. */
+export async function approvedBridgeToolIdentity(db: Db, binding: { keyId: string; companyId: string; agentId: string }) {
+  const [key] = await db.select().from(agentApiKeys).where(and(
+    eq(agentApiKeys.id, binding.keyId), eq(agentApiKeys.companyId, binding.companyId),
+    eq(agentApiKeys.agentId, binding.agentId), isNull(agentApiKeys.revokedAt)));
+  return verifySessionBridgeToolIdentity(db, key);
+}
+
+async function verifySessionBridgeToolIdentity(db: Db, key: typeof agentApiKeys.$inferSelect | undefined): Promise<ToolGatewaySession> {
   const scope = key?.scopeConfig;
   if (!key || scope?.kind !== "session_bridge" || !scope.allowAssignedTools || !key.responsibleUserId)
     throw forbidden("Assigned connector access is not authorized");

@@ -312,8 +312,11 @@ For remote MCP connections with `headerPolicy.requireVerifiedAgent`, emit
 the company, agent and gateway-session headers only from authenticated Agent
 run or scoped Bridge credentials. Reserve these names against header
 configuration and caller input. Scope the upstream session cache to the
-verified credential, and keep Apps Test and detached execution from selecting
-an Agent identity. See `doc/connections/GENERIC-REMOTE-MCP.md`.
+verified credential, and keep Apps Test from selecting an Agent identity. An
+approved action rechecks the exact saved credential and run or Bridge scope
+before dispatch. Authorized standing instructions can add the per-Agent
+Profile from the configured connection mapping. See
+`doc/connections/GENERIC-REMOTE-MCP.md`.
 
 Native execution-review commit and released-lock finalization use the saved
 accepted outcome via `nativeEffectiveTerminal`, preserving the raw terminal for

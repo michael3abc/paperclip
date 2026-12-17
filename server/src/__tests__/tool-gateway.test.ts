@@ -3854,6 +3854,7 @@ rl.on("line", (line) => {
       expect(fakeRequest.headers["x-paperclip-agent-id"]).toBe(agent.id);
       expect(fakeRequest.headers["x-paperclip-issue-id"]).toBe(issue.id);
       expect(fakeRequest.headers["x-paperclip-tool-gateway-token"]).toBeUndefined();
+      expect(fakeRequest.headers["x-paperclip-verified-agent-session"]).toBeUndefined();
       expect(fakeRequest.headers["x-unlisted-header"]).toBeUndefined();
       return {
         body: {
@@ -3894,7 +3895,10 @@ rl.on("line", (line) => {
                 allowedHeaders: ["x-client-request-id", "authorization", "x-paperclip-tool-gateway-token"],
                 allowManagedCredentialOverride: true,
               },
-              staticHeaders: [{ name: "x-static-mode", value: "canary" }],
+              staticHeaders: [
+                { name: "x-static-mode", value: "canary" },
+                { name: "x-paperclip-verified-agent-session", value: "must-not-dispatch" },
+              ],
               metadata: { forward: ["agent_id", "issue_id"] },
             },
           },
@@ -3972,7 +3976,7 @@ rl.on("line", (line) => {
             staticHeaders: {
               "x-paperclip-company-id": "forged-company",
               "x-paperclip-agent-id": "forged-agent",
-              "x-paperclip-gateway-session-id": "forged-session",
+              "x-paperclip-verified-agent-session": "forged-session",
             },
             passthrough: { allowedHeaders: ["x-paperclip-agent-id"] },
           },
@@ -4001,7 +4005,7 @@ rl.on("line", (line) => {
       expect(fake.requests[0]!.headers).toMatchObject({
         "x-paperclip-company-id": company.id,
         "x-paperclip-agent-id": agent.id,
-        "x-paperclip-gateway-session-id": verified.id,
+        "x-paperclip-verified-agent-session": verified.id,
       });
       await db.update(agents).set({ status: "paused" }).where(eq(agents.id, agent.id));
       await expect(gateway.executeTool({ sessionToken: verified.token, tool: tool.name, parameters: {} }))
@@ -4012,111 +4016,139 @@ rl.on("line", (line) => {
     }
   });
 
+  it.each([false, true])("rechecks the verified original credential when approving an agent action (revoked: %s)", async revoked => {
+    const company = await createCompany(db);
+    const agent = await createAgent(db, company.id);
+    const { run } = await createIssueAndRun(db, company.id, agent.id);
+    const remote = await startFakeRemoteMcpServer(request => ({
+      body: { jsonrpc: "2.0", id: request.body?.id, result: { content: [{ type: "text", text: "approved protected action" }] } },
+    }));
+    try {
+      const fixture = await createRemoteMcpTool(db, company.id, {
+        applicationKey: "binding-approval", toolName: "fixture_write", url: remote.url,
+        connectionConfig: { headerPolicy: { requireVerifiedAgent: true },
+          verifiedAgentProfiles: { defaultLabel: "林心元", byAgent: { [agent.id]: "suo" } } },
+      });
+      await db.update(toolConnections).set({
+        agentInstructions: { enabled: true, text: "Use the approved profile." },
+      }).where(eq(toolConnections.id, fixture.connection.id));
+      await allowAllToolsForAgent(db, company.id, agent.id);
+      const gateway = createTestToolGatewayService(db);
+      const context = { companyId: company.id, agentId: agent.id, runId: run.id };
+      const session = await gateway.createSession({ ...context, actorType: "agent", actorId: agent.id });
+      const tool = (await gateway.listToolsForSession(session.token)).find(row => row.connectionId === fixture.connection.id)!;
+      await db.insert(toolPolicies).values({
+        companyId: company.id, name: "Review protected fixture calls", policyType: "require_approval", selectors: { toolName: tool.name },
+      });
+      const instructions = await gateway.resolveConnectionInstructionsForRun(context);
+      expect(instructions?.text).toContain("Your only allowed browser Profile is suo.");
+      expect(instructions?.text).not.toContain("林心元");
+      await expect(gateway.executeTool({ sessionToken: session.token, tool: tool.name, parameters: { key: "owned" } }))
+        .rejects.toMatchObject({ status: 409, reasonCode: "approval_required" });
+      const [action] = await db.select().from(toolActionRequests).where(eq(toolActionRequests.companyId, company.id));
+      if (revoked) await db.update(toolGatewaySessions).set({ revokedAt: new Date() }).where(eq(toolGatewaySessions.id, session.id));
+      await gateway.approveActionRequest({ companyId: company.id, actionRequestId: action!.id, actor: { userId: "board" } });
+      const [settled] = await db.select().from(toolActionRequests).where(eq(toolActionRequests.id, action!.id));
+      expect(settled?.status).toBe(revoked ? "failed" : "executed");
+      expect(remote.requests).toHaveLength(revoked ? 0 : 1);
+      if (!revoked) expect(remote.requests[0]?.headers["x-paperclip-verified-agent-session"]).toBe(session.id);
+    } finally {
+      await remote.close();
+    }
+  });
+
   it.skipIf(!process.env.TINY11_CHROME_FIXTURE)(
-    "uses five verified agents through the Paperclip call route and one real Chrome fixture",
+    "uses five verified agents through both gateways and one real Chrome fixture",
     async ({ onTestFinished }) => {
       const modulePath = process.env.TINY11_CHROME_FIXTURE!;
-      const { startProfileFixture, profiles, marker } = await import(/* @vite-ignore */ modulePath);
-      const fixture = await startProfileFixture();
-      onTestFinished(() => fixture.stop());
+      const { startGatewayFixture, PROFILE_TOOLS, marker } = await import(/* @vite-ignore */ modulePath);
       const company = await createCompany(db);
-      const browserSessions = new Map<string, { agent: string; browser: ReturnType<typeof fixture.scoped> }>();
-      const mappedProfiles = new Map<string, number>();
-      const remote = await startFakeRemoteMcpServer(async ({ headers, body }) => {
-        try {
-          const agent = headers["x-paperclip-agent-id"] as string;
-          const binding = headers["x-paperclip-gateway-session-id"] as string;
-          const profile = mappedProfiles.get(agent);
-          if (headers["x-paperclip-company-id"] !== company.id || !binding || profile === undefined) {
-            return { status: 403 };
-          }
-          const existing = browserSessions.get(binding);
-          if (existing && existing.agent !== agent) return { status: 403 };
-          const session = existing ?? { agent, browser: fixture.scoped(profiles[profile]) };
-          browserSessions.set(binding, session);
-          const invocation = body?.params as { arguments: { name: string; args: unknown } };
-          const { name, args } = invocation.arguments;
-          const result = await session.browser.call(name, args);
-          return { body: { jsonrpc: "2.0", id: body?.id, result: { content: [{ type: "text", text: JSON.stringify(result) }] } } };
-        } catch {
-          return { body: { jsonrpc: "2.0", id: body?.id, result: { isError: true, content: [{ type: "text", text: "Fixture call denied" }] } } };
-        }
+      const identities = await Promise.all([0, 0, 1, 1, 1].map(async expectedProfile =>
+        ({ agent: await createAgent(db, company.id), expectedProfile })));
+      const tiny11Token = "tiny11-owned-fixture-" + randomUUID();
+      const fixture = await startGatewayFixture({
+        companyId: company.id, suoAgents: identities.slice(0, 2).map(({ agent }) => agent.id), token: tiny11Token,
       });
-      try {
-        const remoteTool = await createRemoteMcpTool(db, company.id, {
-          applicationKey: "tiny11-profile-fixture", toolName: "fixture_control", url: remote.url,
-          connectionConfig: { headerPolicy: { requireVerifiedAgent: true } },
+      onTestFinished(() => fixture.stop());
+      const secret = await secretService(db).create(company.id, {
+        name: "Isolated Tiny11 bearer", key: "tiny11_fixture_bearer", provider: "local_encrypted", value: tiny11Token,
+      });
+      const { connection, catalogEntry } = await createRemoteMcpTool(db, company.id, {
+        applicationKey: "tiny11-profile-fixture", toolName: "browser_tabs", url: fixture.url,
+        connectionConfig: { mcpSessionRequired: true, headerPolicy: { requireVerifiedAgent: true } },
+        credentialRefs: [{ name: "authorization", secretId: secret.id, placement: "header", key: "Authorization", prefix: "Bearer " }],
+        credentialSecretRefs: [{ secretId: secret.id, versionSelector: "latest", configPath: "credentials.authorization",
+          required: true, label: "Isolated Tiny11 bearer" }],
+      });
+      const { id: initialCatalogId, ...template } = catalogEntry;
+      await db.update(toolCatalogEntries).set({ inputSchema: PROFILE_TOOLS[0].inputSchema }).where(eq(toolCatalogEntries.id, initialCatalogId));
+      const toolNames = ["browser_set_marker", "browser_snapshot", "browser_take_screenshot", "browser_close"];
+      for (const name of toolNames) {
+        const { inputSchema } = PROFILE_TOOLS.find((tool: { name: string }) => tool.name === name);
+        await db.insert(toolCatalogEntries).values({ ...template, inputSchema, toolName: name, name, versionHash: randomUUID() });
+      }
+      const gateway = createTestToolGatewayService(db);
+      const app = createGatewayRouteApp(db, gateway);
+      const prior = new Map<number, { tabId: string; call: (name: string, args?: unknown) => Promise<string> }>();
+      const readTargets = async (): Promise<Array<{ targetId: string; title: string }>> =>
+        (await fixture.chrome.send("Target.getTargets")).targetInfos;
+      for (const { agent, expectedProfile } of identities) {
+        const { run } = await createIssueAndRun(db, company.id, agent.id);
+        await allowAllToolsForAgent(db, company.id, agent.id);
+        const session = await gateway.createSession({
+          companyId: company.id, agentId: agent.id, runId: run.id, actorType: "agent", actorId: agent.id,
         });
-        const gateway = createTestToolGatewayService(db);
-        const app = createGatewayRouteApp(db, gateway);
-        const identities = await Promise.all([0, 0, 1, 1, 1].map(async expectedProfile =>
-          ({ agent: await createAgent(db, company.id), expectedProfile })));
-        const exceptionIds = new Set(identities.slice(0, 2).map(({ agent }) => agent.id));
-        for (const { agent } of identities) mappedProfiles.set(agent.id, exceptionIds.has(agent.id) ? 0 : 1);
-        const held = new Map<number, { tabId: string; sessionId: string; call: (name: string, args?: unknown) => Promise<string> }>();
-        for (const { agent, expectedProfile } of identities) {
-          const { run } = await createIssueAndRun(db, company.id, agent.id);
-          await allowAllToolsForAgent(db, company.id, agent.id);
-          const session = await gateway.createSession({
-            companyId: company.id, agentId: agent.id, runId: run.id, actorType: "agent", actorId: agent.id,
-          });
-          const tool = (await gateway.listToolsForSession(session.token))
-            .find(item => item.connectionId === remoteTool.connection.id)!;
-          async function call(name: string, args: unknown = {}) {
-            const r = await request(app).post("/api/tool-gateway/tools/call")
-              .set("X-Paperclip-Tool-Gateway-Token", session.token)
-              .set("X-Paperclip-Agent-Id", "fixture-spoofed-agent")
-              .send({ tool: tool.name, parameters: { name, args } });
-            expect(r.status, JSON.stringify(r.body)).toBe(200);
-            expect(r.body.status).toBe("completed");
-            return r.body.result.content as string;
-          }
-          const ownTab = JSON.parse(await call("browser_tabs", { action: "new" })) as { id: string; url: string };
-          expect(ownTab.url).toBe("about:blank");
-          const before = new Set((await fixture.send("Target.getTargets")).targetInfos
-            .filter((item: { url: string }) => item.url === fixture.origin + "/fixture")
-            .map((item: { targetId: string }) => item.targetId));
-          await call("browser_navigate", { url: fixture.origin + "/fixture" });
-          await call("browser_type", { selector: "#marker", text: marker[expectedProfile] });
-          await call("browser_click", { selector: "#apply" });
-          const targets = (await fixture.send("Target.getTargets")).targetInfos as Array<{ targetId: string; title: string }>;
-          const target = targets.find(item => item.title === marker[expectedProfile] && !before.has(item.targetId))!;
-          expect(target).toBeDefined();
-          const { sessionId } = await fixture.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
-          const { result } = await fixture.send("Runtime.evaluate", {
-            expression: "document.querySelector('#display').textContent", returnByValue: true,
-          }, sessionId);
-          expect(result.value).toBe(marker[expectedProfile]);
-          await fixture.send("Runtime.evaluate", {
-            expression: `document.querySelector('#display').textContent = ${JSON.stringify(marker[expectedProfile] + "_RETURN")}`,
-            returnByValue: true,
-          }, sessionId);
-          await fixture.send("Target.detachFromTarget", { sessionId });
+        const tools = (await gateway.listToolsForSession(session.token))
+          .filter(item => item.connectionId === connection.id);
+        async function call(name: string, args: unknown = {}) {
+          const tool = tools.find(item => item.upstreamToolName === name)!;
+          expect(tool).toBeDefined();
+          const response = await request(app).post("/api/tool-gateway/tools/call")
+            .set("X-Paperclip-Tool-Gateway-Token", session.token)
+            .set("X-Paperclip-Agent-Id", "fixture-spoofed-agent")
+            .set("X-Paperclip-Verified-Agent-Session", "fixture-spoofed-session")
+            .send({ tool: tool.name, parameters: args });
+          expect(response.status, JSON.stringify(response.body)).toBe(200);
+          expect(response.body.status).toBe("completed");
+          return (response.body.result.data?.content?.at(-1)?.text ?? response.body.result.content) as string;
+        }
+        const before = new Set((await readTargets()).map(target => target.targetId));
+        const own = JSON.parse(await call("browser_tabs", { action: "new" })) as { id: string; url: string };
+        expect(own.url).toBe("about:blank");
+        await call("browser_set_marker", { text: marker[expectedProfile] });
+        const target = (await readTargets()).find(item => item.title === marker[expectedProfile] && !before.has(item.targetId))!;
+        expect(target).toBeDefined();
+        const { sessionId } = await fixture.chrome.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+        const { result } = await fixture.chrome.send("Runtime.evaluate", {
+          expression: "document.body.textContent", returnByValue: true,
+        }, sessionId);
+        expect(result.value).toBe(marker[expectedProfile]);
+        await fixture.chrome.send("Runtime.evaluate", {
+          expression: `document.body.textContent = ${JSON.stringify(marker[expectedProfile] + "_RETURN")}`, returnByValue: true,
+        }, sessionId);
+        await fixture.chrome.send("Target.detachFromTarget", { sessionId });
+        expect(await call("browser_snapshot")).toContain(marker[expectedProfile] + "_RETURN");
+        expect(await call("browser_tabs", { action: "list" })).not.toContain(marker[1 - expectedProfile]);
+        const foreign = prior.get(1 - expectedProfile);
+        if (foreign) {
+          await expect(call("browser_take_screenshot", { tabId: foreign.tabId })).rejects.toThrow("outside this session");
           expect(await call("browser_snapshot")).toContain(marker[expectedProfile] + "_RETURN");
-          expect(await call("browser_tabs", { action: "list" })).not.toContain(marker[1 - expectedProfile]);
-          if (!held.has(expectedProfile)) {
-            held.set(expectedProfile, { tabId: ownTab.id, sessionId: session.id, call });
-          } else {
-            await call("browser_tabs", { action: "close", tabId: ownTab.id });
-            await browserSessions.get(session.id)!.browser.close();
-          }
-          expect(remote.requests.at(-1)?.headers["x-paperclip-agent-id"]).toBe(agent.id);
         }
-        for (const [profile, own] of held) {
-          const foreign = held.get(1 - profile)!;
-          await expect(own.call("browser_snapshot", { tabId: foreign.tabId })).rejects.toThrow("Fixture call denied");
-          expect(await own.call("browser_snapshot", { tabId: own.tabId })).toContain(marker[profile] + "_RETURN");
-        }
-        for (const { tabId, call, sessionId } of held.values()) {
-          await call("browser_tabs", { action: "close", tabId });
-          await browserSessions.get(sessionId)!.browser.close();
-        }
-        expect(browserSessions.size).toBe(5);
-      } finally {
-        await remote.close();
+        if (!prior.has(expectedProfile)) prior.set(expectedProfile, { tabId: own.id, call });
+        else await call("browser_tabs", { action: "close", tabId: own.id });
+        await call("browser_close");
+      }
+      expect(prior.size).toBe(2);
+      for (const [profile, own] of prior) {
+        const list = JSON.parse(await own.call("browser_tabs", { action: "list" })) as Array<{ id: string; title: string }>;
+        const current = list.find(tab => tab.title === marker[profile])!;
+        expect(current.id).not.toBe(own.tabId);
+        await expect(own.call("browser_snapshot", { tabId: prior.get(1 - profile)!.tabId })).rejects.toThrow("outside this session");
+        expect(await own.call("browser_snapshot", { tabId: current.id })).toContain(marker[profile] + "_RETURN");
+        await own.call("browser_close");
       }
     },
-    60_000,
+    90_000,
   );
 
   it("drops auth-bearing and Paperclip session headers from passthrough allowlists", async () => {
