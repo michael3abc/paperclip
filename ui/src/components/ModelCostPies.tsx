@@ -128,7 +128,7 @@ export function ModelTokenPie({ whole, ariaLabel }: { whole: ModelTokenWhole; ar
   );
 }
 
-function UnpricedNote({ whole, kind }: { whole: ModelCostWhole; kind: "subscription" | "compass" }) {
+export function UnpricedNote({ whole, kind }: { whole: ModelCostWhole; kind: "subscription" | "compass" }) {
   if (whole.unpriced.length === 0) return null;
   const parts = whole.unpriced.map((item) =>
     kind === "subscription"
@@ -139,6 +139,13 @@ function UnpricedNote({ whole, kind }: { whole: ModelCostWhole; kind: "subscript
     <p className="text-(length:--text-nano) text-muted-foreground">
       {kind === "subscription" ? "Unpriced usage, excluded from estimate: " : "Unpriced runs, not in total: "}
       {parts.join(" · ")}
+      {kind === "compass" && whole.unpriced.map(({ key, label, reference }) => reference && (
+        <span key={key} className="block">
+          {label} reference estimate for {reference.events} event{reference.events === 1 ? "" : "s"} ({reference.tokens.toLocaleString("en-US")} tokens)
+          {" · "}{reference.cents < 0.5 ? "<$0.01" : formatCents(reference.cents)} USD, excluded from recorded total.
+          Standard short-context input, cache reads and output. Cache writes are not priced separately.
+        </span>
+      ))}
     </p>
   );
 }
@@ -274,7 +281,7 @@ export function ModelCostPies({ companyId }: { companyId: string }) {
       <section className="space-y-2">
         <div className="flex items-baseline justify-between gap-2">
           <h4 className="text-xs font-medium">Compass</h4>
-          <span className="text-sm font-semibold tabular-nums">{formatCents(split.compass.totalCents)}</span>
+          <span className="text-sm font-semibold tabular-nums">{split.compass.slices.length === 0 && split.compass.unpriced.length > 0 ? "Unpriced" : formatCents(split.compass.totalCents)}</span>
         </div>
         <p className="text-(length:--text-nano) text-muted-foreground">Estimated spend at list price</p>
         <ModelCostPie whole={split.compass} valueLabel="Compass estimate" ariaLabel="Compass cost by model" />

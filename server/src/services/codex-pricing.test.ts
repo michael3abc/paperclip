@@ -8,18 +8,19 @@ const receipt: AdapterUsageCheckpoint = {
   usage: { inputTokens: 1_000_000, cachedInputTokens: 400_000, cacheWriteTokens: 100_000, outputTokens: 50_000 },
 };
 
-describe("Codex GPT-6.2 receipt pricing", () => {
+describe("Codex GPT-6.2 and 6.3 receipt pricing", () => {
   it.each([
+    ["gpt-6.3-astra", "10.360000000", "19.720000000", ["800.0000000", "40.0000000", "1000.0000000", "4000.0000000"]],
     ["gpt-6.2-astra", "10.360000000", "19.720000000", ["800.0000000", "40.0000000", "1000.0000000", "4000.0000000"]],
     ["gpt-6.2-sol", "2.590000000", "4.930000000", ["200.0000000", "10.0000000", "250.0000000", "1000.0000000"]],
-  ] as const)("prices %s at the 2026-12-04 Standard card with 30m cache writes", (model, cost, longCost, rates) => {
+  ] as const)("prices %s at the 2026-12-17 Standard card with 30m cache writes", (model, cost, longCost, rates) => {
     const original = { ...receipt, model };
     const priced = priceCodexReceipt(original);
     // 900k plain input + 400k cache reads + 100k cache writes + 50k output.
     expect(priced.costUsdExact).toBe(cost);
     expect(priced.costStatus).toBe("estimated");
     expect(priced.pricingProvenance).toMatchObject({
-      version: "openai-standard-2026-12-04", inputCentsPerMillion: rates[0],
+      version: "openai-standard-2026-12-17", inputCentsPerMillion: rates[0],
       cachedInputCentsPerMillion: rates[1], cacheWriteCentsPerMillion: rates[2], outputCentsPerMillion: rates[3],
       serviceTier: "standard", contextTier: "short",
     });

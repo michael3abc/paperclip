@@ -138,11 +138,17 @@ export interface ModelCostSlice {
   models: string[];
 }
 
+interface ReferenceEstimate {
+  events: number;
+  tokens: number;
+  cents: number;
+}
+
 export interface ModelCostWhole {
   totalCents: number;
   slices: ModelCostSlice[];
   /** Families with usage but no rate card (or unpriced Compass runs). */
-  unpriced: { key: string; label: string; tokens: number; events: number }[];
+  unpriced: { key: string; label: string; tokens: number; events: number; reference?: ReferenceEstimate }[];
 }
 
 export interface ModelCostSplit {
@@ -163,6 +169,7 @@ interface Bucket {
   key: string;
   label: string;
   cents: number;
+  reference?: ReferenceEstimate;
   unpricedTokens: number;
   unpricedEvents: number;
   priced: boolean;
@@ -215,6 +222,7 @@ function buildWhole(buckets: Map<string, Bucket>): ModelCostWhole {
         : bucket.label,
       tokens: bucket.unpricedTokens,
       events: bucket.unpricedEvents,
+      ...(bucket.reference && { reference: bucket.reference }),
     }))
     .sort((a, b) => b.tokens - a.tokens);
   return { totalCents, slices, unpriced };
@@ -253,6 +261,17 @@ export function splitModelCosts(rows: readonly CostByProviderModel[]): ModelCost
       bucket.priced = true;
       bucket.cents += row.costCents;
       bucket.unpricedEvents += row.unpricedEventCount ?? 0;
+      const usage = row.referenceUsage;
+      if (row.model === "compass-6.3-astra" && row.biller === "compass" && row.billingType === "metered_api" &&
+          usage && usage.events > 0 && usage.events <= (row.unpricedEventCount ?? 0)) {
+        const count = usage.inputTokens + usage.cachedInputTokens + usage.outputTokens;
+        if (count > 0) {
+          const reference = bucket.reference ??= { events: 0, tokens: 0, cents: 0 };
+          reference.events += usage.events;
+          reference.tokens += count;
+          reference.cents += listPriceCents(ASTRA_63, usage);
+        }
+      }
       if ((row.unpricedEventCount ?? 0) > 0) bucket.unpricedTokens += tokens;
     }
   }

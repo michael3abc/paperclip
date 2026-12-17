@@ -33,6 +33,45 @@ describe("actionable cost data quality", () => {
     return row;
   }
 
+  it("isolates Astra reference usage without changing receipts or budgets", async () => {
+    const owner = await company();
+    const service = costService(db);
+    const data = { agentId: owner.agentId, provider: "openai", biller: "compass", model: "compass-6.3-astra",
+      billingType: "metered_api", costStatus: "unpriced", costCents: 0, occurredAt: now,
+      inputTokens: 1000000, cachedInputTokens: 5000000, outputTokens: 1000000 };
+    const add = (overrides: Partial<typeof data>) => service.createEvent(owner.companyId, { ...data, ...overrides });
+    for (let i = 0; i < 11; i++) await add({});
+    await service.createEvent(owner.companyId, { ...data, costStatus: "estimated", costCents: 200,
+      pricingProvenance: { source: "rate_card", version: "older-card" } });
+    await add({ model: "compass-fable5.2", provider: "anthropic", costStatus: "estimated", costCents: 35295 });
+    await add({ billingType: "subscription_included", biller: "openai_subscription", model: "gpt-6.3-astra" });
+    await add({ occurredAt: new Date(now.getTime() - 1) });
+    const other = await company();
+    await service.createEvent(other.companyId, { ...data, agentId: other.agentId });
+    const read = () => service.byProvider(owner.companyId, { from: now, to: now });
+    const rows = await read();
+    expect(rows).toHaveLength(3);
+    const referenceUsage = { events: 11, inputTokens: 11000000, cachedInputTokens: 55000000, outputTokens: 11000000 };
+    expect(rows.find(row => row.model === data.model)).toMatchObject({
+      referenceUsage, unpricedEventCount: 11, eventCount: 12, costCents: 200, inputTokens: 12000000,
+    });
+    await add({ costCents: 35 });
+    await add({ inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 });
+    await add({ model: "compass-6.3-astra-preview" });
+    await service.createEvent(owner.companyId, { ...data, pricingProvenance: { source: "unknown", serviceTier: "flex" } });
+    const snapshot = async () => ({
+      events: await db.select().from(costEvents).where(eq(costEvents.companyId, owner.companyId)).orderBy(costEvents.id),
+      budget: await db.select().from(companies).where(eq(companies.id, owner.companyId)),
+    });
+    const before = await snapshot();
+    expect(before.events.find(row => row.costCents === 200)?.pricingProvenance?.version).toBe("older-card");
+    const after = await read();
+    expect(after.find(row => row.model === data.model)).toMatchObject({ referenceUsage, unpricedEventCount: 14, costCents: 235 });
+    expect(after.filter(row => row.referenceUsage)).toHaveLength(1);
+    expect(await read()).toEqual(after);
+    expect(await snapshot()).toEqual(before);
+  });
+
   it("distinguishes billing, model and price gaps, excluding normal subscription/credit/fixed usage", async () => {
     const owner = await company();
     const unknown = await event(owner, { billingType: "unknown", costStatus: "reported", costCents: 21 });

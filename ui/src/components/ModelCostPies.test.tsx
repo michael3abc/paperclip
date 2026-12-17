@@ -67,6 +67,22 @@ describe("ModelCostPie", () => {
     expect(container.querySelector("path title")?.textContent).toContain("Opus 5.5: $75.00 (75%) Compass estimate");
   });
 
+  it("keeps unpriced Compass usage separate even when no paid slice exists", () => {
+    query.data = [{
+      provider: "codex", biller: "compass", billingType: "metered_api", model: "compass-6.3-astra",
+      inputTokens: 1000000, cachedInputTokens: 0, outputTokens: 0, costCents: 0, unpricedEventCount: 2,
+      apiRunCount: 2, subscriptionRunCount: 0, subscriptionInputTokens: 0,
+      subscriptionCachedInputTokens: 0, subscriptionOutputTokens: 0,
+      referenceUsage: { events: 1, inputTokens: 500000, cachedInputTokens: 0, outputTokens: 0 },
+    }];
+    flushSync(() => root.render(<ModelCostPies companyId="test-company" />));
+    const section = container.querySelector("h4")!.closest("section")!;
+    expect(section.textContent).toContain("Unpriced runs, not in total: GPT-6.3 Astra 2 runs");
+    expect(section.textContent).toContain("1 event (500,000 tokens)");
+    expect(section.textContent).toContain("$4.00 USD, excluded from recorded total");
+    expect(section.textContent).not.toContain("$0.00");
+  });
+
   it("shows the subscription USD estimate and excludes unpriced usage from the chart", () => {
     const subscription = (model: string, outputTokens: number): CostByProviderModel => ({
       provider: "claude",

@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { agents, applyPendingMigrations, closeRegisteredClients, environmentLeases, budgetReservations, budgetEvaluationWork, budgetPolicies, companies, costEvents, costAdjustments, createDb, heartbeatRuns, projects, promptInjectionInvocations, runUsageReceipts, type Db } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded-postgres.js";
 import { resolveExternalTestDatabaseUrl } from "../__tests__/helpers/external-test-database.js";
+import { costService } from "./costs.js";
 import { accountRunCost, createCostAccountingReconciler, readCostAccountingWork } from "./run-cost-accounting.js";
 import { createRunUsageRecorder, persistUsageReceipt, type UsageReceiptEnvelope } from "./usage-receipts.js";
 import * as usageReceipts from "./usage-receipts.js";
@@ -276,6 +277,29 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
       expect(await accountRunCost(db, owner.runId)).toBe(false);
     }
     expect(await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId))).toEqual([]);
+  });
+
+  it.each([
+    ["compass", "flex", false], ["compass", "ultrafast", false],
+    ["openai", "flex", false], ["openai", "ultrafast", false],
+    ["compass", "flex", true], ["compass", "ultrafast", true],
+  ] as const)("keeps Astra 6.3 %s %s unpriced through settlement (complete=%s)", async (biller, serviceTier, complete) => {
+    const owner = await stoppedLegacy();
+    const recorder = await createRunUsageRecorder(db, {
+      companyId: owner.companyId, runId: owner.runId, adapterType: "codex_local",
+    }, directory);
+    const model = biller === "compass" ? "compass-6.3-astra" : "gpt-6.3-astra";
+    await recorder.capture({ complete, provider: "openai", biller, model, billingType: "metered_api",
+      usageBasis: "per_run", pricingContext: { serviceTier },
+      usage: { inputTokens: 1000000, cachedInputTokens: 0, outputTokens: 0 } });
+    await db.update(heartbeatRuns).set({ legacyProcessSettlement: owner.proof }).where(eq(heartbeatRuns.id, owner.runId));
+    expect(await accountRunCost(db, owner.runId, {}, new Map())).toBe(true);
+    const rows = await costService(db).byProvider(owner.companyId);
+    expect(rows).toMatchObject([{ model, unpricedEventCount: 1, costCents: 0, referenceUsage: null }]);
+    const [event] = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+    expect(event.pricingProvenance).toMatchObject({ serviceTier });
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, owner.runId));
+    expect(run.usageJson?.accountingReceiptUnavailable === true).toBe(!complete);
   });
 
   it("preserves observed spend as a lower bound when the stopped legacy provider lost its final receipt", async () => {

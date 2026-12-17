@@ -124,3 +124,20 @@ describe("live exposure across provider attempts", () => {
       .toBe("10.0000000");
   });
 });
+
+it.each(["openai", "compass"])("projects Astra 6.3 tiers for %s without changing receipts", biller => {
+  const model = biller === "openai" ? "gpt-6.3-astra" : "compass-6.3-astra";
+  const receipt = { ...openai, biller, model,
+    usage: { inputTokens: 1000000, cachedInputTokens: 400000, cacheWriteTokens: 100000, outputTokens: 50000 } };
+  const price = (serviceTier: string, contextTier: "short" | "long" = "short") =>
+    liveRunUsageCostCents({ ...receipt, pricingContext: { serviceTier, contextTier } });
+  expect(liveRunUsageCostCents(receipt)).toBe("1036.0000000");
+  expect(price("standard", "long")).toBe("1972.0000000");
+  expect(price("fast", "long")).toBe("3944.0000000");
+  expect(price("priority")).toBe("2072.0000000");
+  expect(price("batch")).toBe(biller === "openai" ? "518.0000000" : null);
+  expect(price("flex")).toBeNull();
+  expect(price("ultrafast")).toBeNull();
+  expect(liveRunUsageCostCents({ ...receipt, model: model + "-preview" })).toBeNull();
+  expect(receipt.costStatus).toBe("unpriced");
+});

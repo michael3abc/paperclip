@@ -229,7 +229,15 @@ export async function persistUsageReceiptInTransaction(tx: Db, raw: UsageReceipt
       accountingReceiptSequence: envelope.sequence, accountingReceiptReceivedAt: envelope.receivedAt,
       costStatus: receipt.costStatus ?? null,
       budgetExposure: { sourceId: envelope.sourceId, sequence: envelope.sequence, costCents: observedCost },
-      pricingProvenance: receipt.pricingProvenance ?? { source: receipt.costUsd != null || receipt.costUsdExact != null ? "provider_reported" : "unknown", version: "accounting-receipt/v1" },
+      // Unpriced checkpoints still carry tier evidence for settlement and cost reports.
+      pricingProvenance: {
+        ...(receipt.pricingProvenance ?? {
+          source: receipt.costUsd != null || receipt.costUsdExact != null ? "provider_reported" : "unknown",
+          version: "accounting-receipt/v1",
+        }),
+        ...(receipt.costUsd == null && receipt.costUsdExact == null && receipt.cacheAdjustedCostUsd == null
+          ? receipt.pricingContext : undefined),
+      },
     },
   }).where(and(eq(heartbeatRuns.id, run.id), isNull(heartbeatRuns.costAccountedAt)));
   const scope = previous.ledgerScope && typeof previous.ledgerScope === "object" ? previous.ledgerScope as Record<string, unknown> : {};
