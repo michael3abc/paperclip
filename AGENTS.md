@@ -314,7 +314,10 @@ run or scoped Bridge credentials. Reserve these names against header
 configuration and caller input. Scope the upstream session cache to the
 verified credential, and keep Apps Test from selecting an Agent identity. An
 approved action rechecks the exact saved credential and run or Bridge scope
-before dispatch. Authorized standing instructions can add the per-Agent
+before dispatch. A Tool Gateway session inherits protected control only from
+its authenticated signed run. Verify the run, expiry and responsible identity
+again on use; API keys and request-supplied run IDs confer no protected control.
+Authorized standing instructions can add the per-Agent
 Profile from the configured connection mapping. See
 `doc/connections/GENERIC-REMOTE-MCP.md`.
 

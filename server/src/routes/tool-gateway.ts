@@ -607,6 +607,14 @@ export function toolGatewayRoutes(db: Db, toolGateway: ToolGatewayService) {
         actorType: actor.actorType,
         actorId: actor.actorId,
         createdByUserId,
+        signedRun: req.actor.type === "agent" && req.actor.source === "agent_jwt"
+          && req.actor.runId === runId && req.actor.signedRunExpiresAt
+          ? {
+              expiresAt: req.actor.signedRunExpiresAt,
+              responsibleUserId: req.actor.onBehalfOfUserId ?? null,
+              identityContextId: req.actor.identityContextId ?? null,
+            }
+          : undefined,
       });
 
       res.status(201).json({

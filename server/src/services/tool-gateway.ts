@@ -70,6 +70,7 @@ import { githubChatReviewService } from "./chat-github-reviews.js";
 import { runIdentityContexts } from "@paperclipai/db";
 import { executeSpekoVoiceTool, spekoToolsForSession } from "./voice/speko-agent-tools.js";
 import { captureRunIdentity } from "./run-identity.js";
+import { adapterSessionWriteAllowed } from "./adapter-session-authority.js";
 import { emitAggregatorAppRequestsFromToolCall, emitConnectionInvoked } from "./connector-telemetry.js";
 import { resolveManagedGitHubIdentitySelection } from "./git-credentials.js";
 import { extractRemoteMcpPending } from "./remote-mcp-pending.js";
@@ -479,6 +480,7 @@ export interface ToolGatewaySession {
   originatingAgentId?: string | null;
   /** Run or Bridge credential verified for this agent during request authentication. */
   verifiedAgentSessionId?: string;
+  signedRunProof?: string;
   gatewayId?: string | null;
   gatewayPublicId?: string | null;
   gatewayName?: string | null;
@@ -1093,6 +1095,10 @@ function rateLimitWindowStart(current: number, windowMs: number) {
   return new Date(Math.floor(current / windowMs) * windowMs);
 }
 
+function credentialIdentityHash(responsibleUserId?: string | null, identityContextId?: string | null) {
+  return createHash("sha256").update(JSON.stringify([responsibleUserId ?? null, identityContextId ?? null])).digest("hex");
+}
+
 function gatewaySessionFromRow(
   row: typeof toolGatewaySessions.$inferSelect,
 ): ToolGatewaySession {
@@ -1105,9 +1111,10 @@ function gatewaySessionFromRow(
     issueId: row.issueId,
     projectId: row.projectId,
     createdByUserId: row.createdByUserId ?? null,
-    verifiedAgentSessionId: row.clientSubjectType === "agent" && row.clientSubjectId === row.agentId
-      ? row.id
-      : undefined,
+    ...(row.clientSubjectType === "heartbeat_run" && row.clientSubjectId ? {
+      verifiedAgentSessionId: row.id,
+      signedRunProof: row.clientSubjectId,
+    } : {}),
     createdAt: row.createdAt,
     expiresAt: row.expiresAt,
   };
@@ -4489,12 +4496,28 @@ export function createToolGatewayService(
     return headers;
   }
 
+  async function assertSignedRunOrigin(session: ToolGatewaySession) {
+    if (!session.signedRunProof) return;
+    const denied = new ToolGatewayHttpError(403, "The originating run credential is no longer authorized.", "verified_agent_session_required");
+    const [expiresAt, identityHash] = session.signedRunProof.split(":");
+    if (!session.runId || !session.agentId || !identityHash || !(Number(expiresAt) > Date.now())) throw denied;
+    const binding = { companyId: session.companyId, agentId: session.agentId, runId: session.runId };
+    const captured = await captureRunIdentity(db, binding, { readScope: "identity" });
+    const responsibleUserId = captured.context ? captured.context.responsibleUserId : captured.run.responsibleUserId;
+    if (credentialIdentityHash(responsibleUserId, captured.context?.id) !== identityHash
+        || !await adapterSessionWriteAllowed(db, binding)
+        || (session.identityContextId && session.identityContextId !== captured.context?.id)) throw denied;
+    session.identityContextId = captured.context?.id;
+    session.responsibleUserId = captured.context?.cause === "company_default" ? null : responsibleUserId;
+  }
+
   async function assertVerifiedAgentSession(session: ToolGatewaySession, connection: typeof toolConnections.$inferSelect) {
     if (!readHeaderPolicy(connection).requireVerifiedAgent) return false;
     if (!session.agentId || !session.verifiedAgentSessionId ||
         (session.originatingAgentId && session.originatingAgentId !== session.agentId)) {
       throw new ToolGatewayHttpError(403, "This tool requires the authenticated agent's own session.", "verified_agent_session_required");
     }
+    await assertSignedRunOrigin(session);
     const [agent] = await db.select({ status: agents.status, lifecycleState: agents.lifecycleState })
       .from(agents).where(and(eq(agents.companyId, session.companyId), eq(agents.id, session.agentId))).limit(1);
     if (!agent || agent.lifecycleState !== "ready" || ["paused", "terminated", "pending_approval"].includes(agent.status)) {
@@ -4517,7 +4540,8 @@ export function createToolGatewayService(
       const tokenId = binding.slice("gateway-token:".length);
       if (!uuidPattern.test(tokenId) || tokenId !== session.gatewayTokenId || !session.gatewayId || !session.runId) throw deny();
       const [origin] = await db.select({
-        token: toolMcpGatewayTokens, gatewayStatus: toolMcpGateways.status, gatewayAgentId: toolMcpGateways.agentId, runStatus: heartbeatRuns.status,
+        token: toolMcpGatewayTokens, gatewayStatus: toolMcpGateways.status, gatewayAgentId: toolMcpGateways.agentId,
+        runStatus: heartbeatRuns.status, responsibleUserId: heartbeatRuns.responsibleUserId,
       }).from(toolMcpGatewayTokens)
         .innerJoin(toolMcpGateways, and(eq(toolMcpGateways.id, toolMcpGatewayTokens.gatewayId), eq(toolMcpGateways.companyId, session.companyId)))
         .innerJoin(heartbeatRuns, and(eq(heartbeatRuns.id, session.runId), eq(heartbeatRuns.companyId, session.companyId),
@@ -4530,6 +4554,9 @@ export function createToolGatewayService(
           || origin.token.subjectType !== "heartbeat_run" || origin.token.subjectId !== session.runId
           || origin.token.createdByAgentId !== session.agentId || origin.token.createdByUserId
           || !normalizeGatewayTokenActions(origin.token.allowedActions).includes("tools/call")) throw deny();
+      const current = await captureSessionIdentity({ ...session, responsibleUserId: origin.responsibleUserId });
+      session.responsibleUserId = current.responsibleUserId;
+      session.identityContextId = current.identityContextId;
     } else {
       if (!uuidPattern.test(binding) || !session.runId) throw deny();
       const [row] = await db.select().from(toolGatewaySessions).where(and(
@@ -4538,8 +4565,11 @@ export function createToolGatewayService(
       )).limit(1);
       if (!row || row.issueId !== session.issueId || row.revokedAt || row.expiresAt.getTime() <= Date.now()
           || gatewaySessionFromRow(row).verifiedAgentSessionId !== binding) throw deny();
-      await assertSessionRunIsActive(row);
+      session.signedRunProof = gatewaySessionFromRow(row).signedRunProof;
+      await assertSignedRunOrigin(session);
     }
+    if (invocation.policyExplanation?.verifiedAgentIdentity !== credentialIdentityHash(session.responsibleUserId, session.identityContextId))
+      throw deny();
     session.verifiedAgentSessionId = binding;
   }
 
@@ -12446,6 +12476,7 @@ export function createToolGatewayService(
       actorType?: LogActivityInput["actorType"];
       actorId?: string;
       createdByUserId?: string | null;
+      signedRun?: { expiresAt: number; responsibleUserId: string | null; identityContextId: string | null };
     }): Promise<ToolGatewaySession> {
       await assertAgentInCompany(input.companyId, input.agentId);
       const { issueId, projectId } = await resolveRunContext(input);
@@ -12475,8 +12506,10 @@ export function createToolGatewayService(
           issueId: session.issueId,
           projectId: session.projectId,
           createdByUserId: session.createdByUserId,
-          clientSubjectType: input.actorType === "agent" && input.actorId === input.agentId ? "agent" : null,
-          clientSubjectId: input.actorType === "agent" && input.actorId === input.agentId ? input.agentId : null,
+          clientSubjectType: input.signedRun ? "heartbeat_run" : null,
+          clientSubjectId: input.signedRun
+            ? `${input.signedRun.expiresAt}:${credentialIdentityHash(input.signedRun.responsibleUserId, input.signedRun.identityContextId)}`
+            : null,
           tokenHash: hashGatewayToken(token),
           expiresAt: session.expiresAt,
           createdAt: session.createdAt,
@@ -14374,6 +14407,7 @@ export function createToolGatewayService(
           accessDecision = { ...accessDecision, policyExplanation: {
             ...accessDecision.policyExplanation,
             verifiedAgentSessionId: session.verifiedAgentSessionId,
+            verifiedAgentIdentity: credentialIdentityHash(session.responsibleUserId, session.identityContextId),
           } };
         }
         if (session.createdByUserId) {

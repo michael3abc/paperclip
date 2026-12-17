@@ -33,6 +33,7 @@ declare global {
         keyLockedProfile?: string | null;
         keyScopes?: ClientScopes | null;
         runId?: string;
+        signedRunExpiresAt?: number;
         onBehalfOfUserId?: string | null;
         authorizingUserId?: string;
         identityContextId?: string | null;

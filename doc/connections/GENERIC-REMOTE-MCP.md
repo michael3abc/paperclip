@@ -159,7 +159,12 @@ that binds control to the original Agent. The gateway authenticates the active
 run credential or scoped Session Bridge credential and sends
 `X-Paperclip-Company-Id`, `X-Paperclip-Agent-Id` and
 `X-Paperclip-Verified-Agent-Session` from that identity. The connection's grant and
-tool policies still apply. An upstream stateful session is cached per verified
+tool policies still apply. For the session creation API, only a signed Agent
+JWT accepted for its active run can establish this binding. An Agent API key,
+run ID header, or board-created session cannot establish it. Protected calls
+and approvals recheck the run, JWT expiry, and original responsible user and
+identity context. Runtime-issued heartbeat gateway tokens and scoped Bridge
+keys keep their own checks. An upstream stateful session is cached per verified
 credential. Header configuration and call arguments cannot select the identity.
 Catalog discovery can omit these headers. Execution from Apps Test or a detached
 approval with a missing, inactive or revoked origin returns 403

@@ -538,6 +538,7 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
         keyId: undefined,
         keyScope: normalizeAgentApiKeyScope(claims.key_scope),
         runId: claims.run_id,
+        ...(identityRun?.status === "running" ? { signedRunExpiresAt: claims.exp * 1000 } : {}),
         onBehalfOfUserId,
         ...(claims.authorizing_user_id ? { authorizingUserId: claims.authorizing_user_id } : {}),
         identityContextId: identityRun?.activeIdentityContextId ?? null,
