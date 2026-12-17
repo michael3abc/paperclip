@@ -253,6 +253,8 @@ describeEmbeddedPostgres("GET /api/issues/:id statements per request", () => {
 
   it("bounds detail queries with several comments, interactions, relations and mentioned projects", async () => {
     const fixture = await seed();
+    // Let router startup issue its trace cleanup before measuring the first GET.
+    const app = boardSessionApp(ctx.db, () => fixture.userId);
     const mentioned = await ctx.db.insert(projects).values(Array.from({ length: 6 }, (_, index) => ({
       companyId: fixture.companyId, name: `Mention ${index}`,
     }))).returning();
@@ -270,7 +272,6 @@ describeEmbeddedPostgres("GET /api/issues/:id statements per request", () => {
     })));
     const census = createStatementCensus(ctx.db);
     try {
-      const app = boardSessionApp(ctx.db, () => fixture.userId);
       let response: request.Response | undefined;
       const path = `/api/issues/${fixture.issue.id}`;
       const measured = await census.measure(async () => { response = await request(app).get(path).expect(200); }, { stacks: true });
@@ -288,6 +289,9 @@ describeEmbeddedPostgres("GET /api/issues/:id statements per request", () => {
 
   it("measures the single-task and five-task chat bootstrap separately", async () => {
     const fixture = await seed();
+    // Mount before the fixture insert so the agent router's startup trace
+    // cleanup runs outside the census. Both bootstrap requests stay cold.
+    const app = boardSessionApp(ctx.db, () => fixture.userId);
     const tasks = await ctx.db.insert(issues).values(Array.from({ length: 4 }, (_, index) => ({
       companyId: fixture.companyId, title: `Saved chat ${index}`, status: "todo", assigneeAgentId: fixture.agent.id,
       conversationAgentId: fixture.agent.id, conversationUserId: fixture.userId, conversationSlot: index + 2,
@@ -295,7 +299,6 @@ describeEmbeddedPostgres("GET /api/issues/:id statements per request", () => {
     }))).returning();
     const census = createStatementCensus(ctx.db);
     try {
-      const app = boardSessionApp(ctx.db, () => fixture.userId);
       for (const [name, path] of [
         ["bootstrap-single", `/api/issues/${fixture.issue.id}/chat-bootstrap`],
         ["bootstrap-five", `/api/companies/${fixture.companyId}/issues/chat-bootstrap?ids=${[fixture.issue, ...tasks].map(task => task.id).join(",")}`],

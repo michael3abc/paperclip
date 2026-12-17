@@ -403,9 +403,16 @@ The candidate selection now runs in its own short transaction (`BEGIN`,
 `set_config('jit','off',true)`, the selection, `COMMIT`), so the detail read sends
 3 more statements. The statement ceilings in `issue-detail-statements.test.ts`
 (54 to 57 and 56 to 59) and `execution-blocker-read.test.ts` (2 to 5, 1
-transaction) rise by exactly those 3. The measured detail census is 53 to 56 and
-54 to 57 statements. `measures the single-task and five-task chat bootstrap
-separately` already fails at the baseline commit (27 statements, ceiling 26).
+transaction) rise by exactly those 3. The original detail census measured 53 to
+56 and 54 to 57 statements. The latter pair included a provider trace expiry
+query started by the agent router when the test app mounted. This also caused
+the single-task bootstrap to exceed its limit by one on both revisions.
+
+Mount the app before the remaining fixture inserts for both cold reads. This
+keeps startup cleanup outside the meter without warming the endpoints or
+filtering SQL. The corrected census recorded 56 statements for each detail
+fixture, 26 for one bootstrap and 61 for five. The bootstrap limits remain 26
+and 72. Both bootstrap samples still include the non-delivery receipt lookup.
 
 ### Chat bootstrap statement comparison (HOM-1186)
 
