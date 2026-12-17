@@ -10,6 +10,7 @@ import type { Agent } from "@paperclipai/shared";
 
 const viewport = vi.hoisted(() => ({ isMobile: false }));
 const navigate = vi.hoisted(() => vi.fn());
+const warmChat = vi.hoisted(() => vi.fn());
 const chatAgents = vi.hoisted(() => [
   { id: "first", name: "CodexCoder", role: "engineer", status: "idle" },
   { id: "second", name: "Designer", role: "designer", status: "idle" },
@@ -19,6 +20,7 @@ vi.mock("@/hooks/useAgentChatNavigation", () => ({
   useAgentChatNavigation: () => ({
     agents: { data: chatAgents, isPending: false, error: null },
     chats: { data: [] },
+    warmChat,
   }),
 }));
 
@@ -124,6 +126,7 @@ describe("BreadcrumbBar", () => {
   beforeEach(() => {
     viewport.isMobile = false;
     navigate.mockClear();
+    warmChat.mockClear();
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -194,6 +197,7 @@ describe("BreadcrumbBar", () => {
     await act(async () => button.click());
     const next = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent?.includes("Designer"))!;
     await act(async () => next.click());
+    expect(warmChat).toHaveBeenCalledWith(chatAgents[1]);
     expect(navigate).toHaveBeenCalledWith("/chats/designer");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
