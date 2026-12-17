@@ -28,7 +28,22 @@ import { crashPoint } from "@paperclipai/shared/crash-points";
 const token = z.number().int().nonnegative().max(2_147_483_647);
 const price = z.number().finite().nonnegative().nullable().optional();
 const usage = z.object({ inputTokens: token, outputTokens: token, cachedInputTokens: token.optional(), cacheWriteTokens: token.optional(), cacheWrite1hTokens: token.optional() });
-export const pricingContextSchema = z.object({ serviceTier: z.string().max(50).optional(), contextTier: z.enum(["short", "long"]).optional() });
+const pricingContextSchema = z.object({ serviceTier: z.string().max(50).optional(), contextTier: z.enum(["short", "long"]).optional() });
+
+// Resolve only the current checkpoint. Null means unsafe evidence, {} means no tiers.
+export function lostReceiptContext(usage: Record<string, unknown>) {
+  const context = pricingContextSchema.strict().safeParse(usage.pricingContext ?? {});
+  const provenance = pricingProvenanceSchema.safeParse(usage.pricingProvenance ?? {});
+  if (!context.success || !provenance.success) return null;
+  const { serviceTier, contextTier } = provenance.data;
+  const explicit = context.data;
+  const rate = (tier: string) => tier === "priority" ? "fast" : tier === "default" ? "standard" : tier;
+  if (explicit.serviceTier === "" || serviceTier === ""
+    || (explicit.serviceTier && serviceTier && rate(explicit.serviceTier) !== rate(serviceTier))
+    || (explicit.contextTier && contextTier && explicit.contextTier !== contextTier)) return null;
+  return { serviceTier: explicit.serviceTier ?? serviceTier, contextTier: explicit.contextTier ?? contextTier };
+}
+
 const checkpointSchema = z.object({
   attemptId: z.string().uuid().optional(), usage: usage.optional(),
   usageByModel: z.array(z.object({ model: z.string().min(1).max(250), usage, costUsd: z.number().finite().nonnegative() })).max(500).optional(),
@@ -236,12 +251,13 @@ export async function persistUsageReceiptInTransaction(tx: Db, raw: UsageReceipt
       budgetExposure: { sourceId: envelope.sourceId, sequence: envelope.sequence, costCents: observedCost },
       // Unpriced checkpoints still carry tier evidence for settlement and cost reports.
       pricingProvenance: {
+        // Keep independent evidence so settlement can detect contradictory tiers.
+        ...(receipt.costUsd == null && receipt.costUsdExact == null && receipt.cacheAdjustedCostUsd == null
+          ? receipt.pricingContext : undefined),
         ...(receipt.pricingProvenance ?? {
           source: receipt.costUsd != null || receipt.costUsdExact != null ? "provider_reported" : "unknown",
           version: "accounting-receipt/v1",
         }),
-        ...(receipt.costUsd == null && receipt.costUsdExact == null && receipt.cacheAdjustedCostUsd == null
-          ? receipt.pricingContext : undefined),
       },
     },
   }).where(and(eq(heartbeatRuns.id, run.id), isNull(heartbeatRuns.costAccountedAt)));

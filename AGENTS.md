@@ -494,6 +494,9 @@ Moved rules stay binding. Read the matching file before acting.
 - `docs/api/issues.md` — Inbox archive and conversation-ownership reads.
 - `docs/api/attention.md` — Attention caching, invalidation and scoped overlapping reads.
 - `docs/guides/board-operator/costs-and-budgets.md` — Compass receipts, cache TTL pricing and incomplete usage.
+  HOM-1632 resolves missing-price tiers from the current receipt's pricingContext
+  and fills missing fields only from its validated pricingProvenance. Reject
+  malformed or conflicting evidence for both settlement and reference estimates.
   HOM-1627 keeps GPT-6.3 Astra receipt pricing separate from the optional
   byProvider referenceUsage subset. Preserve explicit receipt tiers through lost-receipt
   settlement and cost-event projection. Never reprice historical events or include

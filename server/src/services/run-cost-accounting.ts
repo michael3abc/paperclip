@@ -20,7 +20,7 @@ import { priceAnthropicReceipt } from "./anthropic-pricing.js";
 import { priceCompassReceipt } from "./compass-pricing.js";
 import { priceCodexReceipt } from "./codex-pricing.js";
 import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
-import { pricingContextSchema, replayUsageReceipts, indexPendingUsageReceipts, readPendingRunUsageReceipts, persistUsageReceiptInTransaction, reconcileLateRunUsageReceiptInTransaction, type UsageReceiptIndex } from "./usage-receipts.js";
+import { lostReceiptContext, replayUsageReceipts, indexPendingUsageReceipts, readPendingRunUsageReceipts, persistUsageReceiptInTransaction, reconcileLateRunUsageReceiptInTransaction, type UsageReceiptIndex } from "./usage-receipts.js";
 import { crashPoint } from "@paperclipai/shared/crash-points";
 
 const terminalStatuses = ["succeeded", "failed", "timed_out", "cancelled", "interrupted"];
@@ -228,7 +228,7 @@ function withClosureTimeoutEvidence(provenance: Record<string, unknown>, timedOu
  * the rate card as an estimate marked as a lower bound, instead of leaving
  * known numbers unpriced. Zero observed tokens stay unpriced: unknown is never
  * presented as zero cost. */
-function estimateLostReceipt(usage: Record<string, unknown>) {
+function estimateLostReceipt(usage: Record<string, unknown>, pricingContext: NonNullable<ReturnType<typeof lostReceiptContext>>) {
   const count = (key: string) => amount(usage[key]);
   const inputTokens = count("inputTokens") ?? 0, outputTokens = count("outputTokens") ?? 0;
   const cachedInputTokens = count("cachedInputTokens"), cacheWriteTokens = count("cacheWriteTokens");
@@ -237,19 +237,12 @@ function estimateLostReceipt(usage: Record<string, unknown>) {
   if ((usage.usageSource ?? "per_run") !== "per_run") return null;
   // Aggregate totals across several models cannot take one model's rate.
   if (Array.isArray(usage.usageByModel) && usage.usageByModel.length > 0) return null;
-  // The projection keeps the receipt's tier. A context that cannot be read is
-  // never dropped: that would price a Fast or long-context run at Standard.
-  const context = usage.pricingContext == null ? { success: true as const, data: undefined }
-    : pricingContextSchema.safeParse(usage.pricingContext);
-  if (!context.success) return null;
   const billingType = text(usage.billingType);
-  const { serviceTier, contextTier } = object(usage.pricingProvenance);
   const priced = priceCompassReceipt(priceAnthropicReceipt(priceCodexReceipt({
-    pricingContext: { serviceTier, contextTier },
+    pricingContext,
     complete: true, usageBasis: "per_run", provider: text(usage.provider) ?? undefined,
     biller: text(usage.biller) ?? undefined, model: text(usage.model) ?? undefined,
     billingType: billingType === "metered_api" ? "api" : billingType ?? undefined,
-    ...(context.data ? { pricingContext: context.data } : {}),
     usage: { inputTokens, outputTokens,
       ...(cachedInputTokens !== null ? { cachedInputTokens } : {}),
       ...(cacheWriteTokens !== null ? { cacheWriteTokens } : {}),
@@ -381,7 +374,13 @@ export async function accountRunCost(db: Db, runId: string, hooks: BudgetService
       } catch { /* An unreadable projection proves nothing; keep the reported cost. */ }
     }
     const knownCostUsd = observedCostUsd ?? reportedCostUsd;
-    const lostReceiptEstimate = receiptUnavailable && knownCostUsd === null ? estimateLostReceipt(usage) : null;
+    const needsEstimate = receiptUnavailable && knownCostUsd === null;
+    const context = needsEstimate ? lostReceiptContext(usage) : undefined;
+    const lostReceiptEstimate = context ? estimateLostReceipt(usage, context) : null;
+    // Invalid evidence must also exclude a standard short-context report reference.
+    const unpricedEvidence = context === null
+      ? { source: "unknown", serviceTier: "unknown", evidence: "Invalid or conflicting receipt pricing tiers" }
+      : { ...object(usage.pricingProvenance), ...context };
     const costUsd = knownCostUsd ?? lostReceiptEstimate?.costUsdExact ?? null;
     const billingType = text(usage.billingType) ?? "unknown";
     // A lost receipt that already carries a provider-reported cost settles at
@@ -404,7 +403,7 @@ export async function accountRunCost(db: Db, runId: string, hooks: BudgetService
       issueId: text(scope.issueId), projectId: text(scope.projectId), billingCode: text(scope.billingCode),
       provider: text(usage.provider) ?? "unknown", biller: text(usage.biller) ?? text(usage.provider) ?? "unknown",
       providerRequestId: text(usage.providerRequestId),
-      pricingProvenance: withClosureTimeoutEvidence(lostReceiptEstimate?.pricingProvenance ?? lowerBoundProvenance ?? object(usage.pricingProvenance), closureTimedOut, captureFailed),
+      pricingProvenance: withClosureTimeoutEvidence(lostReceiptEstimate?.pricingProvenance ?? lowerBoundProvenance ?? unpricedEvidence, closureTimedOut, captureFailed),
       model: text(usage.model) ?? "unknown", billingType,
       costStatus: lostReceiptEstimate || reportedLowerBound ? "estimated" : (costUsd === null || usage.costStatus === "unpriced" || receiptUnavailable) && billingType !== "subscription_included" && hasBillableEvidence ? "unpriced" : usage.costStatus === "estimated" ? "estimated" : "reported",
       inputTokens: amount(usage.inputTokens) ?? 0, cachedInputTokens: amount(usage.cachedInputTokens) ?? 0, outputTokens: amount(usage.outputTokens) ?? 0,

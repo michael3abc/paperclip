@@ -48,9 +48,9 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
   }); });
   afterAll(async () => { if (directory) await fs.rm(directory, { force: true, recursive: true }); await database?.cleanup(); });
 
-  async function seed(change: Partial<typeof heartbeatRuns.$inferInsert> = {}) {
-    const companyId = randomUUID(), agentId = randomUUID(), runId = randomUUID();
-    await db.insert(companies).values({ id: companyId, name: "Accounting", issuePrefix: `ACCT${++fixtureCompanySequence}` });
+  async function seed(change: Partial<typeof heartbeatRuns.$inferInsert> = {}, existingCompany?: string) {
+    const companyId = existingCompany ?? randomUUID(), agentId = randomUUID(), runId = randomUUID();
+    if (!existingCompany) await db.insert(companies).values({ id: companyId, name: "Accounting", issuePrefix: `ACCT${++fixtureCompanySequence}` });
     await db.insert(agents).values({ id: agentId, companyId, name: "Accounting", role: "engineer", status: "idle", adapterType: "process" });
     await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, invocationSource: "on_demand", status: "succeeded",
       costAccountingPending: true, finishedAt: new Date(),
@@ -66,13 +66,14 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
         pricingProvenance: { source: "provider_reported", version: "test" } } };
   }
 
-  async function stoppedLegacy() {
+  async function stoppedLegacy(existingCompany?: string) {
     const sourceId = randomUUID(), processStartedAt = new Date(Date.now() - 1000), finishedAt = new Date();
     const owner = await seed({ runtimeMode: "legacy", status: "failed", errorCode: "codex_harness_crash",
       controllerBootId: legacyControllerBootId, controllerLeaseExpiresAt: null,
       processPid: 42, processGroupId: 42, processStartedAt, finishedAt,
-      usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 1, accountingReceiptReady: false,
-        provider: "openai", model: "test", billingType: "metered_api", costStatus: "unpriced" } });
+      usageJson: { ...(existingCompany ? { accountingReceiptOwner: "native_producer" } : {}),
+        accountingReceiptSourceId: sourceId, accountingReceiptSequence: 1, accountingReceiptReady: false,
+        provider: "openai", model: "test", billingType: "metered_api", costStatus: "unpriced" } }, existingCompany);
     await db.update(agents).set({ adapterType: "codex_local" }).where(eq(agents.id, owner.agentId));
     await db.insert(budgetReservations).values({ companyId: owner.companyId, agentId: owner.agentId,
       runId: owner.runId, amountCents: "0", state: "held", providerStartedAt: processStartedAt });
@@ -301,6 +302,76 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(event.pricingProvenance).toMatchObject({ serviceTier });
     const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, owner.runId));
     expect(run.usageJson?.accountingReceiptUnavailable === true).toBe(!complete);
+  });
+
+  it("settles Astra checkpoints across receipt formats without changing booked spend", async () => {
+    const companyId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Astra", issuePrefix: "ASTRA" });
+    const fast = { serviceTier: "fast", contextTier: "long" } as const;
+    const standard = { serviceTier: "standard", contextTier: "short" } as const;
+    const snapshot = async () => ({
+      events: await db.select().from(costEvents).where(eq(costEvents.costStatus, "estimated")).orderBy(costEvents.id),
+      company: await db.select({ spent: companies.spentMonthlyCents }).from(companies).where(eq(companies.id, companyId)),
+      reservations: await db.select().from(budgetReservations).orderBy(budgetReservations.runId),
+    });
+    for (const biller of ["compass", "openai"]) {
+      const model = biller === "compass" ? "compass-6.3-astra" : "gpt-6.3-astra";
+      const cases = [
+        ["standard", standard, 800], ["fast", fast, 3200], ["priority", { ...fast, serviceTier: "priority" }, 3200],
+        ["context", fast, 3200], ["provenance", fast, 3200], ["reset", fast, 800],
+        ["flex", { serviceTier: "flex" }, 0], ["ultrafast", { serviceTier: "ultrafast" }, 0],
+        ["malformed", standard, 0], ["conflict", fast, 0], ["bad provenance", standard, 0],
+      ] as const;
+      const before = await snapshot();
+      let booked: Awaited<ReturnType<typeof snapshot>> | undefined;
+      for (const [kind, pricingContext, cents] of cases) {
+        const owner = await stoppedLegacy(companyId);
+        const run = eq(heartbeatRuns.id, owner.runId);
+        // No observed money: exercise missing-price settlement, not the live spend floor.
+        const capture = (sequence: number, checkpoint: UsageReceiptEnvelope["receipt"]) =>
+          persistUsageReceipt(db, { ...receipt(owner, owner.sourceId, sequence, 0), adapterType: "codex_local",
+            liveCostCents: null, receipt: checkpoint });
+        const checkpoint = { complete: false, provider: "openai", biller, model, billingType: "metered_api",
+          usageBasis: "per_run", usage: { inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 0 } } as const;
+        await capture(2, { ...checkpoint, pricingContext, ...(kind === "conflict"
+          ? { pricingProvenance: { source: "unknown" as const, ...standard } } : {}) });
+        const read = async () => (await db.select().from(heartbeatRuns).where(run))[0].usageJson!;
+        if (kind === "reset") {
+          await db.update(heartbeatRuns).set({ usageJson: usageReceipts.preserveAcceptedRunUsageProjectionSql({
+            note: "metadata", pricingContext: null, pricingProvenance: null }) }).where(run);
+          expect(await read()).toMatchObject({ pricingContext: fast, pricingProvenance: fast, note: "metadata" });
+          await capture(3, checkpoint);
+          const cleared = await read();
+          expect(cleared.pricingContext).toBeNull();
+          expect(cleared.pricingProvenance).not.toHaveProperty("serviceTier");
+          expect(cleared.pricingProvenance).not.toHaveProperty("contextTier");
+        }
+        const projection = await read();
+        if (kind === "context") delete projection.pricingProvenance;
+        if (kind === "provenance") delete projection.pricingContext;
+        if (kind === "malformed") projection.pricingContext = "fast";
+        if (kind === "bad provenance") projection.pricingProvenance = { source: "invalid" };
+        await db.update(heartbeatRuns).set({ legacyProcessSettlement: owner.proof, usageJson: projection }).where(run);
+        expect(await accountRunCost(db, owner.runId, {}, new Map())).toBe(true);
+        await accountRunCost(db, owner.runId, {}, new Map());
+        const events = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+        expect(events, kind).toMatchObject([{ costCents: cents, costStatus: cents ? "estimated" : "unpriced" }]);
+        if (cents) {
+          expect(events[0].pricingProvenance?.evidence).toContain("lower bound");
+          expect(events[0].pricingProvenance).toMatchObject(cents === 800 ? standard :
+            { ...fast, serviceTier: kind === "priority" && biller === "openai" ? "priority" : "fast" });
+        }
+        if (kind === "reset") booked = await snapshot();
+      }
+      expect(booked!.events).toHaveLength(before.events.length + 6);
+      const after = await snapshot();
+      expect(after.events).toEqual(booked!.events);
+      expect(after.company).toEqual(booked!.company);
+      expect(after.reservations).toEqual(expect.arrayContaining(booked!.reservations));
+      expect((await costService(db).byProvider(companyId)).find(row => row.model === model)).toMatchObject({
+        eventCount: 11, estimatedEventCount: 6, unpricedEventCount: 5, costCents: 14400, referenceUsage: null,
+      });
+    }
   });
 
   it("preserves observed spend as a lower bound when the stopped legacy provider lost its final receipt", async () => {
