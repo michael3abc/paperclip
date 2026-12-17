@@ -36,7 +36,9 @@ describe.skipIf(!support.supported)("usage receipt PostgreSQL reads", () => {
   }
 
   it.each([
+    ["openai", "gpt-6.3-astra", "10.360000000"],
     ["openai", "gpt-6.2-astra", "10.360000000"], ["openai", "gpt-6.2-sol", "2.590000000"],
+    ["compass", "compass-6.3-astra", "10.360000000"],
     ["compass", "compass-6.2-astra", "10.360000000"], ["compass", "compass-6.2-sol", "2.590000000"],
   ])("persists the %s %s rate-card estimate in the immutable receipt journal", async (biller, model, cost) => {
     const f = await fixture();

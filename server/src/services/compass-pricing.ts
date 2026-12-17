@@ -7,7 +7,8 @@ import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
 // receipts already priced keep the rates they were issued with.
 // OpenAI:    https://developers.openai.com/api/docs/pricing (GPT-6.2 retrieved 2026-12-04; prior models 2026-11-16)
 // Anthropic: https://platform.claude.com/docs/en/about-claude/pricing (retrieved 2026-11-16)
-const VERSION = "compass-official-2026-12-04";
+// GPT-6.3 Astra reviewed 2026-12-17: https://developers.openai.com/api/docs/models/gpt-6.3-astra
+const VERSION = "compass-official-2026-12-17";
 
 type Vendor = "openai" | "anthropic";
 /** USD per million tokens: [input, cache read, cache write, output]. */
@@ -23,6 +24,7 @@ const MODELS: Record<string, { vendor: Vendor; upstream: string; rates: Rates; c
   "compass-fable5": { vendor: "anthropic", upstream: "Claude Fable 5", cacheWrite5m: "12.5", rates: ["10", "1", "20", "50"] },
   "compass-opus5": { vendor: "anthropic", upstream: "Claude Opus 5", cacheWrite5m: "6.25", rates: ["5", "0.5", "10", "25"] },
   // OpenAI cache write is the 30-minute write rate (short context).
+  "compass-6.3-astra": { vendor: "openai", upstream: "gpt-6.3-astra", rates: ["8", "0.4", "10", "40"] },
   "compass-6.2-astra": { vendor: "openai", upstream: "gpt-6.2-astra", rates: ["8", "0.4", "10", "40"] },
   "compass-6.2-sol": { vendor: "openai", upstream: "gpt-6.2-sol", rates: ["2", "0.1", "2.5", "10"] },
   "compass-6.1-sol": { vendor: "openai", upstream: "gpt-6.1-sol", rates: ["2", "0.1", "2.5", "10"] },

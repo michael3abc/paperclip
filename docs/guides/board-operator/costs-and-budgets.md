@@ -92,6 +92,22 @@ from the canonical checkout. Before changing that source, run
 The ledger's vendor list-price estimate is separate from an actual Compass
 invoice; its rate card and the Paperclip source must agree.
 
+The 2026-12-17 cards `compass-official-2026-12-17` and
+`openai-standard-2026-12-17` cover new `compass-6.3-astra` and
+`gpt-6.3-astra` receipts and live estimates. The [model](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+and [pricing](https://developers.openai.com/api/docs/pricing) tables give USD
+per million input, cached read, 30-minute write and output tokens respectively.
+Short context costs 8 / 0.40 / 10 / 40 and long costs 16 / 0.80 / 20 / 60.
+Fast and priority double those rates. Direct Batch halves them. Flex and
+Ultrafast remain unpriced. Only explicit per-request context selects long
+pricing. Run totals never select a tier. If the final receipt is lost, settlement
+uses the observed checkpoint’s service and context tiers. Unsupported tiers
+remain unpriced and do not qualify for the reference estimate.
+
+Cost by Model shows a separate standard short-context reference for eligible
+unpriced Compass Astra 6.3 usage. It includes writes at ordinary input rates.
+Recorded totals, shares, historical receipts and budgets stay unchanged.
+
 Card version compass-official-2026-12-04 adds `compass-6.2-astra` and
 `compass-6.2-sol`; the direct Codex card `openai-standard-2026-12-04` adds
 `gpt-6.2-astra` and `gpt-6.2-sol`. The dashboard subscription estimate also
@@ -132,6 +148,13 @@ repriced.
 Failed/cancelled status does not exclude a run from accounting. If a final
 receipt is lost but counters and Compass identity were saved, settlement can
 price that observed usage as an estimate explicitly marked as a lower bound.
+Live and final estimates use the same tier checks before any new price is
+recorded. Previously observed spend remains a lower bound if the final receipt
+is lost. If no amount is known, settlement reads each tier from the latest accepted
+`pricingContext`, filling gaps only from that receipt's validated `pricingProvenance`.
+Absent tiers use the usual defaults. Conflicting or malformed evidence leaves
+the event unpriced and excludes it from the standard reference estimate.
+The run keeps the incomplete receipt's `pricingContext`, so a Fast run is estimated at 2x and an unknown or unreadable tier stays unpriced instead of falling back to Standard.
 This does not recover counters that the adapter never sent: the legacy CC Pocket
 adapter returns usage only from a native result, and its cancellation/error
 paths do not stream usage checkpoints. The HOM-453 frozen sample's 70 cancelled

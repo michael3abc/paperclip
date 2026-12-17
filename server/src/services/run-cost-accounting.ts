@@ -20,6 +20,7 @@ import { priceAnthropicReceipt } from "./anthropic-pricing.js";
 import { priceCompassReceipt } from "./compass-pricing.js";
 import { priceCodexReceipt } from "./codex-pricing.js";
 import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
+import { resolveReceiptPricingContext } from "./receipt-pricing-context.js";
 import { replayUsageReceipts, indexPendingUsageReceipts, readPendingRunUsageReceipts, persistUsageReceiptInTransaction, reconcileLateRunUsageReceiptInTransaction, type UsageReceiptIndex } from "./usage-receipts.js";
 import { crashPoint } from "@paperclipai/shared/crash-points";
 
@@ -228,7 +229,7 @@ function withClosureTimeoutEvidence(provenance: Record<string, unknown>, timedOu
  * the rate card as an estimate marked as a lower bound, instead of leaving
  * known numbers unpriced. Zero observed tokens stay unpriced: unknown is never
  * presented as zero cost. */
-function estimateLostReceipt(usage: Record<string, unknown>) {
+function estimateLostReceipt(usage: Record<string, unknown>, pricingContext: NonNullable<ReturnType<typeof resolveReceiptPricingContext>>) {
   const count = (key: string) => amount(usage[key]);
   const inputTokens = count("inputTokens") ?? 0, outputTokens = count("outputTokens") ?? 0;
   const cachedInputTokens = count("cachedInputTokens"), cacheWriteTokens = count("cacheWriteTokens");
@@ -239,6 +240,7 @@ function estimateLostReceipt(usage: Record<string, unknown>) {
   if (Array.isArray(usage.usageByModel) && usage.usageByModel.length > 0) return null;
   const billingType = text(usage.billingType);
   const priced = priceCompassReceipt(priceAnthropicReceipt(priceCodexReceipt({
+    pricingContext,
     complete: true, usageBasis: "per_run", provider: text(usage.provider) ?? undefined,
     biller: text(usage.biller) ?? undefined, model: text(usage.model) ?? undefined,
     billingType: billingType === "metered_api" ? "api" : billingType ?? undefined,
@@ -373,7 +375,12 @@ export async function accountRunCost(db: Db, runId: string, hooks: BudgetService
       } catch { /* An unreadable projection proves nothing; keep the reported cost. */ }
     }
     const knownCostUsd = observedCostUsd ?? reportedCostUsd;
-    const lostReceiptEstimate = receiptUnavailable && knownCostUsd === null ? estimateLostReceipt(usage) : null;
+    const context = knownCostUsd === null ? resolveReceiptPricingContext(usage) : undefined;
+    const lostReceiptEstimate = receiptUnavailable && context ? estimateLostReceipt(usage, context) : null;
+    // Invalid evidence must also exclude a standard short-context report reference.
+    const unpricedEvidence = context === null
+      ? { source: "unknown", serviceTier: "unknown", evidence: "Invalid or conflicting receipt pricing tiers" }
+      : { ...object(usage.pricingProvenance), ...context };
     const costUsd = knownCostUsd ?? lostReceiptEstimate?.costUsdExact ?? null;
     const billingType = text(usage.billingType) ?? "unknown";
     // A lost receipt that already carries a provider-reported cost settles at
@@ -396,7 +403,7 @@ export async function accountRunCost(db: Db, runId: string, hooks: BudgetService
       issueId: text(scope.issueId), projectId: text(scope.projectId), billingCode: text(scope.billingCode),
       provider: text(usage.provider) ?? "unknown", biller: text(usage.biller) ?? text(usage.provider) ?? "unknown",
       providerRequestId: text(usage.providerRequestId),
-      pricingProvenance: withClosureTimeoutEvidence(lostReceiptEstimate?.pricingProvenance ?? lowerBoundProvenance ?? object(usage.pricingProvenance), closureTimedOut, captureFailed),
+      pricingProvenance: withClosureTimeoutEvidence(lostReceiptEstimate?.pricingProvenance ?? lowerBoundProvenance ?? unpricedEvidence, closureTimedOut, captureFailed),
       model: text(usage.model) ?? "unknown", billingType,
       costStatus: lostReceiptEstimate || reportedLowerBound ? "estimated" : (costUsd === null || usage.costStatus === "unpriced" || receiptUnavailable) && billingType !== "subscription_included" && hasBillableEvidence ? "unpriced" : usage.costStatus === "estimated" ? "estimated" : "reported",
       inputTokens: amount(usage.inputTokens) ?? 0, cachedInputTokens: amount(usage.cachedInputTokens) ?? 0, outputTokens: amount(usage.outputTokens) ?? 0,

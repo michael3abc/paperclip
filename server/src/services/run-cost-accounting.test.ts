@@ -12,6 +12,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { agents, applyPendingMigrations, closeRegisteredClients, environmentLeases, budgetReservations, budgetEvaluationWork, budgetPolicies, companies, costEvents, costAdjustments, createDb, heartbeatRuns, projects, promptInjectionInvocations, runUsageReceipts, type Db } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded-postgres.js";
 import { resolveExternalTestDatabaseUrl } from "../__tests__/helpers/external-test-database.js";
+import { costService } from "./costs.js";
+import { priceCompassReceipt } from "./compass-pricing.js";
 import { accountRunCost, createCostAccountingReconciler, readCostAccountingWork } from "./run-cost-accounting.js";
 import { createRunUsageRecorder, persistUsageReceipt, type UsageReceiptEnvelope } from "./usage-receipts.js";
 import * as usageReceipts from "./usage-receipts.js";
@@ -46,9 +48,9 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
   }); });
   afterAll(async () => { if (directory) await fs.rm(directory, { force: true, recursive: true }); await database?.cleanup(); });
 
-  async function seed(change: Partial<typeof heartbeatRuns.$inferInsert> = {}) {
-    const companyId = randomUUID(), agentId = randomUUID(), runId = randomUUID();
-    await db.insert(companies).values({ id: companyId, name: "Accounting", issuePrefix: `ACCT${++fixtureCompanySequence}` });
+  async function seed(change: Partial<typeof heartbeatRuns.$inferInsert> = {}, existingCompany?: string) {
+    const companyId = existingCompany ?? randomUUID(), agentId = randomUUID(), runId = randomUUID();
+    if (!existingCompany) await db.insert(companies).values({ id: companyId, name: "Accounting", issuePrefix: `ACCT${++fixtureCompanySequence}` });
     await db.insert(agents).values({ id: agentId, companyId, name: "Accounting", role: "engineer", status: "idle", adapterType: "process" });
     await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, invocationSource: "on_demand", status: "succeeded",
       costAccountingPending: true, finishedAt: new Date(),
@@ -64,13 +66,14 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
         pricingProvenance: { source: "provider_reported", version: "test" } } };
   }
 
-  async function stoppedLegacy() {
+  async function stoppedLegacy(existingCompany?: string) {
     const sourceId = randomUUID(), processStartedAt = new Date(Date.now() - 1000), finishedAt = new Date();
     const owner = await seed({ runtimeMode: "legacy", status: "failed", errorCode: "codex_harness_crash",
       controllerBootId: legacyControllerBootId, controllerLeaseExpiresAt: null,
       processPid: 42, processGroupId: 42, processStartedAt, finishedAt,
-      usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 1, accountingReceiptReady: false,
-        provider: "openai", model: "test", billingType: "metered_api", costStatus: "unpriced" } });
+      usageJson: { ...(existingCompany ? { accountingReceiptOwner: "native_producer" } : {}),
+        accountingReceiptSourceId: sourceId, accountingReceiptSequence: 1, accountingReceiptReady: false,
+        provider: "openai", model: "test", billingType: "metered_api", costStatus: "unpriced" } }, existingCompany);
     await db.update(agents).set({ adapterType: "codex_local" }).where(eq(agents.id, owner.agentId));
     await db.insert(budgetReservations).values({ companyId: owner.companyId, agentId: owner.agentId,
       runId: owner.runId, amountCents: "0", state: "held", providerStartedAt: processStartedAt });
@@ -278,6 +281,153 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId))).toEqual([]);
   });
 
+  it.each([
+    ["compass", "flex", false], ["compass", "ultrafast", false],
+    ["openai", "flex", false], ["openai", "ultrafast", false],
+    ["compass", "flex", true], ["compass", "ultrafast", true],
+  ] as const)("keeps Astra 6.3 %s %s unpriced through settlement (complete=%s)", async (biller, serviceTier, complete) => {
+    const owner = await stoppedLegacy();
+    const recorder = await createRunUsageRecorder(db, {
+      companyId: owner.companyId, runId: owner.runId, adapterType: "codex_local",
+    }, directory);
+    const model = biller === "compass" ? "compass-6.3-astra" : "gpt-6.3-astra";
+    await recorder.capture({ complete, provider: "openai", biller, model, billingType: "metered_api",
+      usageBasis: "per_run", pricingContext: { serviceTier },
+      usage: { inputTokens: 1000000, cachedInputTokens: 0, outputTokens: 0 } });
+    await db.update(heartbeatRuns).set({ legacyProcessSettlement: owner.proof }).where(eq(heartbeatRuns.id, owner.runId));
+    expect(await accountRunCost(db, owner.runId, {}, new Map())).toBe(true);
+    const rows = await costService(db).byProvider(owner.companyId);
+    expect(rows).toMatchObject([{ model, unpricedEventCount: 1, costCents: 0, referenceUsage: null }]);
+    const [event] = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+    expect(event.pricingProvenance).toMatchObject({ serviceTier });
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, owner.runId));
+    expect(run.usageJson?.accountingReceiptUnavailable === true).toBe(!complete);
+  });
+
+  it("validates Astra tiers before recorder estimates reach settlement and reports", async () => {
+    const companyId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Recorder", issuePrefix: "REC" });
+    const fast = { serviceTier: "fast", contextTier: "long" } as const;
+    const standard = { serviceTier: "standard", contextTier: "short" } as const;
+    const snapshot = async () => ({
+      booked: await db.select().from(costEvents).where(eq(costEvents.costStatus, "estimated")).orderBy(costEvents.id),
+      spend: await db.select({ cents: companies.spentMonthlyCents }).from(companies).where(eq(companies.id, companyId)),
+      reservations: await db.select().from(budgetReservations),
+    });
+    for (const biller of ["compass", "openai"]) {
+      const model = biller === "compass" ? "compass-6.3-astra" : "gpt-6.3-astra";
+      const cases = [
+        ["provenance", undefined, fast, false, 3200],
+        ["split", { serviceTier: "fast" }, { contextTier: "long" }, false, 3200],
+        ["conflict", fast, standard, false, null],
+        ["reverse", standard, fast, false, null],
+        ["flex", undefined, { serviceTier: "flex" }, false, null],
+        ["ultrafast", undefined, { serviceTier: "ultrafast" }, false, null],
+        ["complete conflict", { serviceTier: "flex" }, standard, true, null],
+        ["complete reverse", standard, fast, true, null],
+      ] as const;
+      let before: Awaited<ReturnType<typeof snapshot>> | undefined;
+      for (const [kind, pricingContext, tiers, complete, cents] of cases) {
+        const owner = await stoppedLegacy(companyId);
+        const recorder = await createRunUsageRecorder(db, { companyId, runId: owner.runId, adapterType: "codex_local" }, directory);
+        await recorder.capture({ complete, provider: "openai", biller, model, billingType: "metered_api",
+          usageBasis: "per_run", pricingContext, pricingProvenance: { source: "unknown", ...tiers },
+          usage: { inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 0 } });
+        const [run] = await db.update(heartbeatRuns).set({ legacyProcessSettlement: owner.proof })
+          .where(eq(heartbeatRuns.id, owner.runId)).returning();
+        expect(run.usageJson?.budgetExposure, kind).toMatchObject({ costCents: cents === null ? null : "3200.0000000" });
+        expect(run.usageJson?.pricingProvenance).toMatchObject(tiers);
+        expect(run.usageJson?.pricingContext).toEqual(pricingContext ?? null);
+        expect(await accountRunCost(db, owner.runId, {}, new Map())).toBe(true);
+        await accountRunCost(db, owner.runId, {}, new Map());
+        const events = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+        expect(events, kind).toMatchObject([{ costStatus: cents ? "estimated" : "unpriced", costCents: cents ?? 0 }]);
+        if (cents) {
+          expect(events[0].pricingProvenance).toMatchObject(fast);
+          expect(events[0].pricingProvenance?.evidence).toContain("lower bound");
+        }
+        if (kind === "split") before = await snapshot();
+      }
+      const after = await snapshot();
+      expect(after.booked).toEqual(before!.booked);
+      expect(after.spend).toEqual(before!.spend);
+      expect(after.reservations).toEqual(expect.arrayContaining(before!.reservations));
+      expect((await costService(db).byProvider(companyId)).find(row => row.model === model)).toMatchObject({
+        eventCount: 8, estimatedEventCount: 2, unpricedEventCount: 6, costCents: 6400, referenceUsage: null,
+      });
+    }
+  });
+
+  it("settles Astra checkpoints across receipt formats without changing booked spend", async () => {
+    const companyId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Astra", issuePrefix: "ASTRA" });
+    const fast = { serviceTier: "fast", contextTier: "long" } as const;
+    const standard = { serviceTier: "standard", contextTier: "short" } as const;
+    const snapshot = async () => ({
+      events: await db.select().from(costEvents).where(eq(costEvents.costStatus, "estimated")).orderBy(costEvents.id),
+      company: await db.select({ spent: companies.spentMonthlyCents }).from(companies).where(eq(companies.id, companyId)),
+      reservations: await db.select().from(budgetReservations).orderBy(budgetReservations.runId),
+    });
+    for (const biller of ["compass", "openai"]) {
+      const model = biller === "compass" ? "compass-6.3-astra" : "gpt-6.3-astra";
+      const cases = [
+        ["standard", standard, 800], ["fast", fast, 3200], ["priority", { ...fast, serviceTier: "priority" }, 3200],
+        ["context", fast, 3200], ["provenance", fast, 3200], ["reset", fast, 800],
+        ["flex", { serviceTier: "flex" }, 0], ["ultrafast", { serviceTier: "ultrafast" }, 0],
+        ["malformed", standard, 0], ["conflict", fast, 0], ["bad provenance", standard, 0],
+      ] as const;
+      const before = await snapshot();
+      let booked: Awaited<ReturnType<typeof snapshot>> | undefined;
+      for (const [kind, pricingContext, cents] of cases) {
+        const owner = await stoppedLegacy(companyId);
+        const run = eq(heartbeatRuns.id, owner.runId);
+        // No observed money: exercise missing-price settlement, not the live spend floor.
+        const capture = (sequence: number, checkpoint: UsageReceiptEnvelope["receipt"]) =>
+          persistUsageReceipt(db, { ...receipt(owner, owner.sourceId, sequence, 0), adapterType: "codex_local",
+            liveCostCents: null, receipt: checkpoint });
+        const checkpoint = { complete: false, provider: "openai", biller, model, billingType: "metered_api",
+          usageBasis: "per_run", usage: { inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 0 } } as const;
+        await capture(2, { ...checkpoint, pricingContext, ...(kind === "conflict"
+          ? { pricingProvenance: { source: "unknown" as const, ...standard } } : {}) });
+        const read = async () => (await db.select().from(heartbeatRuns).where(run))[0].usageJson!;
+        if (kind === "reset") {
+          await db.update(heartbeatRuns).set({ usageJson: usageReceipts.preserveAcceptedRunUsageProjectionSql({
+            note: "metadata", pricingContext: null, pricingProvenance: null }) }).where(run);
+          expect(await read()).toMatchObject({ pricingContext: fast, pricingProvenance: fast, note: "metadata" });
+          await capture(3, checkpoint);
+          const cleared = await read();
+          expect(cleared.pricingContext).toBeNull();
+          expect(cleared.pricingProvenance).not.toHaveProperty("serviceTier");
+          expect(cleared.pricingProvenance).not.toHaveProperty("contextTier");
+        }
+        const projection = await read();
+        if (kind === "context") delete projection.pricingProvenance;
+        if (kind === "provenance") delete projection.pricingContext;
+        if (kind === "malformed") projection.pricingContext = "fast";
+        if (kind === "bad provenance") projection.pricingProvenance = { source: "invalid" };
+        await db.update(heartbeatRuns).set({ legacyProcessSettlement: owner.proof, usageJson: projection }).where(run);
+        expect(await accountRunCost(db, owner.runId, {}, new Map())).toBe(true);
+        await accountRunCost(db, owner.runId, {}, new Map());
+        const events = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+        expect(events, kind).toMatchObject([{ costCents: cents, costStatus: cents ? "estimated" : "unpriced" }]);
+        if (cents) {
+          expect(events[0].pricingProvenance?.evidence).toContain("lower bound");
+          expect(events[0].pricingProvenance).toMatchObject(cents === 800 ? standard :
+            { ...fast, serviceTier: kind === "priority" && biller === "openai" ? "priority" : "fast" });
+        }
+        if (kind === "reset") booked = await snapshot();
+      }
+      expect(booked!.events).toHaveLength(before.events.length + 6);
+      const after = await snapshot();
+      expect(after.events).toEqual(booked!.events);
+      expect(after.company).toEqual(booked!.company);
+      expect(after.reservations).toEqual(expect.arrayContaining(booked!.reservations));
+      expect((await costService(db).byProvider(companyId)).find(row => row.model === model)).toMatchObject({
+        eventCount: 11, estimatedEventCount: 6, unpricedEventCount: 5, costCents: 14400, referenceUsage: null,
+      });
+    }
+  });
+
   it("preserves observed spend as a lower bound when the stopped legacy provider lost its final receipt", async () => {
     const owner = await stoppedLegacy();
     await db.update(heartbeatRuns).set({ legacyProcessSettlement: owner.proof,
@@ -290,6 +440,93 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(charge.pricingProvenance?.evidence).toContain("lower bound");
     const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, owner.runId));
     expect(run.usageJson).toMatchObject({ accountingReceiptReady: false, accountingReceiptUnavailable: true });
+  });
+
+  /** A stopped run whose final receipt is lost: tokens and the last projected
+   * pricing context are all that remains, with no cost to settle at. */
+  async function lostReceiptCharge(usage: Record<string, unknown>) {
+    const owner = await stoppedLegacy();
+    await db.update(heartbeatRuns).set({ legacyProcessSettlement: owner.proof,
+      usageJson: { ...owner.run.usageJson, billingType: "metered_api", costStatus: "unpriced",
+        inputTokens: 1_000_000, cachedInputTokens: 400_000, outputTokens: 50_000, ...usage } })
+      .where(eq(heartbeatRuns.id, owner.runId));
+    expect(await accountRunCost(db, owner.runId)).toBe(true);
+    const [charge] = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+    return charge;
+  }
+  const compassSol = { provider: "codex", biller: "compass", model: "compass-6.2-sol" };
+
+  it("prices an incomplete Fast receipt at twice the Standard estimate and keeps the tier evidence", async () => {
+    const standard = await lostReceiptCharge(compassSol);
+    expect(standard).toMatchObject({ costStatus: "estimated", costCents: 254 });
+    expect(standard.pricingProvenance).toMatchObject({ source: "rate_card", serviceTier: "standard" });
+    for (const serviceTier of ["fast", "priority"]) {
+      const fast = await lostReceiptCharge({ ...compassSol, pricingContext: { serviceTier } });
+      expect(fast).toMatchObject({ costStatus: "estimated", costCents: standard.costCents * 2 });
+      expect(fast.pricingProvenance).toMatchObject({ source: "rate_card", serviceTier: "fast" });
+      expect(fast.pricingProvenance?.evidence).toContain("fast processing at 2x standard rates");
+      expect(fast.pricingProvenance?.evidence).toContain("lower bound");
+    }
+    const direct = await lostReceiptCharge({ provider: "openai", biller: "openai", model: "gpt-6.2-sol",
+      pricingContext: { serviceTier: "fast" } });
+    expect(direct).toMatchObject({ costStatus: "estimated", costCents: 508 });
+    expect(direct.pricingProvenance).toMatchObject({ serviceTier: "fast" });
+  });
+
+  it("keeps Standard pricing without a pricing context and leaves unknown or malformed contexts unpriced", async () => {
+    for (const pricingContext of [undefined, null, {}, { serviceTier: "standard" }, { contextTier: "short" }]) {
+      const charge = await lostReceiptCharge({ ...compassSol, pricingContext });
+      expect(charge).toMatchObject({ costStatus: "estimated", costCents: 254 });
+      expect(charge.pricingProvenance).toMatchObject({ serviceTier: "standard" });
+    }
+    // Neither pricer knows "ultra"; a context that does not match the receipt
+    // schema is unreadable. Both stay unpriced instead of falling to Standard.
+    for (const pricingContext of [{ serviceTier: "ultra" }, "fast", ["fast"], { serviceTier: 2 },
+      { serviceTier: "fast", contextTier: "huge" }, { serviceTier: "x".repeat(51) }]) {
+      const charge = await lostReceiptCharge({ ...compassSol, pricingContext });
+      expect(charge).toMatchObject({ costStatus: "unpriced", costCents: 0 });
+      expect(charge.pricingProvenance?.source).not.toBe("rate_card");
+    }
+  });
+
+  it("prices a complete Fast receipt as before and keeps the context through acceptance", async () => {
+    const sourceId = randomUUID();
+    const owner = await seed({ usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 0 } });
+    // The producer prices a complete receipt itself; accounting settles at its money.
+    const priced = priceCompassReceipt({ complete: true, usageBasis: "per_run", provider: "codex", biller: "compass",
+      model: "compass-6.2-sol", billingType: "metered_api", pricingContext: { serviceTier: "fast" },
+      usage: { inputTokens: 1_000_000, cachedInputTokens: 400_000, outputTokens: 50_000 } });
+    const fast = { ...receipt(owner, sourceId, 1, 0), receipt: { ...priced, pricingProvenance: priced.pricingProvenance! } } as UsageReceiptEnvelope;
+    await persistUsageReceipt(db, fast);
+    expect(await accountRunCost(db, owner.runId)).toBe(true);
+    const [charge] = await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, owner.runId));
+    expect(charge).toMatchObject({ costStatus: "estimated", costCents: 508 });
+    expect(charge.pricingProvenance).toMatchObject({ serviceTier: "fast" });
+  });
+
+  it("projects the receipt's pricing context and clears it when a later receipt has none", async () => {
+    const sourceId = randomUUID();
+    const owner = await seed({ status: "running", usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 0 } });
+    const incomplete = (sequence: number, pricingContext?: { serviceTier?: string; contextTier?: "short" | "long" }) => {
+      const base = receipt(owner, sourceId, sequence, 0);
+      return { ...base, receipt: { ...base.receipt, complete: false, costUsd: null, costStatus: "unpriced" as const,
+        pricingProvenance: undefined, ...(pricingContext ? { pricingContext } : {}) } };
+    };
+    const projected = async () => (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, owner.runId)))[0].usageJson;
+    await persistUsageReceipt(db, incomplete(1, { serviceTier: "fast", contextTier: "long" }));
+    expect(await projected()).toMatchObject({ accountingReceiptSequence: 1, pricingContext: { serviceTier: "fast", contextTier: "long" } });
+    await persistUsageReceipt(db, incomplete(2));
+    const cleared = await projected();
+    expect(cleared).toMatchObject({ accountingReceiptSequence: 2, pricingContext: null });
+    expect(Object.hasOwn(cleared ?? {}, "pricingContext")).toBe(true);
+  });
+
+  it("keeps the pricing context through a heartbeat metadata write", async () => {
+    const owner = await seed({ usageJson: { accountingReceiptOwner: "native_producer", pricingContext: { serviceTier: "fast" } } });
+    await db.update(heartbeatRuns).set({ usageJson: usageReceipts.preserveAcceptedRunUsageProjectionSql({ pricingContext: null, note: "completion" }) })
+      .where(eq(heartbeatRuns.id, owner.runId));
+    const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, owner.runId));
+    expect(run.usageJson).toMatchObject({ note: "completion", pricingContext: { serviceTier: "fast" } });
   });
 
   it("preserves included subscription cost policy while legacy usage remains explicitly incomplete", async () => {

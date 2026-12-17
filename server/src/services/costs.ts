@@ -1,5 +1,5 @@
 import { receiptFingerprint } from "./receipt-fingerprint.js";
-import { agentAvatarUrl, resolveAgentAppearance, createCostEventSchema, createServiceCostEventSchema, normalizeCents, isUuidLike, EXTERNAL_API_BILLING_CODE, type MoneyInput, type CostByUserReport, type ExternalApiCostRow } from "@paperclipai/shared";
+import { agentAvatarUrl, resolveAgentAppearance, createCostEventSchema, createServiceCostEventSchema, normalizeCents, isUuidLike, EXTERNAL_API_BILLING_CODE, type MoneyInput, type CostByProviderModel, type CostByUserReport, type ExternalApiCostRow } from "@paperclipai/shared";
 import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Db } from "@paperclipai/db";
@@ -469,8 +469,23 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       if (range?.from) conditions.push(gte(costEvents.occurredAt, range.from));
       if (range?.to) conditions.push(lte(costEvents.occurredAt, range.to));
 
+      const eligible = sql`${costEvents.model} = 'compass-6.3-astra'
+        and ${costEvents.biller} = 'compass' and ${costEvents.billingType} = 'metered_api'
+        and ${costEvents.costStatus} = 'unpriced' and ${costEvents.costCents} = 0
+        and coalesce(${costEvents.reportedCostCents}, 0) = 0
+        and coalesce(${costEvents.pricingProvenance}->>'serviceTier', 'standard') in ('standard', 'default')
+        and coalesce(${costEvents.pricingProvenance}->>'contextTier', 'short') = 'short'
+        and (${ordinaryInputTokens} > 0 or ${costEvents.cachedInputTokens} > 0 or ${costEvents.outputTokens} > 0)`;
+
       return db
         .select({
+          referenceUsage: sql<CostByProviderModel["referenceUsage"]>`
+            case when count(*) filter (where ${eligible}) > 0 then json_build_object(
+              'events', count(*) filter (where ${eligible}),
+              'inputTokens', sum(${ordinaryInputTokens}) filter (where ${eligible}),
+              'cachedInputTokens', sum(${costEvents.cachedInputTokens}) filter (where ${eligible}),
+              'outputTokens', sum(${costEvents.outputTokens}) filter (where ${eligible})
+            ) end`,
           provider: costEvents.provider,
           biller: costEvents.biller,
           billingType: costEvents.billingType,

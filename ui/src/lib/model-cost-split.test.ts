@@ -69,6 +69,7 @@ describe("splitModelCosts", () => {
     expect(subscription.unpriced.reduce((sum, item) => sum + item.tokens, 0)).toBe(500);
     expect(compass.totalCents).toBe(0);
     expect(compass.unpriced).toMatchObject([{ label: "GPT-6.3 Astra", events: 11 }]);
+    expect(compass.unpriced[0]?.reference).toBeUndefined();
   });
 
   it.each([
