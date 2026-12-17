@@ -4021,9 +4021,28 @@ rl.on("line", (line) => {
       await db.insert(agentApiKeys).values({ companyId: company.id, agentId: agent.id, name: "Ordinary key",
         responsibleUserId: otherResponsibleUser, keyHash: createHash("sha256").update(ordinaryKey).digest("hex"),
       });
+      // A second request in the same app cannot inherit the first request's
+      // attestation, even when it supplies matching identifiers and a fake expiry.
+      const expiresAt = Date.now() + 60_000;
       const ordinary = await request(app).post("/api/tool-gateway/sessions")
-        .set("Authorization", `Bearer ${ordinaryKey}`).set("X-Paperclip-Run-Id", run.id).send({ runId: run.id });
+        .set("Authorization", `Bearer ${ordinaryKey}`).set("X-Paperclip-Run-Id", run.id)
+        .set("X-Paperclip-Verified-Agent-Session", verified.id)
+        .send({ runId: run.id, signedRunExpiresAt: expiresAt, signedRun: { ...base, expiresAt } });
       expect(ordinary.status, JSON.stringify(ordinary.body)).toBe(201);
+      const [ordinaryRow] = await db.select().from(toolGatewaySessions)
+        .where(eq(toolGatewaySessions.id, ordinary.body.sessionId));
+      expect(ordinaryRow?.clientSubjectId).toBeNull();
+
+      const skew = vi.spyOn(Date, "now").mockReturnValueOnce(Date.now() - 3 * 24 * 60 * 60 * 1000);
+      const expired = createLocalAgentJwt(agent.id, company.id, "process", run.id);
+      skew.mockRestore();
+      expect(expired).toBeTruthy();
+      for (const bearer of [`${expired!.split(".").slice(0, 2).join(".")}.forged`, expired]) {
+        const rejected = await request(app).post("/api/tool-gateway/sessions")
+          .set("Authorization", `Bearer ${bearer}`)
+          .send({ ...base, signedRunExpiresAt: expiresAt });
+        expect(rejected.status).toBe(401);
+      }
       const board = await gateway.createSession({ ...base, actorType: "user", actorId: "board" });
       const tool = (await gateway.listToolsForSession(verified.token))
         .find(item => item.connectionId === connection.connection.id)!;
@@ -4060,14 +4079,17 @@ rl.on("line", (line) => {
     }
   });
 
-  it.each(["valid", "cancelled", "reassigned"] as const)("rechecks the verified original credential when approving an agent action (%s)", async state => {
+  it.each(["valid", "cancelled", "reassigned", "expired"] as const)("rechecks the verified original credential when approving an agent action (%s)", async state => {
     vi.stubEnv("PAPERCLIP_AGENT_JWT_SECRET", "synthetic-gateway-run-test-signature-only");
+    vi.stubEnv("PAPERCLIP_AGENT_JWT_TTL_SECONDS", "60");
     const company = await createCompany(db);
     const agent = await createAgent(db, company.id);
     const { run } = await createIssueAndRun(db, company.id, agent.id);
     const remote = await startFakeRemoteMcpServer(request => ({
       body: { jsonrpc: "2.0", id: request.body?.id, result: { content: [{ type: "text", text: "approved protected action" }] } },
     }));
+    const clock = Date.now;
+    const sourceClock = vi.spyOn(Date, "now");
     try {
       const fixture = await createRemoteMcpTool(db, company.id, {
         applicationKey: "binding-approval", toolName: "fixture_write", url: remote.url,
@@ -4099,6 +4121,9 @@ rl.on("line", (line) => {
         await createActiveMember(db, company.id, "new-responsible-user");
         await db.update(heartbeatRuns).set({ responsibleUserId: "new-responsible-user" }).where(eq(heartbeatRuns.id, run.id));
       }
+      // Advance past the original JWT lifetime while the derived session and
+      // approval still have time left. The route must recheck the original expiry.
+      if (state === "expired") sourceClock.mockImplementation(() => clock() + 61_000);
       const revoked = state !== "valid";
       if (revoked) {
         const denied = await call();
@@ -4112,6 +4137,7 @@ rl.on("line", (line) => {
       expect(remote.requests).toHaveLength(revoked ? 0 : 1);
       if (!revoked) expect(remote.requests[0]?.headers["x-paperclip-verified-agent-session"]).toBe(session.id);
     } finally {
+      sourceClock.mockRestore();
       await remote.close();
     }
   });

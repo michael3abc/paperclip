@@ -160,7 +160,8 @@ run credential or scoped Session Bridge credential and sends
 `X-Paperclip-Company-Id`, `X-Paperclip-Agent-Id` and
 `X-Paperclip-Verified-Agent-Session` from that identity. The connection's grant and
 tool policies still apply. For the session creation API, only a signed Agent
-JWT accepted for its active run can establish this binding. An Agent API key,
+JWT accepted for its active run can establish this binding. Authentication
+passes this attestation to the route only for the request that verified it. An Agent API key,
 run ID header, or board-created session cannot establish it. Protected calls
 and approvals recheck the run, JWT expiry, and original responsible user and
 identity context. Runtime-issued heartbeat gateway tokens and scoped Bridge
