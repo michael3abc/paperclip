@@ -619,9 +619,8 @@ describe("Connectors landing page", () => {
     listConnectionsMock.mockResolvedValue({ connections: [connection({ name: "Native" }), ...gateways.map((provider, index) => connection({ id: `gateway-${index}`, applicationId: `app-${index}`, name: `Gateway ${index}`, config: { sourceTemplateKey: provider } }))] });
     listComposioAppsMock.mockImplementation((id: string) => ({ apps: [{ provider: gateways[Number(id.split("-")[1])], appSlug: "notion", appName: "Notion", connectionId: id, toolkit: "notion", checkedAt: new Date().toISOString(), status: "connected", accounts: [{ id: "same-id", alias: "Work", status: "ACTIVE", isDefault: false }] }] }));
     await renderBrowse(false, { source: "installed" });
-    await openAccounts("notion");
     expect(container.querySelectorAll('[data-app-slug="notion"]')).toHaveLength(1);
-    const row = container.querySelector('[data-app-slug="notion"]')!;
+    const row = await openAccounts("notion");
     expect(row.querySelectorAll('button[aria-label^="Manage "][aria-label$=" connection"]')).toHaveLength(5);
     expect(row.querySelectorAll('button[aria-label="Manage Work connection"]')).toHaveLength(4);
     expect(row.textContent).toContain("Native");
@@ -838,9 +837,12 @@ describe("Connectors landing page", () => {
     await search("Notion");
     expect(container.querySelectorAll('[data-app-slug="notion"]')).toHaveLength(1);
     expect(container.querySelector('[data-app-slug="notion"] button[aria-label*="third-party"]')).toBeNull();
-    expect(container.querySelector('[data-app-slug="google-sheets"]')).toBeNull();
-    expect(container.querySelector('[data-app-slug="github-api"]')).toBeNull();
-    expect(container.querySelector('[data-app-slug="context7"]')).toBeNull();
+    for (const name of ["Google Sheets", "GitHub API", "Context7"]) {
+      await search(name);
+      expect(container.querySelector('[aria-checked="true"]')?.textContent).toBe("All");
+      expect(container.querySelector(`[data-app-slug="${indexedApp(name).slug}"]`), name).toBeNull();
+      expect(container.textContent).toContain("No connectors match");
+    }
     await search("HubSpot");
     expect(container.querySelectorAll('[data-app-slug="hubspot"]')).toHaveLength(1);
     expect(container.querySelector('[data-app-slug="hubspot"] button[aria-label="Connect HubSpot"]')).toBeTruthy();
@@ -917,11 +919,8 @@ describe("Connectors landing page", () => {
     listApplicationsMock.mockResolvedValue({ applications: [application({ id: "slack-app", name: "Slack", metadata: { sourceTemplateKey: "slack" } })] });
     listConnectionsMock.mockResolvedValue({ connections: [connection({ applicationId: "slack-app", name: "Team Slack", transport: "mcp_remote", config: { sourceTemplateKey: "slack" } })] });
     await renderBrowse(true, { cloud: true });
-    await openAccounts("slack");
-
-    const rows = container.querySelectorAll('[data-app-slug="slack"]');
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.textContent).toContain("Team Slack");
+    expect(container.querySelectorAll('[data-app-slug="slack"]')).toHaveLength(1);
+    expect((await openAccounts("slack")).textContent).toContain("Team Slack");
   });
 
   // The other tests use a handful of catalog entries, which hides how the work grows.
@@ -1226,6 +1225,10 @@ describe("Connectors landing page", () => {
     await renderBrowse();
 
     expect(container.querySelector('[data-app-slug="google-calendar"]')).toBeNull();
+    await search("Work calendar");
+    expect(container.querySelector('[aria-checked="true"]')?.textContent).toBe("Installed");
+    expect(Array.from(container.querySelectorAll<HTMLElement>("[data-app-slug]"), tile => tile.dataset.appSlug))
+      .toEqual(["googlecalendar"]);
     await openAccounts("googlecalendar");
     expect(container.querySelector('[data-app-slug="googlecalendar"]')?.textContent).toContain("Work calendar");
     expect(container.textContent?.split("Work calendar").length).toBe(2);
@@ -1545,15 +1548,21 @@ describe("Connectors landing page", () => {
     ] });
     listConnectionsMock.mockResolvedValue({ connections: [
       connection({ id: "github-account", applicationId: "github-tools", name: "My GitHub" }),
-      connection({ id: "chat-tools", applicationId: "chat-app", connectionPurpose: "channel" }),
+      connection({ id: "chat-tools", applicationId: "chat-app", name: "Legacy channel account", connectionPurpose: "channel" }),
     ] });
     chatListMock.mockResolvedValue([
       { id: "endpoint-1", provider: "github", status: "active", assignedAgentName: "Review agent", botLabel: "Review bot", assignedAgentId: "agent-1" },
       { id: "endpoint-2", provider: "github", status: "draft", assignedAgentName: "Draft agent", assignedAgentId: "agent-2" },
     ]);
     const client = await renderBrowse();
+    expect(Array.from(container.querySelectorAll<HTMLElement>("[data-app-slug]"), tile => tile.dataset.appSlug).sort())
+      .toEqual(["github", "github-code-review-bot"]);
+    expect(container.textContent).not.toContain("Legacy bot");
     const tools = await openAccounts("github");
-
+    expect(Array.from(tools.querySelectorAll("button[aria-label^='Manage ']"), button => button.getAttribute("aria-label")))
+      .toEqual(["Manage My GitHub connection"]);
+    expect(tools.textContent).not.toContain("Legacy bot");
+    expect(tools.textContent).not.toContain("Legacy channel account");
     expect(tools.textContent).toContain("My GitHub");
     expect(tools.textContent).not.toContain("Review agent");
 
@@ -1562,6 +1571,9 @@ describe("Connectors landing page", () => {
     await back();
     await installed();
     let bots = await openAccounts("github-code-review-bot");
+    expect(Array.from(bots.querySelectorAll("button[aria-label^='Manage ']"), button => button.getAttribute("aria-label")).sort())
+      .toEqual(["Manage Draft agent GitHub Code Review Bot connection", "Manage Review agent GitHub Code Review Bot connection"]);
+    expect(bots.textContent).not.toContain("Legacy channel account");
     expect(bots.textContent).toContain("Review agent · Code review bot");
     expect(bots.textContent).toContain("Draft agent");
     expect(bots.textContent).not.toContain("My GitHub");
