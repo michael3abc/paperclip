@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 
+import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { AssistantConnection } from "./AssistantConnection";
+import { TailscaleConnector } from "./TailscaleConnector";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Browse, pendingFirstSignInOnlyApplicationIds } from "./Browse";
+import { Browse, ConnectorCard, type ConnectorRowModel, pendingFirstSignInOnlyApplicationIds } from "./Browse";
 import { ApiError } from "@/api/client";
 import { aiConnectionRouterAppDefinition, CONNECTABLE_APP_DEFINITIONS, getAppStoreDefinition } from "@paperclipai/shared";
 import { queryKeys } from "@/lib/queryKeys";
@@ -55,7 +58,7 @@ const poolRemoveMock = vi.hoisted(() => vi.fn());
 vi.mock("@/api/ai-connection-pools", () => ({ aiConnectionPoolsApi: { list: poolListMock, remove: poolRemoveMock } }));
 
 const assistantConnectionsMock = vi.hoisted(() => vi.fn());
-vi.mock("@/api/publicMcp", () => ({ publicMcpApi: { connections: assistantConnectionsMock } }));
+vi.mock("@/api/publicMcp", () => ({ publicMcpApi: { setup: async () => ({ serverUrl: "https://example.com/mcp" }), connections: assistantConnectionsMock } }));
 const tailscaleConnectionsMock = vi.hoisted(() => vi.fn(async () => [] as Array<{ id: string; companyId: string; name: string; status: string }>));
 vi.mock("@/api/tailscale", () => ({ tailscaleApi: { list: tailscaleConnectionsMock } }));
 
@@ -69,7 +72,7 @@ const listUserDirectoryMock = vi.hoisted(() => vi.fn());
 const boardAccessMock = vi.hoisted(() => vi.fn());
 const archiveConnectionMock = vi.hoisted(() => vi.fn());
 const pushToastMock = vi.hoisted(() => vi.fn());
-const navigateMock = vi.hoisted(() => vi.fn());
+
 const setBreadcrumbsMock = vi.hoisted(() => vi.fn());
 const experimentalMock = vi.hoisted(() => vi.fn());
 const chatSetupMock = vi.hoisted(() => vi.fn());
@@ -107,13 +110,8 @@ vi.mock("@/api/access", () => ({
   },
 }));
 
-vi.mock("@/lib/router", () => ({
-  Link: ({ children, to, className }: { children: React.ReactNode; to: string; className?: string }) => (
-    <a href={to} className={className}>{children}</a>
-  ),
-  useNavigate: () => navigateMock,
-  useParams: () => ({}),
-}));
+vi.mock("@/api/mcpSkills", () => ({ mcpSkillsApi: { list: vi.fn(async () => []) } }));
+vi.mock("@/api/companySkills", () => ({ companySkillsApi: { catalogList: vi.fn(async () => []), list: vi.fn(async () => []) } }));
 
 vi.mock("@/context/CompanyContext", () => ({
   useCompany: () => ({
@@ -260,21 +258,75 @@ describe("Connectors landing page", () => {
     vi.clearAllMocks();
   });
 
+  function RoutedBrowse() {
+    return (
+      <TooltipProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/:companyPrefix/apps" element={<Browse />} />
+            <Route path="/:companyPrefix/apps/plugin/:pluginKey" element={<Browse />} />
+            <Route path="/:companyPrefix/apps/category/:categoryId" element={<Browse />} />
+            <Route path="*" element={<output>Destination</output>} />
+            <Route path="/:companyPrefix/apps/assistant-connection" element={<AssistantConnection />} />
+            <Route path="/:companyPrefix/apps/tailscale" element={<TailscaleConnector />} />
+          </Routes>
+        </BrowserRouter>
+      </TooltipProvider>
+    );
+  }
+
+  async function back() {
+    const previous = location.href;
+    await act(() => history.back());
+    await vi.waitFor(() => {
+      expect(location.href).not.toBe(previous);
+      expect(container.querySelector(location.pathname.includes("/plugin/") ? "#plugin-accounts-title" : '[aria-label="App filters"]')).toBeTruthy();
+    });
+    await flushReact();
+  }
+
+  async function installed() {
+    await clickButton("Plugins", container);
+    await vi.waitFor(() => expect(container.querySelector('[aria-label="App filters"]')).toBeTruthy());
+    expect(location.pathname + location.search).toBe("/PAP/apps");
+    await clickButton("Installed", container);
+  }
+
+  async function openAssistant() {
+    await clickButton("Assistant Connection (MCP)", container);
+    expect(location.pathname).toBe("/PAP/apps/assistant-connection");
+    await vi.waitFor(() => expect(container.querySelector("#connected-assistants")).toBeTruthy());
+  }
+
+  async function openAccounts(slug: string) {
+    const tile = container.querySelector<HTMLButtonElement>(`[data-app-slug="${slug}"] h3 button`);
+    expect(tile, slug).toBeTruthy();
+    expect(container.querySelector("#plugin-accounts-title")).toBeNull();
+    await act(() => tile!.click());
+    await flushReact();
+    expect(location.pathname).toMatch(/^\/PAP\/apps\/plugin\/[^/]+%3A[^/]+$/);
+    await vi.waitFor(() => expect(container.querySelector("#plugin-accounts-title")).toBeTruthy());
+    const row = container.querySelector<HTMLElement>(`section[aria-labelledby="plugin-accounts-title"] [data-app-slug="${slug}"]`);
+    expect(row, slug).toBeTruthy();
+    return row!;
+  }
+
   async function renderBrowse(showAccounts = true, options: { cloud?: boolean; source?: "all" | "installed" } = {}) {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
     if (options.cloud) client.setQueryData(queryKeys.health, { status: "ok", cloud: { managed: true } });
+    window.history.replaceState({}, "", "/PAP/apps" + location.search);
     root = createRoot(container);
     await act(async () => {
       root.render(
         <QueryClientProvider client={client}>
-          <TooltipProvider><Browse /></TooltipProvider>
+          <RoutedBrowse />
         </QueryClientProvider>,
       );
     });
     await flushReact();
-    // Account details belong to Installed; catalog tests explicitly select All.
+    // Installed lists tiles. Only the plugin detail route renders account rows.
     if (showAccounts || options.source) {
       await clickButton(options.source === "all" ? "All" : "Installed", container);
     }
@@ -282,7 +334,7 @@ describe("Connectors landing page", () => {
   }
 
   it("shows provider catalog rows and splits legacy gateway accounts by API format", async () => {
-    const slugs = ["notion", "openrouter", "bedrock", "google", "responses-api", "messages-api", "chat-completions-api", "local"];
+    const slugs = ["notion", "openrouter", "bedrock", "antigravity", "responses-api", "messages-api", "chat-completions-api", "local"];
     listGalleryMock.mockResolvedValue({ apps: slugs.map(slug => getAppStoreDefinition(slug)) });
     listApplicationsMock.mockResolvedValue({ applications: [application({ id: "gateway-app", name: "Model gateway", applicationKey: "app-gallery:gateway", metadata: { sourceTemplateKey: "gateway" } })] });
     listConnectionsMock.mockResolvedValue({ connections: ["responses", "messages"].map(protocol => connection({
@@ -292,27 +344,36 @@ describe("Connectors landing page", () => {
     await renderBrowse(true, { source: "all" });
     expect(container.textContent).not.toContain("Connect a model provider");
     expect(container.textContent).not.toContain("Model gateway");
-    for (const slug of slugs) expect(container.querySelector(`[data-app-slug="${slug}"]`)).not.toBeNull();
+    for (const slug of slugs) {
+      await search(slug);
+      expect(container.querySelector(`[data-app-slug="${slug}"]`), slug).toBeTruthy();
+    }
+    await search("");
     await clickButton("Installed", container);
-    const responses = container.querySelector('[data-app-slug="responses-api"]')!;
-    const messages = container.querySelector('[data-app-slug="messages-api"]')!;
+    const responses = await openAccounts("responses-api");
     expect(responses.textContent).toContain("responses account");
     expect(responses.textContent).not.toContain("messages account");
+    await installed();
+    const messages = await openAccounts("messages-api");
     expect(messages.textContent).toContain("messages account");
+    expect(messages.textContent).not.toContain("responses account");
+    await clickButton("Plugins", container);
+    await vi.waitFor(() => expect(container.querySelector('[aria-label="App filters"]')).toBeTruthy());
     await clickButton("All", container);
+
     await search("Bedrock");
     const bedrock = container.querySelector('[data-app-slug="bedrock"]')!;
     await clickButton("Connect", bedrock);
-    expect(navigateMock).toHaveBeenCalledWith("/apps/connect?source=bedrock");
+    expect(location.pathname + location.search).toBe("/PAP/apps/connect?source=bedrock");
   });
 
-    it("offers assistant setup from Plugins Add without choosing an agent", async () => {
+  it("offers assistant setup from Plugins Add without choosing an agent", async () => {
     await renderBrowse(false);
     const menu = await openAddMenu();
     const assistant = Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(item => item.textContent?.startsWith("Assistant connection"));
     expect(assistant).toBeTruthy();
     await act(() => assistant!.click());
-    expect(navigateMock).toHaveBeenCalledWith("/apps/assistant-connection");
+    expect(location.pathname + location.search).toBe("/PAP/apps/assistant-connection");
     expect(chatSetupMock).not.toHaveBeenCalled();
   });
 
@@ -322,7 +383,8 @@ describe("Connectors landing page", () => {
     const button = container.querySelector<HTMLButtonElement>('button[title="Tailscale"]');
     expect(button).not.toBeNull();
     await act(() => button!.click());
-    expect(navigateMock).toHaveBeenCalledWith("/apps/tailscale");
+    expect(location.pathname + location.search).toBe("/PAP/apps/tailscale");
+    await vi.waitFor(() => expect(container.querySelector("h1")?.textContent).toBe("Tailscale"));
     expect(container.textContent).not.toContain("No connectors match");
   });
 
@@ -338,19 +400,22 @@ describe("Connectors landing page", () => {
     expect(container.querySelector('[data-app-slug="openai"]')).toBeNull();
   });
 
-
-
   it("shows a connected tailnet in Installed and removes it when disconnected", async () => {
-    tailscaleConnectionsMock.mockResolvedValueOnce([{ id: "tailnet", companyId: "company-1", name: "Home tailnet", status: "connected" }]);
+    tailscaleConnectionsMock.mockResolvedValue([{ id: "tailnet", companyId: "company-1", name: "Home tailnet", status: "connected" }]);
     const client = await renderBrowse(false);
     await clickButton("Installed", container);
-    expect(container.querySelector('[data-app-slug="tailscale"]')?.textContent).toContain("Home tailnet");
+    await clickButton("Tailscale", container);
+    expect(location.pathname).toBe("/PAP/apps/tailscale");
+    await vi.waitFor(() => expect(container.textContent).toContain("Home tailnet"));
+    tailscaleConnectionsMock.mockResolvedValue([]);
     await act(async () => { await client.invalidateQueries({ queryKey: ["tailscale-connections", "company-1"] }); });
     await flushReact();
+    await back();
+    await clickButton("Installed", container);
     expect(container.querySelector('[data-app-slug="tailscale"]')).toBeNull();
   });
 
-    it("keeps assistant setup in Add when filtering connection sources", async () => {
+  it("keeps assistant setup in Add when filtering connection sources", async () => {
     await renderBrowse(false);
     await clickButton("Composio", container);
     expect(container.querySelector('button[aria-haspopup="menu"]')).toBeTruthy();
@@ -365,14 +430,15 @@ describe("Connectors landing page", () => {
     assistantConnectionsMock.mockResolvedValue([assistantGrant]);
     const client = await renderBrowse(false);
     await clickButton("Installed", container);
-    const manage = container.querySelector<HTMLButtonElement>('[aria-label="Manage Assistant Connection (MCP)"]');
-    expect(manage).not.toBeNull();
-    expect(container.querySelector('[data-app-slug="assistant-connection"]')?.textContent).toContain("Claude");
-    await act(() => manage!.click());
-    expect(navigateMock).toHaveBeenCalledWith("/apps/assistant-connection");
+    await openAssistant();
+    expect(container.querySelector('[aria-labelledby="connected-assistants"]')?.textContent).toContain("Claude");
+
     assistantConnectionsMock.mockResolvedValue([{ ...assistantGrant, revokedAt: "2026-10-06T01:00:00Z" }]);
     await act(async () => { await client.invalidateQueries({ queryKey: ["mcp-connections"] }); });
     await flushReact();
+    await back();
+    await clickButton("Installed", container);
+    expect(container.querySelector('[aria-checked="true"]')?.textContent).toBe("Installed");
     expect(container.querySelector('[data-app-slug="assistant-connection"]')).toBeNull();
   });
 
@@ -384,6 +450,7 @@ describe("Connectors landing page", () => {
     assistantConnectionsMock.mockResolvedValue(grants);
     await renderBrowse(false);
     await clickButton("Installed", container);
+    expect(container.querySelector('[aria-checked="true"]')?.textContent).toBe("Installed");
     expect(container.querySelector('[data-app-slug="assistant-connection"]')).toBeNull();
   });
 
@@ -392,23 +459,26 @@ describe("Connectors landing page", () => {
     assistantConnectionsMock.mockReturnValue(new Promise<typeof assistantGrant[]>(done => { resolve = done; }));
     await renderBrowse(false);
     await clickButton("Installed", container);
-    expect(container.textContent).toContain("Checking your connection status");
     expect(container.textContent).not.toContain("No connectors match");
+    await openAssistant();
+    expect(container.textContent).toContain("Loading connections");
     await act(() => resolve([assistantGrant]));
     await flushReact();
-    expect(container.querySelector('[aria-label="Manage Assistant Connection (MCP)"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label^="Revoke "]')?.ariaLabel).toContain("Claude");
   });
 
   it("shows a retryable assistant status failure in Installed instead of an empty result", async () => {
     assistantConnectionsMock.mockRejectedValue(new Error("offline"));
     await renderBrowse(false);
     await clickButton("Installed", container);
-    expect(container.textContent).toContain("Couldn't load your connection status");
+    expect(container.textContent).toContain("Couldn’t load your connection status");
     expect(container.textContent).not.toContain("No connectors match");
+    await openAssistant();
+    expect(container.textContent).toContain("Couldn't load your connections");
     assistantConnectionsMock.mockResolvedValue([assistantGrant]);
     await clickButton("Retry", container);
     await flushReact();
-    expect(container.querySelector('[aria-label="Manage Assistant Connection (MCP)"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label^="Revoke "]')?.ariaLabel).toContain("Claude");
   });
 
   function indexedApp(name: string, providers: ("composio" | "arcade" | "executor")[] = ["composio"]): AggregatorAppCatalogEntry {
@@ -480,7 +550,7 @@ describe("Connectors landing page", () => {
     return document.querySelector<HTMLElement>('[role="menu"]')!;
   }
 
-  it("defaults to Paperclip with five chips, expands search to All, and retains explicit source scope", async () => {
+  it("shows four source filters, searches All and retains explicit source scope", async () => {
     aggregatorCatalogMock.push(indexedApp("Remote App", ["composio"]));
     await renderBrowse(false, { source: "all" });
     expect(container.querySelector('[aria-label="App filters"]')?.textContent).toBe("AllComposioArcadeInstalled");
@@ -522,18 +592,21 @@ describe("Connectors landing page", () => {
     await clickButton("All", container);
     expect(container.querySelector('[data-app-slug="notion"]')?.getAttribute("data-connected")).toBe("true");
     await clickButton("Installed", container);
+    await openAccounts("notion");
     expect(container.querySelector('[data-app-slug="notion"]')?.textContent).toContain("Native Notion");
   });
 
   it("does not reuse another viewing user's managed-account cache", async () => {
     composioFixture();
     const client = await renderBrowse(false, { source: "installed" });
+    await openAccounts("fathom");
     expect(container.textContent).toContain("Meeting notes");
     listComposioAppsMock.mockResolvedValue({ apps: [] });
     accountIdentity.userId = "another-user";
-    await act(async () => root.render(<QueryClientProvider client={client}><TooltipProvider><Browse /></TooltipProvider></QueryClientProvider>));
+    await act(async () => root.render(<QueryClientProvider client={client}><RoutedBrowse /></QueryClientProvider>));
     await flushReact();
     expect(container.textContent).not.toContain("Meeting notes");
+    expect(location.pathname).toBe("/PAP/apps/plugin/aggregator%3Afathom");
     expect(client.getQueryData(queryKeys.tools.aggregatorApps("conn-notion", "board-user"))).toBeTruthy();
     expect(client.getQueryData<{ apps: unknown[] }>(queryKeys.tools.aggregatorApps("conn-notion", "another-user"))?.apps).toEqual([]);
   });
@@ -546,12 +619,14 @@ describe("Connectors landing page", () => {
     listConnectionsMock.mockResolvedValue({ connections: [connection({ name: "Native" }), ...gateways.map((provider, index) => connection({ id: `gateway-${index}`, applicationId: `app-${index}`, name: `Gateway ${index}`, config: { sourceTemplateKey: provider } }))] });
     listComposioAppsMock.mockImplementation((id: string) => ({ apps: [{ provider: gateways[Number(id.split("-")[1])], appSlug: "notion", appName: "Notion", connectionId: id, toolkit: "notion", checkedAt: new Date().toISOString(), status: "connected", accounts: [{ id: "same-id", alias: "Work", status: "ACTIVE", isDefault: false }] }] }));
     await renderBrowse(false, { source: "installed" });
+    await openAccounts("notion");
     expect(container.querySelectorAll('[data-app-slug="notion"]')).toHaveLength(1);
     const row = container.querySelector('[data-app-slug="notion"]')!;
-    await clickButton("5 connections", row);
+    expect(row.querySelectorAll('button[aria-label^="Manage "][aria-label$=" connection"]')).toHaveLength(5);
     expect(row.querySelectorAll('button[aria-label="Manage Work connection"]')).toHaveLength(4);
     expect(row.textContent).toContain("Native");
     for (const provider of ["Composio", "Arcade", "Executor"]) expect(row.textContent).toContain(`Managed by ${provider}`);
+    await installed();
     await clickButton("Arcade", container);
     expect(container.querySelector('[data-app-slug="notion"]')?.getAttribute("data-connected")).toBe("true");
     expect(container.querySelector('[data-app-slug="notion"] button[aria-label="Connect Notion"]')).toBeNull();
@@ -560,11 +635,12 @@ describe("Connectors landing page", () => {
   it("offers only provider management in imported account menus", async () => {
     composioFixture();
     await renderBrowse();
+    await openAccounts("fathom");
     const items = await connectionMenu();
     expect(items.map(item => item.textContent?.trim())).toEqual(["Open in Composio"]);
     expect(items[0].getAttribute("href")).toBe("https://dashboard.composio.dev/~/org/connect/apps");
     expect(items[0].getAttribute("target")).toBe("_blank");
-    expect(navigateMock).not.toHaveBeenCalled();
+    expect(location.pathname).toBe("/PAP/apps/plugin/aggregator%3Afathom");
     expect(manageComposioAppAccountMock).not.toHaveBeenCalled();
     expect(archiveConnectionMock).not.toHaveBeenCalled();
   });
@@ -572,6 +648,7 @@ describe("Connectors landing page", () => {
   it("does not expose local deletion or renaming for imported accounts", async () => {
     composioFixture();
     await renderBrowse();
+    await openAccounts("fathom");
     const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Manage Meeting notes connection"]')!;
     await act(() => { trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); });
     await flushReact();
@@ -586,23 +663,26 @@ describe("Connectors landing page", () => {
     listUserDirectoryMock.mockResolvedValue({ users: [{ principalId: "user-1", status: "active", user: { id: "user-1", name: "Dotta", email: "dotta@example.com", image: null } }] });
     aggregatorCatalogMock.push(...Array.from({ length: 60 }, (_, index) => indexedApp(`Indexed App ${index}`)));
     await renderBrowse(true, { source: "installed" });
+    await openAccounts("fathom");
     const fathom = container.querySelector('[data-app-slug="fathom"]')!;
     expect(fathom.getAttribute("data-connected")).toBe("true");
-    expect(fathom.textContent).toContain("Accounts managed in Composio.");
+    expect(container.textContent).toContain("Managed by Composio");
     expect(fathom.textContent).toContain("Managed by Composio ·“Composio account”");
     expect(fathom.textContent).not.toContain("Connected by");
     expect(fathom.textContent).not.toContain("Dotta");
     expect(fathom.querySelector('[title="Connected"]')).toBeTruthy();
     expect(fathom.querySelector('button[aria-label="Manage Meeting notes"]')).toBeTruthy();
     expect(fathom.querySelector('button[aria-label="Connect Fathom"]')).toBeNull();
+    await installed();
     expect(container.querySelector('[aria-label="Connector catalog pages"]')).toBeNull();
     await search("Meeting notes");
     expect(container.querySelectorAll('[data-app-slug="fathom"]')).toHaveLength(1);
+    await openAccounts("fathom");
     await clickButton("Manage", container);
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Meeting notes");
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain('“Composio account”');
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Accounts and sign-in are managed in Composio.");
-    expect(document.querySelectorAll('[role="dialog"] a[href="/apps/conn-notion/permissions"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[role="dialog"] a[href="/PAP/apps/conn-notion/permissions"]')).toHaveLength(1);
     expect(replayLeaks("Meeting notes", document.querySelector('[role="dialog"]')!)).toEqual({ rendered: true, recorded: false });
     expect(replayLeaks("Composio account", document.querySelector('[role="dialog"]')!)).toEqual({ rendered: true, recorded: false });
     expect(openNewIssueMock).not.toHaveBeenCalled();
@@ -614,6 +694,7 @@ describe("Connectors landing page", () => {
     listComposioAppsMock.mockResolvedValue({ apps: [pending] });
     refreshComposioAppsMock.mockResolvedValue({ apps: [pending] });
     await renderBrowse();
+    await openAccounts("fathom");
     const fathom = container.querySelector('[data-app-slug="fathom"]')!;
     expect(fathom.textContent).toContain("Waiting for sign-in");
     expect(fathom.textContent).toContain("Finish connecting this account.");
@@ -643,6 +724,7 @@ describe("Connectors landing page", () => {
   it("opens provider-owned management and refreshes observed accounts without mutation", async () => {
     const snapshot = composioFixture();
     await renderBrowse();
+    await openAccounts("fathom");
     await clickButton("Manage", container);
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.textContent).toContain("Accounts and sign-in are managed in Composio.");
@@ -664,7 +746,10 @@ describe("Connectors landing page", () => {
     await renderBrowse();
     expect(container.querySelector('button[aria-label="Manage Fathom"]')).toBeTruthy();
     expect(container.querySelector('[data-app-slug="fathom"] [title="Connected"]')).toBeNull();
+    await openAccounts("fathom");
     expect(container.textContent).toContain("Last known account · Refresh to verify");
+    await installed();
+    await openAccounts("composio");
     expect(container.textContent).toContain("Unavailable");
     const menu = await openComposioAccountMenu();
     await act(() => Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(item => item.textContent?.trim() === "Refresh Composio")!.click());
@@ -675,6 +760,7 @@ describe("Connectors landing page", () => {
   it("keeps the last known aggregator accounts without a load-error notice when a refetch fails transiently", async () => {
     composioFixture();
     const client = await renderBrowse();
+    await openAccounts("fathom");
     const fathom = () => container.querySelector('[data-app-slug="fathom"]');
     expect(fathom()?.textContent).toContain("Meeting notes");
     expect(fathom()?.querySelector('[title="Connected"]')).toBeTruthy();
@@ -694,6 +780,7 @@ describe("Connectors landing page", () => {
   it("reports a real aggregator account failure while keeping the last known accounts", async () => {
     composioFixture();
     const client = await renderBrowse();
+    await openAccounts("fathom");
     expect(container.querySelector('[data-app-slug="fathom"]')?.textContent).toContain("Meeting notes");
 
     listComposioAppsMock.mockRejectedValue(new ApiError("Boom", 500, { error: "Boom" }));
@@ -712,8 +799,9 @@ describe("Connectors landing page", () => {
     listConnectionsMock.mockResolvedValue({ connections: [work, personal] });
     listComposioAppsMock.mockImplementation((id: string) => Promise.resolve({ apps: [], sync: { status: id === "conn-work" ? "syncing" : "ready" } }));
     await renderBrowse();
+    await openAccounts("composio");
     expect(container.textContent).not.toContain("Refresh Composio");
-    await clickButton("2 connections", container.querySelector('[data-app-slug="composio"]')!);
+    expect(container.querySelector("#plugin-accounts-title")?.textContent).toContain("Accounts 2");
     let menu = await openComposioAccountMenu("Work Composio");
     expect(Array.from(menu.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(item => item.textContent?.trim() === "Refresh Composio")?.getAttribute("aria-disabled")).toBe("true");
     await act(() => { menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
@@ -733,6 +821,7 @@ describe("Connectors landing page", () => {
     listGalleryMock.mockResolvedValue({ apps: [getAppStoreDefinition("composio"), getAppStoreDefinition("notion")] });
     listComposioAppsMock.mockResolvedValue({ apps: [{ ...snapshot, toolkit: "notion", accounts: [{ ...snapshot.accounts[0], alias: "Imported workspace" }] }] });
     await renderBrowse();
+    await openAccounts("notion");
     const row = container.querySelector('[data-app-slug="notion"]')!;
     expect(row.textContent).toContain("Imported workspace");
     expect(row.textContent).toContain("Managed by Composio ·“Composio account”");
@@ -771,7 +860,7 @@ describe("Connectors landing page", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]!.textContent).toContain("Connect through Composio or Arcade.");
     await clickButton("Connect", rows[0]!);
-    expect(navigateMock).not.toHaveBeenCalledWith("/apps/connect?source=slack");
+    expect(location.pathname + location.search).not.toBe("/PAP/apps/connect?source=slack");
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Which service would you like to use?");
   });
 
@@ -789,7 +878,7 @@ describe("Connectors landing page", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]!.textContent).not.toContain("Connect through Composio");
     await clickButton("Connect", rows[0]!);
-    expect(navigateMock).toHaveBeenCalledWith("/apps/connect?source=circleback");
+    expect(location.pathname + location.search).toBe("/PAP/apps/connect?source=circleback");
   });
 
   it.each([
@@ -828,6 +917,7 @@ describe("Connectors landing page", () => {
     listApplicationsMock.mockResolvedValue({ applications: [application({ id: "slack-app", name: "Slack", metadata: { sourceTemplateKey: "slack" } })] });
     listConnectionsMock.mockResolvedValue({ connections: [connection({ applicationId: "slack-app", name: "Team Slack", transport: "mcp_remote", config: { sourceTemplateKey: "slack" } })] });
     await renderBrowse(true, { cloud: true });
+    await openAccounts("slack");
 
     const rows = container.querySelectorAll('[data-app-slug="slack"]');
     expect(rows).toHaveLength(1);
@@ -859,6 +949,7 @@ describe("Connectors landing page", () => {
     aggregatorIdentityCalls.limit = catalogNames * 20;
     try {
       const client = await renderBrowse(true, { cloud: true });
+      await openAccounts("fireflies");
       expect(container.querySelector('[data-app-slug="fireflies"]')?.textContent).toContain("Meeting notes");
       expect(aggregatorIdentityCalls.count).toBeLessThan(catalogNames * 20);
 
@@ -874,6 +965,7 @@ describe("Connectors landing page", () => {
       await flushReact();
       expect(container.querySelector('[data-app-slug="fireflies"]')?.textContent).toContain("Team notes");
 
+      await installed();
       // Typing a search changes no connector data, so the rows are not rebuilt.
       aggregatorIdentityCalls.count = 0;
       await search("slack");
@@ -883,7 +975,7 @@ describe("Connectors landing page", () => {
     }
   });
 
-    it("paginates catalog search and keeps saved connectors available in Installed", async () => {
+  it("paginates catalog search and keeps saved connectors available in Installed", async () => {
     aggregatorCatalogMock.push(...Array.from({ length: 60 }, (_, index) => indexedApp(`Indexed App ${String(index).padStart(2, "0")}`)));
     listApplicationsMock.mockResolvedValue({ applications: [application()] });
     listConnectionsMock.mockResolvedValue({ connections: [connection()] });
@@ -911,30 +1003,19 @@ describe("Connectors landing page", () => {
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.textContent).toContain("Which service would you like to use?");
     await act(() => Array.from(dialog.querySelectorAll("button")).find((button) => button.textContent?.includes("Arcade"))!.click());
-    expect(navigateMock).toHaveBeenCalledWith("/apps/connect?source=arcade&targetToolkit=hubspot");
+    expect(location.pathname + location.search).toBe("/PAP/apps/connect?source=arcade&targetToolkit=hubspot");
   });
 
   it("keeps the setup page after choosing Composio from the provider chooser", async () => {
     aggregatorCatalogMock.push(indexedApp("Twitter", ["composio", "arcade"]));
-    window.history.replaceState({}, "", "/apps");
-    // A real router changes the URL synchronously; closing the chooser must not undo that navigation.
-    navigateMock.mockImplementation((to: string, options?: { replace?: boolean }) => {
-      window.history[options?.replace ? "replaceState" : "pushState"]({}, "", to);
-    });
-    try {
-      await renderBrowse(true, { source: "all" });
-      await search("Twitter");
-      await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Connect Twitter"]')!.click());
-      const dialog = document.querySelector('[role="dialog"]')!;
-      await act(() => Array.from(dialog.querySelectorAll("button")).find((button) => button.textContent?.includes("Composio"))!.click());
-      expect(navigateMock).toHaveBeenCalledWith("/apps/connect?source=composio&targetToolkit=twitter");
-      expect(navigateMock).not.toHaveBeenCalledWith("/apps", { replace: true });
-      expect(window.location.pathname + window.location.search).toBe("/apps/connect?source=composio&targetToolkit=twitter");
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-    } finally {
-      navigateMock.mockReset();
-      window.history.replaceState({}, "", "/");
-    }
+    await renderBrowse(true, { source: "all" });
+    await search("Twitter");
+    await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Connect Twitter"]')!.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    await act(() => Array.from(dialog.querySelectorAll("button")).find((button) => button.textContent?.includes("Composio"))!.click());
+    await flushReact();
+    expect(location.pathname + location.search).toBe("/PAP/apps/connect?source=composio&targetToolkit=twitter");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it.each(["composio", "arcade"] as const)("skips provider selection and opens setup for a sole %s provider", async (provider) => {
@@ -944,7 +1025,7 @@ describe("Connectors landing page", () => {
     await renderBrowse(true, { source: "all" });
     await search(app.name);
     await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Connect Fathom"]')!.click());
-    expect(navigateMock).toHaveBeenCalledWith(`/apps/connect?source=${provider}&targetToolkit=circle_back`);
+    expect(location.pathname + location.search).toBe(`/PAP/apps/connect?source=${provider}&targetToolkit=circle_back`);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
@@ -969,7 +1050,7 @@ describe("Connectors landing page", () => {
     expect(dialog.textContent).not.toContain("Use another account");
     expect(dialog.querySelector('a[href="https://dashboard.composio.dev/~/org/connect/apps"]')).toBeNull();
     expect(listAgentsMock).not.toHaveBeenCalled();
-    expect(navigateMock).not.toHaveBeenCalled();
+    expect(location.pathname + location.search).toBe("/PAP/apps");
     await act(() => Array.from(dialog.querySelectorAll("button")).find((button) => button.textContent === "Cancel")!.click());
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
@@ -986,7 +1067,7 @@ describe("Connectors landing page", () => {
     await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Connect HubSpot"]')!.click());
     await act(() => Array.from(document.querySelector('[role="dialog"]')!.querySelectorAll("button")).find((button) => button.textContent?.includes("Composio"))!.click());
     expect(document.querySelector<HTMLSelectElement>('#composio-app-account')?.value).toBe("conn-notion");
-    expect(navigateMock).not.toHaveBeenCalled();
+    expect(location.pathname + location.search).toBe("/PAP/apps");
     await act(() => Array.from(document.querySelector('[role="dialog"]')!.querySelectorAll("button")).find((button) => button.textContent === "Continue")!.click());
     await vi.waitFor(() => expect(setupComposioAppMock).toHaveBeenCalledWith("conn-notion", "hubspot", { action: "start" }));
     await vi.waitFor(() => expect(document.querySelector('a[href="https://connect.composio.dev/link/test"]')).not.toBeNull());
@@ -999,7 +1080,7 @@ describe("Connectors landing page", () => {
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
     expect(pushToastMock).toHaveBeenCalledWith({ title: "HubSpot is connected through Composio.", tone: "success" });
     expect(openNewIssueMock).not.toHaveBeenCalled();
-    expect(navigateMock).not.toHaveBeenCalled();
+    expect(location.pathname + location.search).toBe("/PAP/apps");
   });
 
   it("uses the selected saved Composio account and clears the previous account's sign-in link", async () => {
@@ -1043,9 +1124,9 @@ describe("Connectors landing page", () => {
     const select = document.querySelector<HTMLSelectElement>('#composio-app-account')!;
     await act(() => { select.value = "__new__"; select.dispatchEvent(new Event("change", { bubbles: true })); });
     await flushReact();
-    expect(navigateMock).not.toHaveBeenCalled();
+    expect(location.pathname + location.search).toBe("/PAP/apps");
     await clickButton("Connect new account", document.querySelector('[role="dialog"]')!);
-    expect(navigateMock).toHaveBeenCalledWith("/apps/connect?source=composio&targetToolkit=fathom&new=1");
+    expect(location.pathname + location.search).toBe("/PAP/apps/connect?source=composio&targetToolkit=fathom&new=1");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(setupComposioAppMock).not.toHaveBeenCalled();
     expect(listAgentsMock).not.toHaveBeenCalled();
@@ -1057,18 +1138,24 @@ describe("Connectors landing page", () => {
     listGalleryMock.mockResolvedValue({ apps: [getAppStoreDefinition("composio")] });
     listApplicationsMock.mockResolvedValue({ applications: [application({ id: "gateway-app", name: "Composio", metadata: { sourceTemplateKey: "composio" } })] });
     listConnectionsMock.mockResolvedValue({ connections: [connection({ applicationId: "gateway-app", name: "Composio account", config: { sourceTemplateKey: "composio" } })] });
-    await renderBrowse();
+    await renderBrowse(false);
+    expect(location.search).toBe("?source=composio&targetToolkit=hubspot");
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("through Composio"));
     expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("Which service would you like to use?");
     expect(document.querySelector<HTMLSelectElement>('#composio-app-account')?.value).toBe("conn-notion");
     expect(document.querySelector('#composio-app-agent')).toBeNull();
     expect(openNewIssueMock).not.toHaveBeenCalled();
+    await clickButton("Back");
+    await clickButton("Cancel");
+    expect(location.pathname + location.search).toBe("/PAP/apps");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
   it("shows retirement guidance before paused state for an obsolete Composio account", async () => {
     listApplicationsMock.mockResolvedValue({ applications: [application({ id: "old-app", name: "Composio", metadata: { sourceTemplateKey: "composio" } })] });
     listConnectionsMock.mockResolvedValue({ connections: [connection({ applicationId: "old-app", enabled: false, healthStatus: "error", transport: "rest_api", config: { sourceTemplateKey: "composio", connectionMethodKey: "api-key" } })] });
     await renderBrowse();
+    await openAccounts("composio");
     expect(container.textContent).toContain("Retired");
     expect(container.textContent).toContain("Add a new Composio MCP connection");
     expect(container.textContent).not.toContain("Paused");
@@ -1101,7 +1188,7 @@ describe("Connectors landing page", () => {
     });
     expect(archiveConnectionMock).not.toHaveBeenCalled();
     await clickButton("Connect", container.querySelector('[data-app-slug="google-workspace"]')!);
-    expect(navigateMock).toHaveBeenCalledWith("/apps/connect?source=google-workspace");
+    expect(location.pathname + location.search).toBe("/PAP/apps/connect?source=google-workspace");
   });
 
   function googleAggregatorApp(name: string, toolkit: string): AggregatorAppCatalogEntry {
@@ -1139,6 +1226,7 @@ describe("Connectors landing page", () => {
     await renderBrowse();
 
     expect(container.querySelector('[data-app-slug="google-calendar"]')).toBeNull();
+    await openAccounts("googlecalendar");
     expect(container.querySelector('[data-app-slug="googlecalendar"]')?.textContent).toContain("Work calendar");
     expect(container.textContent?.split("Work calendar").length).toBe(2);
   });
@@ -1172,7 +1260,9 @@ describe("Connectors landing page", () => {
 
       for (const slug of googleSlugs) {
         expect(container.querySelector(`[data-app-slug="${slug}"]`)).not.toBeNull();
+        await openAccounts(slug);
         expect(container.textContent).toContain(`Account for ${slug}`);
+        await installed();
       }
       expect(client.getQueryData(queryKeys.tools.connections("company-1"))).toEqual({ connections });
       expect(client.getQueryData(queryKeys.tools.applications("company-1"))).toEqual({ applications });
@@ -1193,8 +1283,9 @@ describe("Connectors landing page", () => {
       }), connection()] });
       await renderBrowse();
 
-      expect(container.textContent).toContain("Saved Google account");
       expect(container.textContent).toContain("Notion");
+      await openAccounts("legacy-google");
+      expect(container.textContent).toContain("Saved Google account");
       expect(archiveConnectionMock).not.toHaveBeenCalled();
     },
   );
@@ -1217,7 +1308,8 @@ describe("Connectors landing page", () => {
       listConnectionsMock.mockResolvedValue({ connections });
       const client = await renderBrowse();
 
-      await clickButton("2 connections");
+      await openAccounts(rowKind === "catalog" ? "notion" : "app-notion");
+      expect(container.querySelector("#plugin-accounts-title")?.textContent).toContain("Accounts 2");
       expect(container.textContent).toContain("Visible Notion account");
       expect(container.textContent).toContain("Saved Google account");
       expect(container.textContent).toContain(rowKind === "catalog" ? "Notion" : "My tools");
@@ -1244,6 +1336,7 @@ describe("Connectors landing page", () => {
 
       expect(container.querySelector('[data-app-slug="custom-provider"]')).not.toBeNull();
       expect(container.textContent).toContain("My custom connector");
+      await openAccounts("custom-provider");
       expect(container.textContent).toContain("Saved Google account");
       expect(client.getQueryData(queryKeys.tools.applications("company-1"))).toEqual({ applications: [savedApplication] });
       expect(client.getQueryData(queryKeys.tools.connections("company-1"))).toEqual({ connections });
@@ -1301,6 +1394,7 @@ describe("Connectors landing page", () => {
     listConnectionsMock.mockResolvedValue({ connections: [connection({ id: "saved-notebook", applicationId: "notebook-app",
       name: "Notebook account", config: { sourceTemplateKey: "paperclip-notebook" }, healthStatus: "error", requiresReauthorization: true })] });
     await renderBrowse();
+    await openAccounts("paperclip-notebook");
     const row = container.querySelector('[data-app-slug="paperclip-notebook"]')!;
     expect(row).not.toBeNull();
     expect([...row.querySelectorAll("button")].some(button => /^(Connect|Add connection|Reconnect|Finish setup)$/.test(button.textContent?.trim() ?? ""))).toBe(false);
@@ -1345,7 +1439,7 @@ describe("Connectors landing page", () => {
     for (const slug of providers) expect(container.querySelector(`[data-app-slug="${slug}"]`)).not.toBeNull();
   });
 
-  it("defaults to tools-only GitHub and hides chat-only catalog and existing chat accounts", async () => {
+  it("shows GitHub tools and review bots by default while hiding gated chat connectors and private accounts", async () => {
     experimentalMock.mockResolvedValue({});
     listGalleryMock.mockResolvedValue({ apps: ["agentmail", "github", "github-code-review-bot", "discord", "telegram", "microsoft-teams"].map(getAppStoreDefinition) });
     listApplicationsMock.mockResolvedValue({ applications: [application({
@@ -1354,16 +1448,21 @@ describe("Connectors landing page", () => {
     await renderBrowse(true, { source: "all" });
     expect(chatListMock).toHaveBeenCalledWith("company-1");
     expect(container.querySelector('[data-app-slug="github"]')).not.toBeNull();
-    for (const slug of ["github-code-review-bot", "discord", "telegram", "microsoft-teams", "slack"]) {
+    expect(container.querySelector('[data-app-slug="github-code-review-bot"]')).toBeTruthy();
+    for (const slug of ["discord", "telegram", "microsoft-teams", "slack"]) {
+      await search(slug);
       expect(container.querySelector(`[data-app-slug="${slug}"]`)).toBeNull();
+      expect(container.textContent).toContain("No connectors match");
     }
+    await search("");
     expect(container.textContent).not.toContain("Private bot");
     expect(container.querySelector('[data-app-slug="agentmail"]')).not.toBeNull();
     await act(() => void container.querySelector<HTMLButtonElement>('button[aria-label="Connect AgentMail"]')!.click());
-    expect(navigateMock.mock.lastCall?.[0]).toContain("/apps/chat/connect?provider=agentmail");
-    expect(container.textContent).not.toContain("Chat with agents");
+    expect(location.pathname + location.search).toContain("/apps/chat/connect?provider=agentmail");
+    await back();
+    expect(container.querySelector('[data-app-slug="github"]')?.textContent).not.toContain("Chat with agents");
     await act(() => void container.querySelector<HTMLButtonElement>('button[aria-label="Add key GitHub"]')!.click());
-    expect(navigateMock).toHaveBeenLastCalledWith("/apps/connect?source=github");
+    expect(location.pathname + location.search).toBe("/PAP/apps/connect?source=github");
   });
 
   it("lists GitHub Copilot as its own connector and keeps saved Copilot accounts off the GitHub card", async () => {
@@ -1379,13 +1478,15 @@ describe("Connectors landing page", () => {
       }),
     ] });
     await renderBrowse();
-    const github = container.querySelector('[data-app-slug="github"]')!;
-    const copilot = container.querySelector('[data-app-slug="github-copilot"]')!;
-    expect(github.querySelector("h2")?.textContent).toBe("GitHub");
-    expect(copilot.querySelector("h2")?.textContent).toBe("GitHub Copilot");
+    expect(container.querySelector('[data-app-slug="github"] h3')?.textContent).toBe("GitHub");
+    expect(container.querySelector('[data-app-slug="github-copilot"] h3')?.textContent).toBe("GitHub Copilot");
+    const github = await openAccounts("github");
+
     expect(github.textContent).toContain("octocat");
     expect(github.textContent).not.toContain("My Copilot");
     expect(github.textContent).not.toContain("Copilot");
+    await installed();
+    const copilot = await openAccounts("github-copilot");
     expect(copilot.textContent).toContain("My Copilot");
     expect(copilot.textContent).not.toContain("octocat");
     expect([...container.querySelectorAll("button")].some(button => button.textContent === "Connect Copilot")).toBe(false);
@@ -1395,7 +1496,7 @@ describe("Connectors landing page", () => {
     listGalleryMock.mockResolvedValue({ apps: ["github", "github-copilot"].map(getAppStoreDefinition) });
     await renderBrowse(true, { source: "all" });
     await act(() => void container.querySelector<HTMLButtonElement>('button[aria-label="Connect GitHub Copilot"]')!.click());
-    expect(navigateMock).toHaveBeenLastCalledWith("/apps/connect?source=github-copilot");
+    expect(location.pathname + location.search).toBe("/PAP/apps/connect?source=github-copilot");
   });
 
   it("renders connectors when internal local voice endpoints exist without exposing them as accounts", async () => {
@@ -1411,9 +1512,10 @@ describe("Connectors landing page", () => {
     const client = await renderBrowse(true, { source: "all" });
     expect(container.querySelector('[data-app-slug="notion"]')).not.toBeNull();
     await clickButton("Installed", container);
-    expect(container.querySelector('[data-app-slug="slack"]')?.textContent).toContain("Default agent");
+
     expect(container.querySelector('[data-app-slug="local_voice"]')).toBeNull();
     expect(container.textContent).not.toContain("Voice agent");
+    expect((await openAccounts("slack")).textContent).toContain("Default agent");
     expect(client.getQueryData(queryKeys.chatEndpoints.list("company-1"))).toEqual(endpoints);
   });
 
@@ -1435,7 +1537,7 @@ describe("Connectors landing page", () => {
     expect(container.querySelector('button[aria-label="Add key GitHub"]')).toBeNull();
   });
 
-  it("separates tools and saved bots and gates bots independently of chat connectors", async () => {
+  it("separates tools and saved bots and keeps review bots independent of experimental Chat settings", async () => {
     listGalleryMock.mockResolvedValue({ apps: ["github", "github-code-review-bot"].map(getAppStoreDefinition) });
     listApplicationsMock.mockResolvedValue({ applications: [
       application({ id: "github-tools", name: "GitHub", metadata: { sourceTemplateKey: "github" } }),
@@ -1450,29 +1552,38 @@ describe("Connectors landing page", () => {
       { id: "endpoint-2", provider: "github", status: "draft", assignedAgentName: "Draft agent", assignedAgentId: "agent-2" },
     ]);
     const client = await renderBrowse();
-    const tools = container.querySelector('[data-app-slug="github"]')!;
-    const bots = container.querySelector('[data-app-slug="github-code-review-bot"]')!;
+    const tools = await openAccounts("github");
+
     expect(tools.textContent).toContain("My GitHub");
     expect(tools.textContent).not.toContain("Review agent");
+
+    await act(() => void tools.querySelector<HTMLButtonElement>('button[aria-label="Add account GitHub"]')!.click());
+    expect(location.pathname + location.search).toBe("/PAP/apps/connect?source=github&applicationId=github-tools&name=GitHub&new=1");
+    await back();
+    await installed();
+    let bots = await openAccounts("github-code-review-bot");
     expect(bots.textContent).toContain("Review agent · Code review bot");
     expect(bots.textContent).toContain("Draft agent");
     expect(bots.textContent).not.toContain("My GitHub");
     expect(container.textContent).not.toContain("Legacy bot");
-    await act(() => void tools.querySelector<HTMLButtonElement>('button[aria-label="Add account GitHub"]')!.click());
-    expect(navigateMock).toHaveBeenLastCalledWith("/apps/connect?source=github&applicationId=github-tools&name=GitHub&new=1");
     await act(() => void bots.querySelector<HTMLButtonElement>('button[aria-label="Add connection GitHub Code Review Bot"]')!.click());
-    expect(navigateMock).toHaveBeenLastCalledWith("/apps/chat/connect?provider=github&purpose=chat");
+    expect(location.pathname + location.search).toBe("/PAP/apps/chat/connect?provider=github&purpose=chat");
+    await back();
+    bots = container.querySelector<HTMLElement>('[data-app-slug="github-code-review-bot"]')!;
     const finish = [...bots.querySelectorAll("button")].find((button) => button.textContent === "Finish setup")!;
     await act(() => finish.click());
-    expect(navigateMock).toHaveBeenLastCalledWith("/apps/chat/connect?provider=github&purpose=chat&resume=endpoint-2");
+    expect(location.pathname + location.search).toBe("/PAP/apps/chat/connect?provider=github&purpose=chat&resume=endpoint-2");
+    await back();
+    await installed();
     await act(() => { client.setQueryData(queryKeys.instance.experimentalSettings, { enableChatConnectors: false, enableGitHubReviewBots: true }); });
     await flushReact();
     expect(container.querySelector('[data-app-slug="github-code-review-bot"]')).not.toBeNull();
     await act(() => { client.setQueryData(queryKeys.instance.experimentalSettings, { enableChatConnectors: true, enableGitHubReviewBots: false }); });
     await flushReact();
-    expect(container.querySelector('[data-app-slug="github-code-review-bot"]')).toBeNull();
+    expect(container.querySelector('[data-app-slug="github-code-review-bot"]')).toBeTruthy();
     expect(container.textContent).not.toContain("Review agent");
     expect(container.querySelector('[data-app-slug="github"]')).not.toBeNull();
+    expect((await openAccounts("github-code-review-bot")).textContent).toContain("Review agent");
   });
 
   it("keeps the GitHub tool card when the chat catalog needs its local fallback", async () => {
@@ -1481,12 +1592,13 @@ describe("Connectors landing page", () => {
     expect(container.querySelector('[data-app-slug="github"]')).not.toBeNull();
     expect(container.querySelector('[data-app-slug="github-code-review-bot"]')).not.toBeNull();
     await act(() => void container.querySelector<HTMLButtonElement>('button[aria-label="Add key GitHub"]')!.click());
-    expect(navigateMock).toHaveBeenLastCalledWith("/apps/connect?source=github");
+    expect(location.pathname + location.search).toBe("/PAP/apps/connect?source=github");
+    await back();
     await act(() => void container.querySelector<HTMLButtonElement>('button[aria-label="Connect GitHub Code Review Bot"]')!.click());
-    expect(navigateMock).toHaveBeenLastCalledWith("/apps/chat/connect?provider=github&purpose=chat");
+    expect(location.pathname + location.search).toBe("/PAP/apps/chat/connect?provider=github&purpose=chat");
   });
 
-    it("renders the Plugins marketplace with its shared search and source toolbar", async () => {
+  it("renders the Plugins marketplace with its shared search and source toolbar", async () => {
     await renderBrowse(false);
     expect(setBreadcrumbsMock).toHaveBeenCalledWith([{ label: "Plugins" }]);
     expect(container.textContent).toContain("Plugins");
@@ -1494,7 +1606,42 @@ describe("Connectors landing page", () => {
     expect(container.querySelector('[aria-label="App filters"]')?.textContent).toBe("AllComposioArcadeInstalled");
     expect(container.querySelector('[aria-label="Connector list"]')).toBeTruthy();
     expect(container.querySelector('[aria-label="Popular apps"]')).toBeNull();
+    await clickButton("Other", container.querySelector('nav[aria-labelledby="plugins-categories-title"]')!);
+    await vi.waitFor(() => expect(container.querySelector('[aria-label="App filters"]')).toBeNull());
+    expect(location.pathname).toBe("/PAP/apps/category/other");
+    expect(container.querySelector('[data-app-slug="notion"]')).toBeTruthy();
+    await search("Jira");
+    expect(container.querySelector('[data-app-slug="jira"]')).toBeTruthy();
+    expect(container.querySelector('[data-app-slug="notion"]')).toBeNull();
+    await clickButton("Plugins", container);
+    await vi.waitFor(() => expect(container.querySelector('[aria-label="App filters"]')).toBeTruthy());
+    expect(location.pathname + location.search).toBe("/PAP/apps");
+    expect(container.querySelector<HTMLInputElement>('input[aria-label="Search plugins"]')?.value).toBe("");
   });
+
+  // Browse opens all accounts on the detail page. Exercise the list variant's
+  // independent disclosure state with the same fetched accounts.
+  async function renderListCard(client: QueryClient, slug: string, searchQuery = "") {
+    const row: ConnectorRowModel = {
+      key: `gallery:${slug}`, slug, name: slug, brandKey: slug, description: "", entry: null,
+      applications: [], connections: client.getQueryData<{ connections: ConnectorRowModel["connections"] }>(
+        queryKeys.tools.connections("company-1"),
+      )!.connections,
+      chatEndpoints: client.getQueryData<ConnectorRowModel["chatEndpoints"]>(queryKeys.chatEndpoints.list("company-1"))!,
+    };
+    await act(() => root.render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <BrowserRouter>
+            <ConnectorCard row={row} userProfileById={new Map()} onNavigate={vi.fn()} onRequestRemove={vi.fn()}
+              chatConnectorsEnabled defaultExpanded={Boolean(searchQuery)} searchQuery={searchQuery} />
+          </BrowserRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    ));
+    await flushReact();
+    return container.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]')!;
+  }
 
   it("folds healthy multi-account lists behind a connection-count toggle", async () => {
     listApplicationsMock.mockResolvedValue({ applications: [application()] });
@@ -1505,23 +1652,27 @@ describe("Connectors landing page", () => {
         connection({ id: "conn-eng", name: "eng@example.com" }),
       ],
     });
-    await renderBrowse();
+    const client = await renderBrowse();
+    expect(container.textContent).not.toContain("ops@example.com");
+    const notion = await openAccounts("notion");
+    expect(container.querySelector("#plugin-accounts-title")?.textContent).toContain("Accounts 3");
 
-    const notion = container.querySelector<HTMLElement>('[data-app-slug="notion"]')!;
-    const toggle = Array.from(notion.querySelectorAll<HTMLButtonElement>("button"))
-      .find(button => button.textContent?.trim() === "3 connections")!;
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(notion.textContent).not.toContain("ops@example.com");
-
-    await clickButton("3 connections", notion);
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     for (const name of ["devinfoley@gmail.com", "ops@example.com", "eng@example.com"]) expect(notion.textContent).toContain(name);
 
-    await clickButton("3 connections", notion);
-    expect(notion.textContent).not.toContain("ops@example.com");
+    await installed();
+    expect(container.textContent).not.toContain("ops@example.com");
 
     await search("ops@example");
+    await openAccounts("notion");
     expect(container.querySelector('[data-app-slug="notion"]')?.textContent).toContain("ops@example.com");
+    const toggle = await renderListCard(client, "notion");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(container.textContent).not.toContain("ops@example.com");
+    await clickButton("3 connections", container);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("ops@example.com");
+    await clickButton("3 connections", container);
+    expect(container.textContent).not.toContain("ops@example.com");
   });
 
   it("reopens connection lists whenever the search query changes", async () => {
@@ -1530,24 +1681,31 @@ describe("Connectors landing page", () => {
       connections: [connection(), connection({ id: "conn-ops", name: "ops@example.com" }),
         connection({ id: "conn-eng", name: "eng@example.com" })],
     });
-    await renderBrowse();
+    const client = await renderBrowse();
     await search("ops@example");
-    let notion = container.querySelector<HTMLElement>('[data-app-slug="notion"]')!;
-    expect(notion.textContent).toContain("ops@example.com");
-    await clickButton("3 connections", notion);
-    expect(notion.textContent).not.toContain("ops@example.com");
-
+    expect((await openAccounts("notion")).textContent).toContain("ops@example.com");
+    await installed();
+    expect(container.textContent).not.toContain("ops@example.com");
     await search("eng@example");
-    notion = container.querySelector<HTMLElement>('[data-app-slug="notion"]')!;
-    expect(notion.textContent).toContain("eng@example.com");
+    expect((await openAccounts("notion")).textContent).toContain("eng@example.com");
+    await installed();
     await search("ops@example");
-    expect(container.querySelector('[data-app-slug="notion"]')?.textContent).toContain("ops@example.com");
+    expect((await openAccounts("notion")).textContent).toContain("ops@example.com");
+
+    await renderListCard(client, "notion", "ops@example");
+    await clickButton("3 connections", container);
+    expect(container.textContent).not.toContain("ops@example.com");
+    await renderListCard(client, "notion", "eng@example");
+    expect(container.textContent).toContain("eng@example.com");
+    await renderListCard(client, "notion", "ops@example");
+    expect(container.textContent).toContain("ops@example.com");
   });
 
   it("keeps a single account inline and opens lists that need attention", async () => {
     listApplicationsMock.mockResolvedValue({ applications: [application()] });
     listConnectionsMock.mockResolvedValue({ connections: [connection()] });
     await renderBrowse();
+    await openAccounts("notion");
     let notion = container.querySelector<HTMLElement>('[data-app-slug="notion"]')!;
     expect(notion.textContent).toContain("devinfoley@gmail.com");
     expect(notion.querySelector('[data-slot="collapsible-trigger"]')).toBeNull();
@@ -1556,10 +1714,15 @@ describe("Connectors landing page", () => {
     listConnectionsMock.mockResolvedValue({
       connections: [connection(), connection({ id: "conn-draft", name: "draft@example.com", status: "draft" })],
     });
-    await renderBrowse();
+    const client = await renderBrowse();
+    await openAccounts("notion");
     notion = container.querySelector<HTMLElement>('[data-app-slug="notion"]')!;
-    expect(notion.textContent).toContain("2 connections· 1 needs attention");
+    expect(container.querySelector("#plugin-accounts-title")?.textContent).toContain("Accounts 2");
+    expect(notion.textContent).toContain("Setup incomplete");
     expect(notion.textContent).toContain("draft@example.com");
+    const toggle = await renderListCard(client, "notion");
+    expect(toggle.textContent).toBe("2 connections· 1 needs attention");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
   });
 
   it.each(["provider_setup", "identity_link", undefined, "complete"])(
@@ -1569,17 +1732,20 @@ describe("Connectors landing page", () => {
         { id: "chat-verifying", provider: "slack", status: "verifying", assignedAgentName: "Setup agent",
           setup: step === undefined ? undefined : { step } },
       ]);
-      await renderBrowse();
+      const client = await renderBrowse();
+      await openAccounts("slack");
       const slack = container.querySelector<HTMLElement>('[data-app-slug="slack"]')!;
-      const trigger = slack.querySelector('[data-slot="collapsible-trigger"]')!;
       const unfinished = step !== "complete";
-      expect(trigger.getAttribute("aria-expanded")).toBe(String(unfinished));
-      expect(slack.textContent?.includes("1 needs attention")).toBe(unfinished);
+      expect(container.querySelector("#plugin-accounts-title")?.textContent).toContain("Accounts 2");
+
       expect(slack.textContent?.includes("Finish setup")).toBe(unfinished);
       if (unfinished) {
         await clickButton("Finish setup", slack);
-        expect(navigateMock).toHaveBeenLastCalledWith("/apps/chat/connect?provider=slack&purpose=chat&resume=chat-verifying");
+        expect(location.pathname + location.search).toBe("/PAP/apps/chat/connect?provider=slack&purpose=chat&resume=chat-verifying");
       }
+      const trigger = await renderListCard(client, "slack");
+      expect(trigger.getAttribute("aria-expanded")).toBe(String(unfinished));
+      expect(trigger.textContent?.includes("1 needs attention")).toBe(unfinished);
     },
   );
 
@@ -1620,7 +1786,7 @@ describe("Connectors landing page", () => {
     );
     const providers = rows.filter(row => row.dataset.appSlug !== "assistant-connection");
     expect(providers[0]?.dataset.appSlug).toBe("notion");
-    const notion = providers[0]!;
+    let notion = await openAccounts("notion");
     expect(notion.textContent).toContain("devinfoley@gmail.com");
     expect(notion.textContent).toContain("ops@example.com");
     expect(notion.textContent).not.toContain("Connected by");
@@ -1647,7 +1813,9 @@ describe("Connectors landing page", () => {
         )
         ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    expect(navigateMock).toHaveBeenCalledWith("/apps/conn-notion/permissions");
+    expect(location.pathname + location.search).toBe("/PAP/apps/conn-notion/permissions");
+    await back();
+    notion = container.querySelector<HTMLElement>('[data-app-slug="notion"]')!;
 
     await act(async () => {
       notion
@@ -1656,9 +1824,9 @@ describe("Connectors landing page", () => {
         )
         ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    expect(navigateMock).toHaveBeenCalledWith(
-      "/apps/connect?source=notion&applicationId=app-notion&name=Notion&new=1",
-    );
+    expect(location.pathname + location.search).toBe("/PAP/apps/connect?source=notion&applicationId=app-notion&name=Notion&new=1");
+    await back();
+    notion = container.querySelector<HTMLElement>('[data-app-slug="notion"]')!;
 
     const reconnect = Array.from(notion.querySelectorAll("button")).find(
       (button) => button.textContent === "Reconnect",
@@ -1666,7 +1834,7 @@ describe("Connectors landing page", () => {
     await act(async () => {
       reconnect?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    expect(navigateMock).toHaveBeenCalledWith("/apps/conn-expired/permissions");
+    expect(location.pathname + location.search).toBe("/PAP/apps/conn-expired/permissions");
   });
 
   it("removes a connection from the overflow menu only after destructive confirmation", async () => {
@@ -1674,6 +1842,7 @@ describe("Connectors landing page", () => {
     listConnectionsMock.mockResolvedValue({ connections: [connection()] });
 
     await renderBrowse();
+    await openAccounts("notion");
 
     const menuTrigger = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Manage devinfoley@gmail.com connection"]',
@@ -1731,6 +1900,7 @@ describe("Connectors landing page", () => {
     });
 
     await renderBrowse();
+    await openAccounts("notion");
     const menuTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Manage devinfoley@gmail.com connection"]');
     await act(async () => {
       menuTrigger?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
@@ -1766,6 +1936,7 @@ describe("Connectors landing page", () => {
     poolListMock.mockResolvedValue([{ id: "conn-notion", name: "Research", revision: 7 }]);
     poolRemoveMock.mockRejectedValue(new Error("Pool changed; reload before deleting"));
     await renderBrowse();
+    await openAccounts(app.slug);
     await act(() => { container.querySelector<HTMLButtonElement>('button[aria-label="Manage Research connection"]')!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); });
     await flushReact();
     await act(() => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(item => item.textContent?.trim() === "Remove connection")!.click());
@@ -1784,14 +1955,20 @@ describe("Connectors landing page", () => {
   it("starts each AgentMail Add connection with a distinct setup identity", async () => {
     chatListMock.mockResolvedValue([{ id: "chat-draft", provider: "agentmail", status: "draft", assignedAgentName: "Ralph" }]);
     await renderBrowse();
+    await openAccounts("agentmail");
     const add = container.querySelector<HTMLButtonElement>('button[aria-label="Add connection AgentMail"]')!;
     await act(() => add.click());
-    const first = new URL(navigateMock.mock.lastCall![0], "http://localhost");
-    expect(first.pathname).toBe("/apps/chat/connect");
+    const first = new URL(location.pathname + location.search, "http://localhost");
+    expect(first.pathname).toBe("/PAP/apps/chat/connect");
     expect(first.searchParams.get("provider")).toBe("agentmail");
     expect(first.searchParams.get("setupId")).toMatch(/^[0-9a-f-]{36}$/);
-    await act(() => add.click());
-    expect(navigateMock.mock.lastCall![0]).not.toBe(first.pathname + first.search);
+    await back();
+    await act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Add connection AgentMail"]')!.click());
+    expect(location.pathname).toBe(first.pathname);
+    const second = new URLSearchParams(location.search);
+    expect(second.get("provider")).toBe("agentmail");
+    expect(second.get("setupId")).toMatch(/^[0-9a-f-]{36}$/);
+    expect(second.get("setupId")).not.toBe(first.searchParams.get("setupId"));
   });
 
   it.each(["slack", "discord", "telegram", "github", "microsoft-teams", "agentmail", "imessage-photon"])(
@@ -1803,17 +1980,19 @@ describe("Connectors landing page", () => {
         { id: "chat-archived", provider, status: "archived", assignedAgentName: "Removed agent" },
       ]);
       await renderBrowse();
+      await openAccounts(provider === "github" ? "github-code-review-bot" : provider);
       expect(container.textContent).not.toContain("Removed agent");
       expect(Array.from(container.querySelectorAll("button")).some((button) => button.textContent === "Manage")).toBe(false);
       const finish = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Finish setup");
       await act(() => finish!.click());
-      expect(navigateMock).toHaveBeenLastCalledWith(`/apps/chat/connect?provider=${provider}&purpose=chat&resume=chat-draft`);
+      expect(location.pathname + location.search).toBe(`/PAP/apps/chat/connect?provider=${provider}&purpose=chat&resume=chat-draft`);
+      await back();
       expect(container.querySelector('button[aria-label^="Manage Draft agent"]')).toBeTruthy();
       await act(() => void container.querySelector('button[aria-label^="Manage Active agent"]')!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
       await flushReact();
       const manage = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((item) => item.textContent?.trim() === "Manage");
       await act(() => manage!.click());
-      expect(navigateMock).toHaveBeenLastCalledWith("/apps/chat/chat-active/settings");
+      expect(location.pathname + location.search).toBe("/PAP/apps/chat/chat-active/settings");
     },
   );
 
@@ -1822,6 +2001,7 @@ describe("Connectors landing page", () => {
     listUserDirectoryMock.mockResolvedValue({ users: [{ principalId: "user-1", status: "active", user: { id: "user-1", name: "Dotta", email: "dotta@example.com", image: null } }] });
     chatListMock.mockResolvedValue([{ id: "chat-avatar", provider, status: "verifying", assignedAgentId: "maya", assignedAgentName: "Maya", sponsorUserId: "user-1", setup: { webhookVerifiedAt: "2026-10-07T12:00:00Z" } }]);
     await renderBrowse();
+    await openAccounts(provider === "github" ? "github-code-review-bot" : provider);
     const avatar = container.querySelector('[aria-label="Maya avatar"]');
     expect(avatar).not.toBeNull();
     const row = avatar!.parentElement!.parentElement!;
@@ -1837,6 +2017,7 @@ describe("Connectors landing page", () => {
   ])("confirms %s removal for %s %s connections and refreshes the list", async (provider, providerName, status) => {
     chatListMock.mockResolvedValue([{ id: "chat-1", provider, status, assignedAgentName: "CEO" }]);
     const client = await renderBrowse();
+    await openAccounts(provider);
     const invalidate = vi.spyOn(client, "invalidateQueries");
     await act(() => void container.querySelector(`button[aria-label="Manage CEO ${providerName} connection"]`)!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
     await flushReact();
@@ -1866,6 +2047,7 @@ describe("Connectors landing page", () => {
     chatListMock.mockResolvedValue([{ id: "chat-1", provider: "slack", status: "draft", assignedAgentName: "CEO" }]);
     chatSetupMock.mockRejectedValueOnce(new Error("Connection is busy. Try again."));
     await renderBrowse();
+    await openAccounts("slack");
     await act(() => void container.querySelector('button[aria-label="Manage CEO Slack connection"]')!.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })));
     await flushReact();
     await act(() => Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((item) => item.textContent?.trim() === "Remove connection")!.click());
@@ -1894,6 +2076,7 @@ describe("Connectors landing page", () => {
     });
 
     await renderBrowse();
+    await openAccounts("notion");
 
     expect(container.textContent).toContain("Setup incomplete");
     const finish = Array.from(container.querySelectorAll("button")).find(
@@ -1902,9 +2085,7 @@ describe("Connectors landing page", () => {
     await act(async () => {
       finish?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    expect(navigateMock).toHaveBeenCalledWith(
-      "/apps/connect?source=notion&resume=conn-draft",
-    );
+    expect(location.pathname + location.search).toBe("/PAP/apps/connect?source=notion&resume=conn-draft");
   });
 
   it("resumes a hidden provider only from its existing draft account row", async () => {
@@ -1923,6 +2104,7 @@ describe("Connectors landing page", () => {
     })] });
 
     await renderBrowse();
+    await openAccounts("clickup");
 
     const row = container.querySelector('[data-app-slug="clickup"]');
     expect(row).not.toBeNull();
@@ -1933,9 +2115,7 @@ describe("Connectors landing page", () => {
     await act(async () => {
       finish?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    expect(navigateMock).toHaveBeenCalledWith(
-      "/apps/connect?source=clickup&resume=conn-clickup-draft",
-    );
+    expect(location.pathname + location.search).toBe("/PAP/apps/connect?source=clickup&resume=conn-clickup-draft");
     expect(getAppStoreDefinition("clickup")).toBeNull();
   });
 
@@ -2014,8 +2194,9 @@ describe("Connectors landing page", () => {
     setAiDefaultMock.mockImplementation(() => new Promise(() => {}));
     reads = 0;
     await renderBrowse();
+    await openAccounts("openai");
     const row = container.querySelector('[data-app-slug="openai"]')!;
-    await clickButton(`${count} connections`, row);
+    expect(container.querySelector("#plugin-accounts-title")?.textContent).toContain(`Accounts ${count}`);
     expect(row.querySelectorAll('[aria-label^="Manage OpenAI account"]')).toHaveLength(count);
     expect(row.querySelector('[aria-label="Your default for OpenAI"]')).not.toBeNull();
     await act(() => { row.querySelector('[aria-label="Manage OpenAI account 1 connection"]')!
@@ -2034,6 +2215,7 @@ describe("Connectors landing page", () => {
     let release!: () => void;
     setAiDefaultMock.mockImplementation((company, grant) => new Promise<void>(resolve => { release = () => { void fixture.save(company, grant); resolve(); }; }));
     const client = await renderBrowse();
+    await openAccounts("openai");
     await flushReact();
     const item = await aiMenu();
     const oldCrown = container.querySelector('[aria-label="Your default for OpenAI"]')!;
@@ -2047,8 +2229,12 @@ describe("Connectors landing page", () => {
     await act(() => release());
     await flushReact();
     expect(container.querySelector('[aria-label="Your default for OpenAI"]')?.parentElement?.textContent).toContain("My OpenAI API key");
+    await installed();
+    await openAccounts("anthropic");
     expect(container.querySelector('[aria-label="Your default for Claude"]')?.parentElement?.textContent).toContain("My Claude API key");
     expect(pushToastMock).toHaveBeenCalledWith(expect.objectContaining({ tone: "success", title: "My OpenAI API key is now your OpenAI default" }));
+    await installed();
+    await openAccounts("openai");
     await act(async () => { await client.invalidateQueries({ queryKey: ["ai-connections", "company-1"] }); });
     await flushReact();
     expect(container.querySelector('[aria-label="Your default for OpenAI"]')?.parentElement?.textContent).toContain("My OpenAI API key");
@@ -2058,6 +2244,7 @@ describe("Connectors landing page", () => {
     const fixture = aiFixture();
     setAiDefaultMock.mockRejectedValueOnce(new Error("Save failed"));
     await renderBrowse();
+    await openAccounts("openai");
     const item = await aiMenu();
     await act(() => item!.click());
     await flushReact();
@@ -2082,6 +2269,7 @@ describe("Connectors landing page", () => {
   ] as Partial<AiManagedConnectionSummary>[])("does not offer personal-default actions for an ineligible account: %j", async override => {
     aiFixture([{}, override]);
     await renderBrowse();
+    await openAccounts("openai");
     expect(await aiMenu()).toBeUndefined();
     expect(setAiDefaultMock).not.toHaveBeenCalled();
   });
@@ -2089,6 +2277,7 @@ describe("Connectors landing page", () => {
   it("keeps an unavailable default crowned and disables selection of an unavailable replacement", async () => {
     aiFixture([{ status: "needs_attention" }, { status: "expired" }]);
     await renderBrowse();
+    await openAccounts("openai");
     const item = await aiMenu();
     expect(container.querySelector('[aria-label="Your default for OpenAI"]')?.parentElement?.textContent).toContain("My ChatGPT subscription");
     expect(container.textContent).toContain("Default unavailable");
@@ -2099,6 +2288,7 @@ describe("Connectors landing page", () => {
   it("refetches cross-tab changes on focus and drops the previous user's crowns on an identity change", async () => {
     const fixture = aiFixture();
     const client = await renderBrowse();
+    await openAccounts("openai");
     await aiMenu();
     await act(() => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     await fixture.save("company-1", "grant-key");
@@ -2107,9 +2297,12 @@ describe("Connectors landing page", () => {
     expect(container.querySelector('[aria-label="Your default for OpenAI"]')?.parentElement?.textContent).toContain("My OpenAI API key");
     accountIdentity.userId = "another-person";
     listAiConnectionsMock.mockImplementation(() => new Promise(() => {}));
-    await act(() => { root.render(<QueryClientProvider client={client}><TooltipProvider><Browse /></TooltipProvider></QueryClientProvider>); });
+    await act(() => { root.render(<QueryClientProvider client={client}><RoutedBrowse /></QueryClientProvider>); });
     await flushReact();
     expect(container.querySelector('[aria-label="Your default for OpenAI"]')).toBeNull();
+    expect(container.querySelector("#plugin-accounts-title")).toBeTruthy();
+    await installed();
+    await openAccounts("anthropic");
     expect(container.querySelector('[aria-label="Your default for Claude"]')).toBeNull();
     focusManager.setFocused(undefined);
   });
@@ -2143,6 +2336,7 @@ describe("Connectors landing page", () => {
       "Couldn't load every connector",
     );
     expect(container.textContent).toContain("Internal search");
+    await openAccounts("custom:search");
     expect(container.textContent).toContain("search.internal.example");
     expect(
       Array.from(container.querySelectorAll("button")).some(
@@ -2150,12 +2344,5 @@ describe("Connectors landing page", () => {
       ),
     ).toBe(true);
   });
-
-
-
-
-
-
-
 
 });
