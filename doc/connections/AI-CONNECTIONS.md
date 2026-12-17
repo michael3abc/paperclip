@@ -1050,6 +1050,8 @@ The by-provider response can include `referenceUsage` (events, inputTokens,
 cachedInputTokens, outputTokens) within each company, period and provider group.
 Only unpriced, zero-cost `metered_api` events billed by `compass` for exact
 `compass-6.3-astra` with positive usage and no conflicting tier or amount qualify.
+The run projection retains explicit service and context tiers in pricing provenance
+even when a checkpoint cannot be priced. Settlement and cost events use those tiers.
 Ordinary input excludes cache reads. A missing or null subset yields no estimate.
 Cost by Model prices only this subset at standard short-context input, cache
 read and output rates, without separating writes. The reference leaves the

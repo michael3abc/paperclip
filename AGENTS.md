@@ -495,7 +495,8 @@ Moved rules stay binding. Read the matching file before acting.
 - `docs/api/attention.md` — Attention caching, invalidation and scoped overlapping reads.
 - `docs/guides/board-operator/costs-and-budgets.md` — Compass receipts, cache TTL pricing and incomplete usage.
   HOM-1627 keeps GPT-6.3 Astra receipt pricing separate from the optional
-  byProvider referenceUsage subset. Never reprice historical events or include
+  byProvider referenceUsage subset. Preserve explicit receipt tiers through lost-receipt
+  settlement and cost-event projection. Never reprice historical events or include
   that display estimate in totals, chart shares or budgets.
   Reviewed rate-card model additions bump VERSION and sync dashboard subscription estimates; existing priced receipts remain immutable.
 - `doc/connections/AI-CONNECTIONS.md` — AI request lifecycle, cost reports, subscription estimates and project usage.

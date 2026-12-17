@@ -238,7 +238,9 @@ function estimateLostReceipt(usage: Record<string, unknown>) {
   // Aggregate totals across several models cannot take one model's rate.
   if (Array.isArray(usage.usageByModel) && usage.usageByModel.length > 0) return null;
   const billingType = text(usage.billingType);
+  const { serviceTier, contextTier } = object(usage.pricingProvenance);
   const priced = priceCompassReceipt(priceAnthropicReceipt(priceCodexReceipt({
+    pricingContext: { serviceTier, contextTier },
     complete: true, usageBasis: "per_run", provider: text(usage.provider) ?? undefined,
     biller: text(usage.biller) ?? undefined, model: text(usage.model) ?? undefined,
     billingType: billingType === "metered_api" ? "api" : billingType ?? undefined,

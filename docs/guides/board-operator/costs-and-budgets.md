@@ -100,7 +100,9 @@ per million input, cached read, 30-minute write and output tokens respectively.
 Short context costs 8 / 0.40 / 10 / 40 and long costs 16 / 0.80 / 20 / 60.
 Fast and priority double those rates. Direct Batch halves them. Flex and
 Ultrafast remain unpriced. Only explicit per-request context selects long
-pricing. Run totals never select a tier.
+pricing. Run totals never select a tier. If the final receipt is lost, settlement
+uses the observed checkpoint’s service and context tiers. Unsupported tiers
+remain unpriced and do not qualify for the reference estimate.
 
 Cost by Model shows a separate standard short-context reference for eligible
 unpriced Compass Astra 6.3 usage. It includes writes at ordinary input rates.
