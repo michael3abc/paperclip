@@ -477,6 +477,8 @@ export interface ToolGatewaySession {
   issueId: string | null;
   projectId: string | null;
   originatingAgentId?: string | null;
+  /** Run or Bridge credential verified for this agent during request authentication. */
+  verifiedAgentSessionId?: string;
   gatewayId?: string | null;
   gatewayPublicId?: string | null;
   gatewayName?: string | null;
@@ -634,6 +636,7 @@ interface ExecutePluginToolInput {
 type HeaderPolicyConfig = {
   staticHeaders: Array<{ name: string; value: string }>;
   passthroughAllowlist: string[];
+  requireVerifiedAgent: boolean;
   metadataHeaders: Array<
     | "company_id"
     | "agent_id"
@@ -1100,6 +1103,9 @@ function gatewaySessionFromRow(
     issueId: row.issueId,
     projectId: row.projectId,
     createdByUserId: row.createdByUserId ?? null,
+    verifiedAgentSessionId: row.clientSubjectType === "agent" && row.clientSubjectId === row.agentId
+      ? row.id
+      : undefined,
     createdAt: row.createdAt,
     expiresAt: row.expiresAt,
   };
@@ -4414,6 +4420,7 @@ export function createToolGatewayService(
       staticHeaders: parsedStaticHeaders,
       passthroughAllowlist: [...new Set(passthroughAllowlist)],
       metadataHeaders: [...new Set(metadataHeaders)],
+      requireVerifiedAgent: rawPolicy.requireVerifiedAgent === true,
     };
   }
 
@@ -4480,6 +4487,20 @@ export function createToolGatewayService(
     return headers;
   }
 
+  async function assertVerifiedAgentSession(session: ToolGatewaySession, connection: typeof toolConnections.$inferSelect) {
+    if (!readHeaderPolicy(connection).requireVerifiedAgent) return false;
+    if (!session.agentId || !session.verifiedAgentSessionId ||
+        (session.originatingAgentId && session.originatingAgentId !== session.agentId)) {
+      throw new ToolGatewayHttpError(403, "This tool requires the authenticated agent's own session.", "verified_agent_session_required");
+    }
+    const [agent] = await db.select({ status: agents.status, lifecycleState: agents.lifecycleState })
+      .from(agents).where(and(eq(agents.companyId, session.companyId), eq(agents.id, session.agentId))).limit(1);
+    if (!agent || agent.lifecycleState !== "ready" || ["paused", "terminated", "pending_approval"].includes(agent.status)) {
+      throw new ToolGatewayHttpError(403, "The authenticated agent is unavailable.", "verified_agent_session_required");
+    }
+    return true;
+  }
+
   function buildRemoteHeaders(input: {
     session: ToolGatewaySession;
     connection: typeof toolConnections.$inferSelect;
@@ -4487,11 +4508,14 @@ export function createToolGatewayService(
     callerHeaders?: ExecuteGatewayToolInput["callerHeaders"];
   }): { headers: Record<string, string>; summary: HeaderPolicySummary } {
     const policy = readHeaderPolicy(input.connection);
+    const protectedHeaders = policy.requireVerifiedAgent ? [
+      "x-paperclip-company-id", "x-paperclip-agent-id", "x-paperclip-gateway-session-id",
+    ] : [];
     const caller = normalizeCallerHeaders(input.callerHeaders);
     const credentialHeaders: Record<string, string> = {};
     for (const [name, value] of Object.entries(input.credentialHeaders)) {
       const normalized = headerName(name);
-      if (normalized) credentialHeaders[normalized] = value;
+      if (normalized && !protectedHeaders.includes(normalized)) credentialHeaders[normalized] = value;
     }
     const reservedHeaders = new Set([
       "accept",
@@ -4499,6 +4523,7 @@ export function createToolGatewayService(
       "content-length",
       "host",
       "connection",
+      ...protectedHeaders,
     ]);
     const managedCredentialHeaders = new Set(Object.keys(credentialHeaders));
     const headers: Record<string, string> = {};
@@ -4606,6 +4631,12 @@ export function createToolGatewayService(
         });
       }
       headers[name] = value;
+    }
+    if (policy.requireVerifiedAgent && input.session.verifiedAgentSessionId && input.session.agentId) {
+      headers["x-paperclip-company-id"] = input.session.companyId;
+      headers["x-paperclip-agent-id"] = input.session.agentId;
+      headers["x-paperclip-gateway-session-id"] = input.session.verifiedAgentSessionId;
+      summary.metadataHeaderNames.push(...protectedHeaders);
     }
 
     summary.staticHeaderNames.sort();
@@ -6590,7 +6621,10 @@ export function createToolGatewayService(
     const cacheable = MCP_CACHEABLE_CONTEXT_METHODS.has(input.method)
       && input.params.inputResponses === undefined && input.params.requestState === undefined;
     const cacheKey = (scope: string) => `${eraKey}:${input.method}:${JSON.stringify(input.params)}:${scope}`;
-    const privateScope = mcpCredentialFingerprint(headers);
+    const verifiedScope = readHeaderPolicy(input.connection).requireVerifiedAgent
+      ? `:binding:${input.session.verifiedAgentSessionId ?? "discovery"}`
+      : "";
+    const privateScope = mcpCredentialFingerprint(headers) + verifiedScope;
     if (cacheable && isModernMcpProtocolVersion(protocolVersion)) {
       const cached = mcpContextCache.get(cacheKey(privateScope)) ?? mcpContextCache.get(cacheKey("public"));
       if (cached !== undefined) return structuredClone(cached);
@@ -6598,7 +6632,7 @@ export function createToolGatewayService(
     const sendForNegotiation = (init: RequestInit) => dispatch({ ...init, redirect: "manual" });
     // Stateful (handshake) servers need the same MCP session setup as tool calls.
     let sessionScope = connectionRequiresMcpSession(input.connection)
-      ? `${input.connection.id}:grant:${grant.id}:actor:${input.session.agentId}:${endpoint}`
+      ? `${input.connection.id}:grant:${grant.id}:actor:${input.session.agentId}${verifiedScope}:${endpoint}`
       : null;
     // The session this read used. On a 400/404 only that session is dropped:
     // other identities' sessions and in-flight initializations are untouched.
@@ -6644,7 +6678,7 @@ export function createToolGatewayService(
         await persistMcpProtocolVersion(input.connection, retryVersion!);
         // Back on the handshake, the read needs a session like a tool call.
         if (!isModernMcpProtocolVersion(retryVersion)) {
-          sessionScope ??= `${input.connection.id}:grant:${grant.id}:actor:${input.session.agentId}:${endpoint}`;
+          sessionScope ??= `${input.connection.id}:grant:${grant.id}:actor:${input.session.agentId}${verifiedScope}:${endpoint}`;
         }
         protocolVersion = retryVersion;
         if (usedSession) forgetMcpHttpSession(usedSession);
@@ -8519,6 +8553,7 @@ export function createToolGatewayService(
       session,
       tool,
     );
+    const requiresVerifiedAgent = await assertVerifiedAgentSession(session, connection);
     await assertApplicationFeatureAvailable(tool.applicationKey);
     // Recheck immediately before dispatch, including previously approved calls
     // and connections whose stored grant/catalog predates scope reduction.
@@ -8773,7 +8808,8 @@ export function createToolGatewayService(
         // Tool calls answer an older server's questions, so their session
         // declares form questions; it is kept apart from sessions that only
         // read (resources, prompts, listing), which declare none.
-        const scope = `${connection.id}:grant:${grant.id}:actor:${session.agentId}:elicit-form:${endpoint}`;
+        const verifiedScope = requiresVerifiedAgent ? `:binding:${session.verifiedAgentSessionId}` : "";
+        const scope = `${connection.id}:grant:${grant.id}:actor:${session.agentId}${verifiedScope}:elicit-form:${endpoint}`;
         const openSession = () => getMcpHttpSession({
           scope,
           send: sendForNegotiation,
@@ -8798,7 +8834,7 @@ export function createToolGatewayService(
       }
       // The server's "try again" state from the previous identical call, if any.
       // Tied to the server that issued the state: a changed URL starts fresh.
-      const continuationKey = `${connection.id}:${createHash("sha256").update(String(endpoint)).digest("hex")}:${grant.id}:${session.agentId}:${upstreamToolName}:${createHash("sha256").update(JSON.stringify(parameters ?? {})).digest("hex")}`;
+      const continuationKey = `${connection.id}:${createHash("sha256").update(String(endpoint)).digest("hex")}:${grant.id}:${session.agentId}:${requiresVerifiedAgent ? session.verifiedAgentSessionId + ":" : ""}${upstreamToolName}:${createHash("sha256").update(JSON.stringify(parameters ?? {})).digest("hex")}`;
       const continuation = mcpContinuations.get(continuationKey);
       // A person can answer the app's questions only when the call belongs to a task.
       const elicitationCall: McpElicitationCall | null = session.issueId ? {
@@ -10368,6 +10404,9 @@ export function createToolGatewayService(
       ),
       actorType: runId || responsibleUserId ? "agent" : "system",
       actorId: runId ? agentId : responsibleUserId ? row.token.createdByAgentId : row.token.id,
+      verifiedAgentSessionId: runId && agentId && row.token.createdByAgentId === agentId && !row.token.createdByUserId
+        ? `gateway-token:${row.token.id}`
+        : undefined,
       responsibleUserId,
       createdAt: row.token.createdAt,
       expiresAt:
@@ -11546,6 +11585,7 @@ export function createToolGatewayService(
     toolName: string;
     argumentsHash: string;
     parameters: unknown;
+    verifiedAgentSessionId?: string;
   }) {
     if (!input.session.issueId || !input.session.agentId) return null;
     const [match] = await db
@@ -11565,6 +11605,9 @@ export function createToolGatewayService(
           inArray(toolActionRequests.canonicalArgumentsHash, [input.argumentsHash, summarizeToolValue(input.parameters).sha256]),
           eq(toolInvocations.agentId, input.session.agentId),
           eq(toolInvocations.toolName, input.toolName),
+          input.verifiedAgentSessionId
+            ? sql`${toolInvocations.policyExplanation}->>'verifiedAgentSessionId' = ${input.verifiedAgentSessionId}`
+            : undefined,
           input.session.createdByUserId
             ? sql`${toolInvocations.policyExplanation}->>'sessionOpenedByUserId' = ${input.session.createdByUserId}`
             : sql`(${toolInvocations.policyExplanation}->>'sessionOpenedByUserId') is null`,
@@ -11682,10 +11725,14 @@ export function createToolGatewayService(
     toolName: string;
     argumentsHash: string;
     parameters: unknown;
+    verifiedAgentSessionId?: string;
   }) {
     const match = await matchingAgentActionRequest(input);
     if (!match) return null;
     const { actionRequest, invocation } = match;
+    if (input.verifiedAgentSessionId && ["executed", "executing"].includes(actionRequest.status)) {
+      throw new ToolGatewayHttpError(409, "An agent-bound tool result cannot be replayed.", "verified_agent_result_not_replayed");
+    }
     if (actionRequest.status === "failed") {
       throw new ToolGatewayHttpError(409,
         "The provider is waiting for authorization or approval. Continue the existing execution; do not repeat the original call.",
@@ -12381,6 +12428,8 @@ export function createToolGatewayService(
           issueId: session.issueId,
           projectId: session.projectId,
           createdByUserId: session.createdByUserId,
+          clientSubjectType: input.actorType === "agent" && input.actorId === input.agentId ? "agent" : null,
+          clientSubjectId: input.actorType === "agent" && input.actorId === input.agentId ? input.agentId : null,
           tokenHash: hashGatewayToken(token),
           expiresAt: session.expiresAt,
           createdAt: session.createdAt,
@@ -12733,6 +12782,12 @@ export function createToolGatewayService(
       await input.managementContext?.reauthorize();
       const actingAgentId = input.managementContext?.actor.type === "agent" ? input.managementContext.actor.agentId : null;
       await assertAgentInCompany(input.companyId, input.agentId);
+      const [connection] = await db.select().from(toolConnections).where(and(
+        eq(toolConnections.companyId, input.companyId), eq(toolConnections.id, input.connectionId),
+      )).limit(1);
+      if (connection && readHeaderPolicy(connection).requireVerifiedAgent) {
+        throw new ToolGatewayHttpError(403, "This tool requires the authenticated agent's own session.", "verified_agent_session_required");
+      }
       const session: ToolGatewaySession = {
         id: "test-call",
         token: "test-call",
@@ -13793,6 +13848,7 @@ export function createToolGatewayService(
       // re-project only for a compatibility comparison and dispatch the
       // already-reviewed signed payload unchanged.
       let governedRemote: GovernedRemoteToolContext | null = null;
+      let requiresVerifiedAgent = false;
       if (!input.approvedActionRequestId) {
         const governed = await resolveGovernedToolCall(
           session,
@@ -13801,6 +13857,16 @@ export function createToolGatewayService(
         );
         requestedParameters = governed.parameters;
         governedRemote = governed.remote;
+        if (governedRemote) requiresVerifiedAgent = await assertVerifiedAgentSession(session, governedRemote.connection);
+      } else if (tool.providerType === "mcp_remote_http") {
+        const { connection } = await resolveConnectedRemoteTool(session, tool);
+        requiresVerifiedAgent = await assertVerifiedAgentSession(session, connection);
+      }
+      if (requiresVerifiedAgent) {
+        // A browser session's opaque handles and results cannot be reused by
+        // a different gateway credential, even for the same run and arguments.
+        const key = [session.verifiedAgentSessionId, input.idempotencyKey ?? randomUUID()];
+        input = { ...input, idempotencyKey: "agent-session:" + createHash("sha256").update(JSON.stringify(key)).digest("hex") };
       }
 
       const argumentValidation = await validateToolContent({
@@ -13834,6 +13900,7 @@ export function createToolGatewayService(
           toolName: tool.name,
           argumentsHash: toolRequestIdentityHash(requestedParameters, options.toolActionSigningSecret),
           parameters: requestedParameters,
+          verifiedAgentSessionId: requiresVerifiedAgent ? session.verifiedAgentSessionId : undefined,
         });
         if (replay?.matched) {
           let replayResult: unknown = replay.result;
@@ -13909,6 +13976,7 @@ export function createToolGatewayService(
           storedInvocation.issueId !== session.issueId ||
           storedInvocation.agentId !== session.agentId ||
           storedInvocation.runId !== session.runId ||
+          (requiresVerifiedAgent && storedInvocation.policyExplanation?.verifiedAgentSessionId !== session.verifiedAgentSessionId) ||
           actionRequest.requestedByAgentId !== (requestingActor.actorType === "agent" ? requestingActor.actorId : null)
         ) {
           throw new ToolGatewayHttpError(
@@ -14249,6 +14317,12 @@ export function createToolGatewayService(
           consumeRateLimit: true,
         });
         let accessDecision = await policyService.decide(decisionInput);
+        if (requiresVerifiedAgent) {
+          accessDecision = { ...accessDecision, policyExplanation: {
+            ...accessDecision.policyExplanation,
+            verifiedAgentSessionId: session.verifiedAgentSessionId,
+          } };
+        }
         if (session.createdByUserId) {
           accessDecision = { ...accessDecision, policyExplanation: { ...accessDecision.policyExplanation, sessionOpenedByUserId: session.createdByUserId } };
         }
@@ -14275,6 +14349,9 @@ export function createToolGatewayService(
             : undefined,
         );
         await policyService.writeAudit(decisionInput, accessDecision);
+        if (requiresVerifiedAgent && recorded.replayed) {
+          throw new ToolGatewayHttpError(409, "An agent-bound tool result cannot be replayed.", "verified_agent_result_not_replayed");
+        }
         invocationId = recorded.invocation.id;
         const retryingSlackRateLimit = recorded.replayed && accessDecision.allowed && tool.providerType === "paperclip_slack_chat" && session.agentId && session.runId && session.issueId
           ? await claimSlackRateLimitRetry(db, { companyId: session.companyId, agentId: session.agentId, runId: session.runId, issueId: session.issueId, endpointId: String(asRecord(tool.providerMetadata)?.endpointId ?? ""), identityContextId: session.identityContextId }, invocationId)

@@ -152,6 +152,20 @@ code (`packages/shared/src/mcp-remote-headers.ts`), checked at the API boundary,
 and re-checked in the service immediately before the header is projected onto a
 real request.
 
+### Agent-bound remote servers
+
+An operator can set `headerPolicy.requireVerifiedAgent` to `true` for a server
+that binds control to the original Agent. The gateway authenticates the active
+run credential or scoped Session Bridge credential and sends
+`X-Paperclip-Company-Id`, `X-Paperclip-Agent-Id` and
+`X-Paperclip-Gateway-Session-Id` from that identity. The connection's grant and
+tool policies still apply. An upstream stateful session is cached per verified
+credential. Header configuration and call arguments cannot select the identity.
+Catalog discovery can omit these headers. Execution from Apps Test or a detached
+approval without the authenticated original credential returns 403
+`verified_agent_session_required`. Enable this policy only after the consumer
+and its approval workflow are qualified together.
+
 ## How sign-in gets a client
 
 You never choose this; Paperclip resolves it and the wizard shows none of it.

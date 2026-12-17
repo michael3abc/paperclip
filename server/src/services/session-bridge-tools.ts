@@ -23,6 +23,7 @@ export async function sessionBridgeToolIdentity(db: Db, token: string): Promise<
     throw forbidden("Connector conversation ownership changed");
   const now = new Date();
   return { id: `session-bridge:${key.id}`, token: "", companyId: key.companyId, agentId: agent.id,
+    verifiedAgentSessionId: `session-bridge:${key.id}`,
     actorType: "agent", actorId: agent.id, responsibleUserId: key.responsibleUserId, runId: null,
     issueId: issue.id, projectId: issue.projectId, createdAt: now, expiresAt: new Date(now.getTime() + 60000) };
 }

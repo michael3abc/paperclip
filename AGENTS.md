@@ -308,6 +308,13 @@ checks. See `/home/michael/services/README.md` for the deployment contract.
 
 ## 8. API and Auth
 
+For remote MCP connections with `headerPolicy.requireVerifiedAgent`, emit
+the company, agent and gateway-session headers only from authenticated Agent
+run or scoped Bridge credentials. Reserve these names against header
+configuration and caller input. Scope the upstream session cache to the
+verified credential, and keep Apps Test and detached execution from selecting
+an Agent identity. See `doc/connections/GENERIC-REMOTE-MCP.md`.
+
 Native execution-review commit and released-lock finalization use the saved
 accepted outcome via `nativeEffectiveTerminal`, preserving the raw terminal for
 integrity verification and later human gates. See `docs/agents/decisions-and-review.md`.
