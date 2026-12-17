@@ -92,6 +92,20 @@ from the canonical checkout. Before changing that source, run
 The ledger's vendor list-price estimate is separate from an actual Compass
 invoice; its rate card and the Paperclip source must agree.
 
+The 2026-12-17 cards `compass-official-2026-12-17` and
+`openai-standard-2026-12-17` cover new `compass-6.3-astra` and
+`gpt-6.3-astra` receipts and live estimates. The [model](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+and [pricing](https://developers.openai.com/api/docs/pricing) tables give USD
+per million input, cached read, 30-minute write and output tokens respectively.
+Short context costs 8 / 0.40 / 10 / 40 and long costs 16 / 0.80 / 20 / 60.
+Fast and priority double those rates. Direct Batch halves them. Flex and
+Ultrafast remain unpriced. Only explicit per-request context selects long
+pricing. Run totals never select a tier.
+
+Cost by Model shows a separate standard short-context reference for eligible
+unpriced Compass Astra 6.3 usage. It includes writes at ordinary input rates.
+Recorded totals, shares, historical receipts and budgets stay unchanged.
+
 Card version compass-official-2026-12-04 adds `compass-6.2-astra` and
 `compass-6.2-sol`; the direct Codex card `openai-standard-2026-12-04` adds
 `gpt-6.2-astra` and `gpt-6.2-sol`. The dashboard subscription estimate also

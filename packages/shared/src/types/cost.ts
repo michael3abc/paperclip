@@ -134,6 +134,8 @@ export interface CostByAgent {
 }
 
 export interface CostByProviderModel {
+  /** Display only. A subset of unpriced events, excluded from recorded spend. */
+  referenceUsage?: { events: number; inputTokens: number; cachedInputTokens: number; outputTokens: number } | null;
   provider: string;
   biller: string;
   billingType: BillingType;
