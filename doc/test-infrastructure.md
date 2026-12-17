@@ -353,6 +353,60 @@ uses twelve agent reads and one board read. Output contains synthetic fixture da
 and SQL; these timings do not establish production pool-wait or rollout gains.
 The ordinary owning suite runs deterministic result and statement-count checks.
 
+### Execution blocker detail latency (HOM-1560)
+
+`getExecutionBlocker` ran for every Chat task detail read. On a company with
+about 25,000 runs and 11,000 recovery rows it took 16–22 s for a task with a long
+recovery history, and about 1.3 s for a task with no records. Two causes:
+
+- The restore-hold release lookup and the native-run check compared
+  `heartbeat_runs.id::text` with the saved run id. That cannot use the primary key,
+  so every candidate recovery row scanned all runs of the company. The comparison
+  is now uuid to uuid through `canonicalExecutionUuid`, which keeps the text
+  equality: NULL, uppercase, unhyphenated and invalid ids still match no run.
+- The planner adds the cost of every sub-query for every scanned row, so the
+  candidate selection always exceeds `jit_above_cost`, and with many recovery rows
+  it also exceeds the inlining and optimization limits. PostgreSQL then compiled
+  about 1,200 functions for each read (about 21 s of 24 s on the long task). The
+  selection now runs in its own transaction with `set_config('jit', 'off', true)`.
+  The setting is transaction-local, so other statements and connections keep the
+  server value.
+
+Two checks run in the ordinary suite: the plan guard in
+`execution-blocker-detail-latency.test.ts` (no sequential scan on
+`heartbeat_runs` once sequential scans are disabled) and the JIT scope test. Two
+opt-in runs compare against the commit before the fix (`bc0b8005d7`), on the same
+database, from `server/`:
+
+```sh
+# Latency: baseline and fixed alternate, 2 warmups + 5 samples, one and two readers.
+# Use a PostgreSQL 18 server with JIT enabled (the embedded server has none):
+# PAPERCLIP_TEST_POSTGRES_ADMIN_URL=postgres://… selects it.
+PAPERCLIP_BLOCKER_LATENCY_SHAPE=production PAPERCLIP_BLOCKER_BASELINE=<commit> \
+  PAPERCLIP_BLOCKER_LATENCY_OUT=<new-directory> \
+  pnpm exec vitest run src/__tests__/execution-blocker-detail-latency.test.ts
+
+# Equivalence: verdicts in five option modes, the ownership read and the per-row
+# value of each changed predicate, over seeded and crafted counter-examples.
+PAPERCLIP_BLOCKER_BASELINE=<commit> PAPERCLIP_BLOCKER_EQUIVALENCE_OUT=<new-directory> \
+  pnpm exec vitest run src/__tests__/execution-blocker-baseline-equivalence.test.ts
+```
+
+Both write only synthetic data. The latency output holds every sample with its
+per-statement times, the slowest statement of each case and its `EXPLAIN (ANALYZE,
+BUFFERS, SETTINGS)` plan with JIT at the server default and off. The baseline
+module is written to `server/src/services/execution-blocker.baseline-*.generated.ts`
+for the run and removed afterwards; never commit it. Statements that use
+`effectiveBlockerPredicate()` outside the detail read were not measured here.
+
+The candidate selection now runs in its own short transaction (`BEGIN`,
+`set_config('jit','off',true)`, the selection, `COMMIT`), so the detail read sends
+3 more statements. The statement ceilings in `issue-detail-statements.test.ts`
+(54 to 57 and 56 to 59) and `execution-blocker-read.test.ts` (2 to 5, 1
+transaction) rise by exactly those 3. The measured detail census is 53 to 56 and
+54 to 57 statements. `measures the single-task and five-task chat bootstrap
+separately` already fails at the baseline commit (27 statements, ceiling 26).
+
 ### Chat bootstrap statement comparison (HOM-1186)
 
 The owned PostgreSQL fixture in `issue-chat-bootstrap-routes.test.ts` at
