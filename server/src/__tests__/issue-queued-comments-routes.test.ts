@@ -40,7 +40,7 @@ import { hasQueuedInteractionResponse } from "../services/queued-interaction-res
 import { connectionIntentDeliveryService } from "../services/connection-intent-delivery.js";
 import { queuedCommentQueueRevision } from "../services/issue-queued-comment-queue.js";
 import { remoteTerminationReceipt } from "../services/remote-execution-termination.js";
-import { initializeRunIdentity, reconcileSteeredIdentity } from "../services/run-identity.js";
+import { explicitOperatorRunIdentity, initializeRunIdentity, reconcileSteeredIdentity } from "../services/run-identity.js";
 import { appendHeartbeatRunEvent } from "../services/heartbeat-run-events.js";
 import { claimFirstTurnQueuedInput } from "../services/native-runtime/first-turn-queued-input.js";
 import {
@@ -192,6 +192,7 @@ describeEmbeddedPostgres("issue queued-comment routes", () => {
       .toMatchObject({ status: "done" });
   });
 
+  // Keep the historic ledger title. A terminal remote writer releases admission before cleanup.
   it("delivers a saved Grok interrupt exactly once after remote cleanup, including concurrent restart sweeps", async () => {
     const seeded = await seedQueue();
     await db.update(agents).set({ adapterType: "grok_local", runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } })
@@ -223,35 +224,31 @@ describeEmbeddedPostgres("issue queued-comment routes", () => {
     const interruption = await db.select({ details: activityLog.details }).from(activityLog)
       .where(eq(activityLog.action, "issue.queued_comments_interrupted"));
     expect(interruption).toEqual([{ details: { queueId: seeded.wakeId, targetRunId: null } }]);
-    expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId)))[0].status)
-      .toBe("deferred_issue_execution");
-    // Cleanup timestamps alone are not proof. A mismatched receipt is not proof either.
+    const [admitted] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId));
+    expect(admitted.status).toBe("coalesced");
+    // Cleanup is independent of admission. Neither a mismatched receipt nor
+    // a verified receipt can give this queue a second successor.
     await db.update(environmentLeases).set({ status: "expired", releasedAt: new Date(), cleanupStatus: "success",
       metadata: { remoteExecutionTermination: { ...remoteTerminationReceipt(lease, {
         providerLeaseId: lease.providerLeaseId, state: "destroyed",
       }), runId: randomUUID() } },
     }).where(eq(environmentLeases.id, lease.id));
     await heartbeatService(db).resumeQueuedCommentInterrupt(seeded.companyId, seeded.wakeId);
-    expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId)))[0].status)
-      .toBe("deferred_issue_execution");
     await db.update(environmentLeases).set({ metadata: { remoteExecutionTermination: remoteTerminationReceipt(lease, {
       providerLeaseId: lease.providerLeaseId, state: "destroyed",
     }) } }).where(eq(environmentLeases.id, lease.id));
-    await db.update(agentWakeupRequests).set({ updatedAt: new Date(0) }).where(eq(agentWakeupRequests.id, seeded.wakeId));
     await Promise.all([heartbeatService(db).resumeQueuedRuns(), heartbeatService(db).resumeQueuedRuns()]);
     const [delivered] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId));
-    expect(delivered.status).toBe("coalesced");
+    expect(delivered).toMatchObject({ status: "coalesced", runId: admitted.runId });
     const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, delivered.runId!));
-    expect(successor.contextSnapshot).toMatchObject({ wakeCommentIds: seeded.commentIds, previousRunId: seeded.runId,
-      forceFreshSession: true });
+    expect(successor.status).toBe("queued");
+    expect(successor.contextSnapshot?.wakeCommentIds).toEqual(seeded.commentIds);
+    expect(await explicitOperatorRunIdentity(db, successor)).toEqual({ actorId: "queue-owner", cause: "queued_comment_interrupt" });
     await heartbeatService(db).resumeQueuedCommentInterrupt(seeded.companyId, seeded.wakeId);
     expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, seeded.companyId))).toHaveLength(3);
   });
 
-  it.each([
-    { forced: false, delivered: true },
-    { forced: true, delivered: false },
-  ])("delivers every chat message behind an interrupted CC Pocket turn in one run (forced stop: $forced)", async ({ forced, delivered }) => {
+  it.each([{ forced: false }, { forced: true }])("delivers every chat message behind an interrupted CC Pocket turn in one run (forced stop: $forced)", async ({ forced }) => {
     const seeded = await seedQueue();
     const [firstId, secondId] = seeded.commentIds;
     await db.update(agents).set({ adapterType: "ccpocket_bridge", runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } })
@@ -306,18 +303,15 @@ describeEmbeddedPostgres("issue queued-comment routes", () => {
     const wakes = new Map((await db.select().from(agentWakeupRequests)
       .where(eq(agentWakeupRequests.companyId, seeded.companyId))).map(wake => [wake.id, wake]));
     expect(wakes.get(stranger.id)).toMatchObject({ status: "deferred_issue_execution", runId: null });
-    if (!delivered) {
-      // Without the bridge's unforced stop receipt the stopped turn may still be alive.
-      expect(wakes.get(seeded.wakeId)).toMatchObject({ status: "deferred_issue_execution", runId: null });
-      expect(wakes.get(sibling.id)).toMatchObject({ status: "deferred_issue_execution", runId: null });
-      return;
-    }
+    // Both forced and unforced terminal Stop acknowledgements admit the batch.
     const first = wakes.get(seeded.wakeId)!;
     expect(first.status).toBe("coalesced");
     expect(wakes.get(sibling.id)).toMatchObject({ status: "coalesced", runId: first.runId });
     const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, first.runId!));
-    expect(successor.contextSnapshot).toMatchObject({ previousRunId: seeded.runId });
-    expect((successor.contextSnapshot as { wakeCommentIds: string[] }).wakeCommentIds).toEqual([firstId, secondId]);
+    expect(successor.status).toBe("queued");
+    expect(successor.contextSnapshot).toMatchObject({ issueId: seeded.issueId,
+      wakeCommentIds: [firstId, secondId], queuedCommentSourceWakeIds: [seeded.wakeId, sibling.id] });
+    expect(await explicitOperatorRunIdentity(db, successor)).toEqual({ actorId: "queue-owner", cause: "queued_comment_interrupt" });
     await heartbeatService(db).resumeQueuedCommentInterrupt(seeded.companyId, seeded.wakeId);
     expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, seeded.companyId))).toHaveLength(3);
   });
@@ -421,6 +415,7 @@ describeEmbeddedPostgres("issue queued-comment routes", () => {
     { name: "owner preempts the same main agent's task", actor: "queue-owner", target: "own", forced: false },
     { name: "another user's message queues normally", actor: "other-operator", target: "own", forced: false },
     { name: "another agent's run is never preempted", actor: "queue-owner", target: "other", forced: false },
+    // Keep the historic ledger title. Terminal forced acknowledgements now continue the task.
     { name: "a forced bridge stop keeps the task blocked", actor: "queue-owner", target: "own", forced: true },
   ] as const)("chat preemption: $name", async ({ actor, target, forced }) => {
     const seeded = await seedChatPreemption({ forced });
@@ -459,7 +454,8 @@ describeEmbeddedPostgres("issue queued-comment routes", () => {
       }
       // The task turn stopped with chat-interrupt semantics and attribution.
       expect(runs.get(seeded.taskRunId)).toMatchObject({ status: "cancelled", errorCode: "operator_interrupted",
-        resultJson: { interruptionSource: "agent_chat_preemption", chatPreemption: {
+        resultJson: { executionCancellation: { state: "acknowledged", forced },
+          interruptionSource: "agent_chat_preemption", chatPreemption: {
           conversationIssueId: seeded.issueId, chatQueueId: seeded.wakeId, actorId: "queue-owner" } } });
       // The chat run starts next once the agent has capacity.
       expect(runs.get(seeded.chatRunId)).toMatchObject({ status: "queued" });
@@ -469,16 +465,10 @@ describeEmbeddedPostgres("issue queued-comment routes", () => {
         eq(activityLog.action, "issue.chat_preempted")));
       expect(receipt).toMatchObject({ entityId: seeded.taskIssueId, actorId: "queue-owner", details: {
         preemptedRunId: seeded.taskRunId, conversationIssueId: seeded.issueId, chatQueueId: seeded.wakeId,
-        stop: forced ? "forced" : "acknowledged", outcome: forced ? "held" : "continued" } });
+        stop: "acknowledged", outcome: "continued" } });
       const [hold] = await db.select().from(issueRecoveryActions)
         .where(eq(issueRecoveryActions.sourceIssueId, seeded.taskIssueId));
       expect(hold).toBeTruthy();
-      if (forced) {
-        // Without the bridge's unforced stop receipt the turn may still be alive.
-        expect(retries).toHaveLength(0);
-        expect((await db.select().from(issues).where(eq(issues.id, seeded.taskIssueId)))[0].status).toBe("blocked");
-        return;
-      }
       // Exactly one continuation is queued behind the chat, even on a repeat.
       await request(client).post(`${path}/interrupt`).send(body).expect(200);
       await settleInterruptWork();
@@ -756,6 +746,7 @@ describeEmbeddedPostgres("issue queued-comment routes", () => {
     expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, seeded.runId)))[0].status).toBe("running");
   });
 
+  // Keep the historic ledger title. Legacy terminal cleanup now runs independently of admission.
   it.each(["legacy", "native"] as const)("resumes a queued plan approval across a stopped %s run only after cleanup", async (runtime) => {
     const seeded = await seedResponseQueue(runtime === "native");
     await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } }).where(eq(agents.id, seeded.agentId));
@@ -777,15 +768,22 @@ describeEmbeddedPostgres("issue queued-comment routes", () => {
     await request(client).post(`/api/issues/${seeded.issueId}/queued-comments/interrupt`)
       .send({ queueId: seeded.wakeId, targetRunId: null, revision: queue.body.revision }).expect(200);
     await settleInterruptWork();
-    const [waiting] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId));
-    expect(waiting.status).toBe("deferred_issue_execution");
-    expect(waiting.payload?.executionWait).toMatchObject({ reason: "process_running" });
+    const [beforeCleanup] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId));
+    if (runtime === "native") {
+      expect(beforeCleanup.status).toBe("deferred_issue_execution");
+      expect(beforeCleanup.payload?.executionWait).toMatchObject({ reason: "process_running" });
+    } else {
+      expect(beforeCleanup.status).toBe("coalesced");
+    }
     await db.update(heartbeatRuns).set({ processPid: 999999999 }).where(eq(heartbeatRuns.id, seeded.runId));
     await heartbeatService(db).resumeQueuedCommentInterrupt(seeded.companyId, seeded.wakeId);
     const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId));
     expect(wake.status).toBe("coalesced");
+    if (runtime === "legacy") expect(wake.runId).toBe(beforeCleanup.runId);
     const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, wake.runId!));
-    expect(successor.contextSnapshot).toMatchObject({ ...seeded.context, forceFreshSession: true, previousRunId: seeded.runId });
+    expect(successor.contextSnapshot).toMatchObject({ ...seeded.context, forceFreshSession: true });
+    if (runtime === "native") expect(successor.contextSnapshot?.previousRunId).toBe(seeded.runId);
+    expect(await explicitOperatorRunIdentity(db, successor)).toEqual({ actorId: "queue-owner", cause: "queued_comment_interrupt" });
     await heartbeatService(db).resumeQueuedCommentInterrupt(seeded.companyId, seeded.wakeId);
     expect(await db.select().from(heartbeatRuns)).toHaveLength(3);
   });

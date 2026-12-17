@@ -1551,7 +1551,7 @@ describe("chat prompt policy", () => {
     expect(AGENT_CHAT_DIRECTIVE).toContain("/<prefix>/agents/<agentId>/runs/<runId> using the run's returned agentId.");
     // Issue run listings expose the run ID as runId, not id; the guidance must name the field each response returns.
     const activity = readFileSync(new URL("../services/activity.ts", import.meta.url), "utf8");
-    const listing = activity.match(/runsForIssue:\s*async\b[\s\S]*?\.select\(\{([\s\S]*?)\n\s*\}\)/)?.[1] ?? "";
+    const listing = activity.match(/const runsQuery = db\s*\.select\(\{([\s\S]*?)\n\s*\}\)/)?.[1] ?? "";
     expect(listing).toMatch(/^\s*runId:\s*heartbeatRuns\.id\s*,/m);
     expect(listing).not.toMatch(/^\s*id:/m);
     expect(AGENT_CHAT_DIRECTIVE).toContain("Issue run listings (GET /api/issues/{id}/runs) return the run ID as runId");

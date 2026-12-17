@@ -36,7 +36,7 @@ import { issueService } from "../services/issues.js";
 import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
 import { hasQueuedInteractionResponse } from "../services/queued-interaction-response.js";
 import { remoteTerminationReceipt } from "../services/remote-execution-termination.js";
-import { initializeRunIdentity, reconcileSteeredIdentity } from "../services/run-identity.js";
+import { explicitOperatorRunIdentity, initializeRunIdentity, reconcileSteeredIdentity } from "../services/run-identity.js";
 import { appendHeartbeatRunEvent } from "../services/heartbeat-run-events.js";
 import { claimFirstTurnQueuedInput } from "../services/native-runtime/first-turn-queued-input.js";
 import {
@@ -220,19 +220,13 @@ describeEmbeddedPostgres("issue queued-comment steering routes", () => {
       });
       await settleInterruptWork();
       expect(response.status, JSON.stringify(response.body)).toBe(200);
-      const [waiting] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId));
-      expect(waiting.payload?.queuedCommentInterrupt).toMatchObject({ actorId: "queue-owner", targetRunId: seeded.runId });
+      const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId));
+      expect(wake.payload?.queuedCommentInterrupt).toMatchObject({ actorId: "queue-owner", targetRunId: seeded.runId });
       expect(await db.select().from(issueComments).where(eq(issueComments.issueId, seeded.issueId))).toHaveLength(2);
-      expect(waiting.status).toBe("deferred_issue_execution");
-      // The synthetic preparation owner now confirms that its unwind finished.
-      // No provider ran; until this receipt exists, cancellation must hold input.
+      // The terminal run releases admission while preparation/finalization cleanup settles.
       const [stopped] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, seeded.runId));
       expect(stopped.status).toBe("cancelled");
-      await db.update(heartbeatRuns).set({ resultJson: { ...stopped.resultJson,
-        startupPreparationSettledAt: new Date().toISOString() } }).where(eq(heartbeatRuns.id, seeded.runId));
-      await heartbeatService(db).resumeQueuedCommentInterrupt(seeded.companyId, seeded.wakeId);
-      const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId));
-      expect(wake.status, JSON.stringify(wake)).toBe("coalesced");
+      expect(wake.status).toBe("queued");
       const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, wake.runId!));
       expect(successor.status).toBe("queued");
       expect(successor.contextSnapshot?.wakeCommentIds).toEqual(seeded.commentIds);
@@ -396,6 +390,10 @@ describeEmbeddedPostgres("issue queued-comment steering routes", () => {
     // Ordinary comments from two users merge into one wake that keeps the
     // first author as its requester; the first turn would take only that user's.
     await db.update(issueComments).set({ authorUserId: "other-operator" }).where(eq(issueComments.id, seeded.commentIds[1]!));
+    await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } })
+      .where(eq(agents.id, seeded.agentId));
+    await db.insert(heartbeatRuns).values({ companyId: seeded.companyId, agentId: seeded.agentId,
+      status: "running", contextSnapshot: { issueId: randomUUID() } });
     const client = app(seeded.companyId);
     const queue = await request(client).get(`/api/issues/${seeded.issueId}/queued-comments`).expect(200);
     const response = await request(client).post(`/api/issues/${seeded.issueId}/queued-comments/interrupt`).send({
@@ -403,14 +401,18 @@ describeEmbeddedPostgres("issue queued-comment steering routes", () => {
     });
     await settleInterruptWork();
     expect(response.status, JSON.stringify(response.body)).toBe(200);
-    // The stop is the user's own click: the messages are on their way, not
-    // waiting on a recovery the user should read about.
+    // The acceptance returns the handoff. The poll after promotion sees the queued successor.
     expect(response.body.executionWait?.reason).toBe("interrupt_handoff");
     const polled = await request(client).get(`/api/issues/${seeded.issueId}/queued-comments`).expect(200);
-    expect(polled.body.executionWait?.reason).toBe("interrupt_handoff");
+    expect(polled.body.state).toBe("queued");
+    expect(polled.body.executionWait).toBeUndefined();
     const [run] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, seeded.runId));
     expect(run!.status).toBe("cancelled");
     expect(run!.errorCode).toBe("operator_interrupted");
+    const [wake] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, polled.body.queueId));
+    const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, wake.runId!));
+    expect(successor.status).toBe("queued");
+    expect(successor.contextSnapshot?.wakeCommentIds).toEqual(seeded.commentIds);
   });
 
   it.each(["accepted turn", "sealed first turn"] as const)(
@@ -577,6 +579,7 @@ describeEmbeddedPostgres("issue queued-comment steering routes", () => {
       .toHaveLength(owner === "same" ? 3 : 4);
   });
 
+  // Keep the historic ledger titles. Stop evidence is collected independently of admission.
   it.each(["user", "system"])("keeps stopped-run interruption intent on a %s receipt across restart until the process stops, then delivers once", async (actorType) => {
     const seeded = await seedQueue();
     await db.update(agentWakeupRequests).set({ requestedByActorType: actorType })
@@ -603,21 +606,18 @@ describeEmbeddedPostgres("issue queued-comment steering routes", () => {
       queueId: seeded.wakeId, revision: queue.body.revision, targetRunId: null,
     }).expect(200);
     await settleInterruptWork();
-    const [waiting] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId));
-    expect(waiting.status).toBe("deferred_issue_execution");
-    expect(waiting.payload?.queuedCommentInterrupt).toMatchObject({ actorId: "other-operator" });
-    expect(waiting.payload?.executionWait).toMatchObject({ reason: "process_running" });
-    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, seeded.companyId))).toHaveLength(2);
+    const [admitted] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId));
+    expect(admitted.status).toBe("coalesced");
+    expect(admitted.payload?.queuedCommentInterrupt).toMatchObject({ actorId: "other-operator" });
     await db.update(heartbeatRuns).set({ processPid: 999999999 }).where(eq(heartbeatRuns.id, seeded.runId));
     await db.update(agentWakeupRequests).set({ updatedAt: new Date(0) }).where(eq(agentWakeupRequests.id, seeded.wakeId));
-    // New service instances have no memory of the HTTP request. Concurrent
-    // periodic workers must consume its durable receipt exactly once.
+    // Concurrent workers after restart must leave the already bound receipt alone.
     await Promise.all([heartbeatService(db).resumeQueuedRuns(), heartbeatService(db).resumeQueuedRuns()]);
     const [delivered] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId));
-    expect(delivered.status).toBe("coalesced");
+    expect(delivered).toMatchObject({ status: "coalesced", runId: admitted.runId });
     const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, delivered.runId!));
-    expect(successor.contextSnapshot).toMatchObject({ wakeCommentIds: seeded.commentIds,
-      previousRunId: seeded.runId, forceFreshSession: true });
+    expect(successor.contextSnapshot?.wakeCommentIds).toEqual(seeded.commentIds);
+    expect(await explicitOperatorRunIdentity(db, successor)).toEqual({ actorId: "other-operator", cause: "queued_comment_interrupt" });
     expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, seeded.companyId))).toHaveLength(3);
   });
 
@@ -647,19 +647,20 @@ describeEmbeddedPostgres("issue queued-comment steering routes", () => {
     await db.insert(heartbeatRuns).values({ companyId: seeded.companyId, agentId: seeded.agentId,
       status: "running", contextSnapshot: { issueId: randomUUID() },
     });
-    await heartbeatService(db).resumeQueuedRuns();
-    expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId)))[0].status)
-      .toBe("deferred_issue_execution");
-    await db.update(heartbeatRuns).set({ processPid: 999999999 }).where(eq(heartbeatRuns.id, seeded.runId));
+    // Prepare every saved-input variant before the first sweep. A terminal source
+    // can release the original wake on that sweep even while cleanup is outstanding.
     const excludedIndex = actorType === "consumed_last" ? 1 : 0;
     const filtersInput = ["consumed_first", "consumed_last", "deleted_first", "agent_first"].includes(actorType);
-    if (actorType.startsWith("consumed_")) await db.update(heartbeatRuns).set({
+    if (actorType.startsWith("consumed_")) await db.insert(heartbeatRuns).values({
+      companyId: seeded.companyId, agentId: seeded.agentId, status: "succeeded", runtimeMode: "legacy",
+      createdAt: new Date("2026-08-22T15:02:15.000Z"), startedAt: new Date("2026-08-22T15:02:15.000Z"),
+      finishedAt: new Date("2026-08-22T15:02:30.000Z"),
       contextSnapshot: { issueId: seeded.issueId, wakeCommentIds: [seeded.commentIds[excludedIndex]] },
-    }).where(eq(heartbeatRuns.id, seeded.runId));
+    });
     if (actorType === "deleted_first") await db.update(issueComments).set({ deletedAt: new Date() })
       .where(eq(issueComments.id, seeded.commentIds[0]));
     if (actorType === "agent_first") await db.update(issueComments).set({
-      authorType: "agent", authorUserId: null, authorAgentId: seeded.agentId,
+      authorType: "agent", authorUserId: null, authorAgentId: seeded.agentId, createdByRunId: seeded.runId,
     }).where(eq(issueComments.id, seeded.commentIds[0]));
     const expectedIds = seeded.commentIds.filter((_, index) => !filtersInput || index !== excludedIndex);
     if (actorType === "cancelled_queued") await db.insert(heartbeatRuns).values({
@@ -675,17 +676,21 @@ describeEmbeddedPostgres("issue queued-comment steering routes", () => {
     }
     await Promise.all([heartbeatService(db).resumeQueuedRuns(), heartbeatService(db).resumeQueuedRuns()]);
     const [delivered] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, seeded.wakeId));
-    expect(delivered.status).toBe("coalesced");
+    expect(delivered.status).toBe("queued");
     const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, delivered.runId!));
-    expect(successor.contextSnapshot).toMatchObject({ wakeCommentIds: expectedIds,
-      previousRunId: seeded.runId, forceFreshSession: true });
+    expect(successor).toMatchObject({ status: "queued", wakeupRequestId: seeded.wakeId });
+    expect(successor.contextSnapshot?.wakeCommentIds).toEqual(expectedIds);
     if (actorType === "manual_receipt_other_actor") {
-      const [dispatch] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, successor.wakeupRequestId!));
-      expect(dispatch.requestedByActorId).toBe("queue-owner");
-      expect(dispatch.payload?.manualUserWake).toBeUndefined();
+      // The queued responsible user follows the saved comment. Dispatch still
+      // resolves the operator's authority from the explicit manual wake receipt.
+      expect(await explicitOperatorRunIdentity(db, successor)).toEqual({ actorId: "other-operator", cause: "manual_user_wake" });
       expect(successor.responsibleUserId).toBe("queue-owner");
+      const authors = await db.select({ userId: issueComments.authorUserId }).from(issueComments)
+        .where(eq(issueComments.issueId, seeded.issueId));
+      expect(authors).toEqual([{ userId: "queue-owner" }, { userId: "queue-owner" }]);
     }
-    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, seeded.companyId))).toHaveLength(["rejected_admission", "cancelled_queued"].includes(actorType) ? 4 : 3);
+    const hasAdditionalRun = ["rejected_admission", "cancelled_queued", "consumed_first", "consumed_last"].includes(actorType);
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.companyId, seeded.companyId))).toHaveLength(hasAdditionalRun ? 4 : 3);
     const [recovery] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, seeded.issueId));
     expect(recovery.evidence.automaticRecovery).toMatchObject({ actionOutcome: "unknown" });
   });

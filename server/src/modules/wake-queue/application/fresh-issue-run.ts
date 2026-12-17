@@ -44,7 +44,7 @@ export type FreshIssueRunStore<Run> = {
     issueId: string;
     agentId: string;
     handoffRunId: string | null;
-    receiptScope: { kind: "all" } | { kind: "exact"; wakeId: string } | null;
+    receiptScope: { kind: "all" } | { kind: "exact"; wakeId: string; chatInterruptActorId?: string } | null;
     checkExecutionBlocker: boolean;
     conversationResetCommentId?: string | null;
   }): Promise<{ handoffAgentId: string | null; candidates: DeferredCommentCandidate[] }>;
@@ -115,13 +115,20 @@ export function createFreshIssueRunAdmission<Run extends { id: string }>(store: 
     }
     const requiredReceiptId = isPromotedDurableChat ? null : rawRequiredReceiptId;
     const exactWakeId = executionWaitRequestId ?? requiredReceiptId;
+    // A board Chat Interrupt adopts the actor's pending Chat comments in the same turn.
+    // Connected chat sources and resolved cards keep their independent batches.
+    const chatInterruptActorId = issue.isConversation && !durableChatReceiptId && input.queuedCommentInterruptId &&
+      exactWakeId === input.queuedCommentInterruptId && receipt.requestedByActorType === "user" &&
+      !isInteractionResolutionWakePayload(parseObject(receipt.payload)) &&
+      !hasInteractionContinuationWakeContext(contextSnapshot)
+      ? receipt.requestedByActorId : null;
     const readCandidates = () => store.readCommentCandidates({
       issueId: issue.id,
       agentId,
       handoffRunId,
       receiptScope: canCoalesceComments || (executionWaitRequestId && input.boardRetryReceiptId)
         ? { kind: "all" }
-        : exactWakeId ? { kind: "exact", wakeId: exactWakeId } : null,
+        : exactWakeId ? { kind: "exact", wakeId: exactWakeId, ...(chatInterruptActorId ? { chatInterruptActorId } : {}) } : null,
       checkExecutionBlocker: !input.ownsReconstructionContinuation,
       ...(input.conversationResetCommentId ? { conversationResetCommentId: input.conversationResetCommentId } : {}),
     });
