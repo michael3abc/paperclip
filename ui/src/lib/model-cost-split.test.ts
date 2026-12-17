@@ -42,6 +42,36 @@ describe("modelFamily", () => {
 
 describe("splitModelCosts", () => {
   it.each([
+    ["GPT-6.3 Astra", ["gpt-6.3-astra", "compass-6.3-astra"], 5000],
+    ["Fable 5.2", ["claude-fable-5-2[1m]", "claude-fable-5-2", "fable", "fable[1m]", "compass-fable5.2", "compass-fable5.2[1m]"], 4900],
+  ] as const)("counts %s subscriptions once per alias and keeps Compass spend separate", (label, aliases, cents) => {
+    const subscriptions = aliases.map((model) => row({
+      model, billingType: "subscription_included", biller: "subscription",
+      inputTokens: 1_000_000, cachedInputTokens: 5_000_000, outputTokens: 1_000_000,
+    }));
+    const rows = [...subscriptions, row({ model: aliases.find((id) => id.startsWith("compass-"))!, costCents: 123, inputTokens: 20 })];
+    const { subscription, compass } = splitModelCosts(rows);
+    expect(subscription.unpriced).toEqual([]);
+    expect(subscription.slices).toMatchObject([{ label, cents: cents * aliases.length }]);
+    expect(compass.slices).toMatchObject([{ label, cents: 123, color: subscription.slices[0]!.color }]);
+    const tokens = splitModelTokens(rows);
+    expect(tokens.subscription.slices).toMatchObject([{ label, tokens: 7_000_000 * aliases.length }]);
+    expect(tokens.compass.totalTokens).toBe(20);
+  });
+
+  it("keeps earlier Fable, unknown selectors and unpriced Compass events outside new estimates", () => {
+    const models = ["claude-fable-5", "compass-fable5", "claude-fable-5-2-preview", "gpt-6.3-astra[1m]", "vendor/gpt-6.3-astra"];
+    const { subscription, compass } = splitModelCosts([
+      ...models.map((model) => row({ model, billingType: "subscription_included", inputTokens: 100 })),
+      row({ model: "compass-6.3-astra", unpricedEventCount: 11, inputTokens: 100 }),
+    ]);
+    expect(subscription.totalCents).toBe(0);
+    expect(subscription.unpriced.reduce((sum, item) => sum + item.tokens, 0)).toBe(500);
+    expect(compass.totalCents).toBe(0);
+    expect(compass.unpriced).toMatchObject([{ label: "GPT-6.3 Astra", events: 11 }]);
+  });
+
+  it.each([
     ["astra", 5000], ["sol", 1250],
   ] as const)("prices GPT-6.2 %s subscriptions and groups Compass aliases", (variant, cents) => {
     const model = `gpt-6.2-${variant}`;

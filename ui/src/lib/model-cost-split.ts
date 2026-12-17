@@ -29,6 +29,8 @@ const FAMILIES: ReadonlyArray<{ test: RegExp } & Family> = [
   { test: /opus/i, key: "opus", label: "Opus 5.5" },
   { test: /sonnet/i, key: "sonnet", label: "Sonnet 5.5" },
   { test: /haiku/i, key: "haiku", label: "Haiku 4.5" },
+  { test: /^(?:fable|claude-fable-5-2|compass-fable5\.2)(?:\[1m\])?$/i, key: "fable-5.2", label: "Fable 5.2" },
+  { test: /(^|[-/])(gpt-)?6\.3-astra$/i, key: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
   { test: /(^|[-/])(gpt-)?6\.2-astra$/i, key: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
   { test: /(^|[-/])(gpt-)?6\.2-sol$/i, key: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
   { test: /(^|[-/])(gpt-)?6-astra$/i, key: "gpt-6-astra", label: "GPT-6 Astra" },
@@ -41,7 +43,19 @@ const FAMILIES: ReadonlyArray<{ test: RegExp } & Family> = [
 
 // Family matching controls grouping and color only. Prices require a known,
 // exact model or current Bridge alias; future/unknown family members stay unpriced.
+// Standard list prices checked 2026-12-17 at https://platform.claude.com/docs/en/about-claude/pricing
+// and https://developers.openai.com/api/docs/pricing. The 1M Fable selector uses the same rate.
+const FABLE_52: Rates = [8, 0.2, 40];
+const ASTRA_63: Rates = [8, 0.4, 40];
 const SUBSCRIPTION_RATES: Readonly<Record<string, Rates>> = {
+  fable: FABLE_52,
+  "fable[1m]": FABLE_52,
+  "claude-fable-5-2": FABLE_52,
+  "claude-fable-5-2[1m]": FABLE_52,
+  "compass-fable5.2": FABLE_52,
+  "compass-fable5.2[1m]": FABLE_52,
+  "gpt-6.3-astra": ASTRA_63,
+  "compass-6.3-astra": ASTRA_63,
   opus: [4, 0.2, 20],
   "opus[1m]": [4, 0.2, 20],
   "claude-opus-5-5": [4, 0.2, 20],
@@ -79,6 +93,8 @@ function subscriptionRates(model: string): Rates | null {
 /** Fixed color slot per family: color follows the model, never its rank. */
 const FAMILY_SLOTS: Record<string, number> = {
   opus: 1,
+  "fable-5.2": 7,
+  "gpt-6.3-astra": 8,
   "gpt-6-astra": 2,
   "gpt-6.2-astra": 2,
   "gpt-6.1-sol": 3,
