@@ -1,3 +1,4 @@
+import { recordedSourceRejected } from "./automatic-retry-authority.js";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { agentWakeupRequests, heartbeatRuns, issueRecoveryActions, type Db } from "@paperclipai/db";
 import { queuedCommentIdsFromWakePayload } from "./issue-queued-comment-queue.js";
@@ -46,7 +47,7 @@ export async function foldWaitingRetriesIntoRecordedContinuation(tx: Db, input: 
 export type UndeliveredContinuation = { recoveryActionId: string; sourceRunId: string; isolation: string | null };
 
 /** Caller holds the task row lock. The task's recorded continuation that no run took yet: a run admitted now is that continuation. */
-export async function undeliveredContinuation(tx: Db, input: { companyId: string; issueId: string }): Promise<UndeliveredContinuation | null> {
+export async function undeliveredContinuation(tx: Db, input: { companyId: string; issueId: string; agentId: string }): Promise<UndeliveredContinuation | null> {
   const [record] = await tx.select({ id: issueRecoveryActions.id, evidence: issueRecoveryActions.evidence }).from(issueRecoveryActions).where(and(
     eq(issueRecoveryActions.companyId, input.companyId), eq(issueRecoveryActions.sourceIssueId, input.issueId),
     eq(issueRecoveryActions.status, "resolved"),
@@ -63,6 +64,7 @@ export async function undeliveredContinuation(tx: Db, input: { companyId: string
       sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${input.issueId}::text`),
     sql`${heartbeatRuns.createdAt} >= ${fresh.recordedAt}::timestamptz`)).limit(1);
   if (intervening) return null;
+  if (await recordedSourceRejected(tx, input.companyId, input.issueId, input.agentId, sourceRunId)) return null;
   return { recoveryActionId: record.id, sourceRunId, isolation: typeof fresh.isolation === "string" ? fresh.isolation : null };
 }
 

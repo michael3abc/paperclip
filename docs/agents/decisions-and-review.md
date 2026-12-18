@@ -1,5 +1,12 @@
 # decisions-and-review
 
+When the running legacy assignee submits its own task for policy-controlled
+agent review, revalidate the issue, execution locks, session and run in the
+write transaction. The review, attached comment, activity and outgoing write
+revocation commit together. Stop the executor after commit. A rollback leaves
+the worker's prior authority unchanged. Independent Stop and newer session
+authority still take precedence.
+
 An explicit `status=cancelled` through an already-authorized task update abandons
 the execution-review cycle, including a pending review whose task is blocked. The
 active reviewer, project lead and board retain their existing route/company

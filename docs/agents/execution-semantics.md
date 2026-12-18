@@ -247,6 +247,12 @@ and reassignment input ownership. Notifications and dispatch follow commit; auth
 contention rolls back all writes and buffered effects. Native terminal failures
 retain the fork failure scheduler and never restore automatic blocked recovery.
 
+- Before claiming assigned work or restoring a block, check the selected
+  source and its same-company, task and agent retry lineage using dispatch's
+  cancellation rules. Recheck before recording a continuation and when delivering
+  or folding a pending record. A prior retry denial alone grants no Stop.
+  A rejected source cannot become an ordinary sweep wake. Independent input
+  and personal Retry keep their own admission checks. Dispatch checks again.
 - New human or project-main input supersedes automatic retry of a failed
   predecessor. Fresh explicit comments keep their own input receipt and never merge
   into a retry/continuation envelope. Save comments and reopen under the issue lock.

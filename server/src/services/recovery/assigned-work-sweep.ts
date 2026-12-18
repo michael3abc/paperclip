@@ -44,7 +44,7 @@ import { ASSIGNED_WORK_CONTINUED_ACTION, PAUSED_FOR_AUTOMATIC_WORK, taskAutomati
 import { automaticRunCreationHeldUntil, readAutomaticWorkStatus, reserveAutomaticRunCreation } from "./automatic-run-brake.js";
 import { isReattachPhaseActive, reattachPhaseRecheckAt } from "../heartbeat/run-admission.js";
 import { wakeBecameFreshContinuation } from "./wake-became-fresh-continuation.js";
-import { continueSweepTaskFromSavedWork } from "./sweep-saved-work-continuation.js";
+import { continueSweepTaskFromSavedWork, sweepSourceCancelled } from "./sweep-saved-work-continuation.js";
 import { isSetupFailureBeforeProviderWork, setupFailureBeforeProviderWorkSql } from "../continuation-cause.js";
 import { STRANDED_CONTINUATION_MAX_AGE_MS, STRANDED_KIND, STRANDED_PRE_PROVIDER_SETUP_MAX_AGE_MS, strandedHoldContinuesAutomatically,
   type StrandedHoldRun } from "./stranded-hold-continuation.js";
@@ -731,6 +731,11 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
       return { verdict: claimed.verdict, outcome: "repaired", retryAt: null };
     }
     const fresh = await continueFromSavedWork(issue, facts, at, claimed);
+    if (fresh?.kind === "not_applicable" && fresh.reason === "retry_source_cancelled") {
+      if (claimed.restoredTo) await revertRestoredBlock(issue, claimed);
+      await settleContinuationActivity(claimed, claimed.reason, "not_started");
+      return { verdict: claimed.verdict, outcome: "changed", retryAt: null };
+    }
     if (fresh?.kind === "continued") {
       await settleContinuationActivity(claimed, claimed.reason, "queued", { continuedFromSavedWork: "true" });
       return { verdict: claimed.verdict, outcome: "repaired", retryAt: claimed.nextCheckAt };
@@ -907,6 +912,9 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
         if (!stall || stall.personWork || stall.replacement || !deps.cancelStalledQueuedRun || !fence) return { kind: "changed" as const };
         stalledFence = { version: fence.version, attachedWakes: Number(fence.attachedWakes) };
       }
+      if (await sweepSourceCancelled(tx as unknown as Db, {
+        companyId: current.companyId, issueId: current.id, latestRun: fresh.latestRun,
+      }, current.assigneeAgentId)) return { kind: "changed" as const };
       const attempts = await taskAutomaticAttempts(tx as unknown as Db, issue.companyId, issue.id, at);
       const recent = attempts.continuations;
       const allowance = continuationAllowance(attempts.started, at, attempts.all);

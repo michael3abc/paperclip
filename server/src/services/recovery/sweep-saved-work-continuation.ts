@@ -1,3 +1,4 @@
+import { rejectsSavedWorkContinuation } from "../automatic-retry-authority.js";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { activityLog, heartbeatRuns, type Db } from "@paperclipai/db";
 import { logger } from "../../middleware/logger.js";
@@ -25,12 +26,7 @@ export async function continueSweepTaskFromSavedWork(db: Db, task: SweepTask, at
   const source = task.latestRun;
   if (!source?.finishedAt || !["failed", "timed_out", "interrupted", "cancelled"].includes(source.status)) return null;
   if (source.status === "cancelled" && source.errorCode === "execution_reconciliation_required") {
-    const [refusedFor] = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(and(
-      eq(heartbeatRuns.companyId, task.companyId), sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${task.issueId}`,
-      inArray(heartbeatRuns.status, ["failed", "timed_out", "interrupted", "cancelled"]), sql`${heartbeatRuns.finishedAt} is not null`,
-      sql`not (${heartbeatRuns.status} = 'cancelled' and ${heartbeatRuns.startedAt} is null
-        and coalesce(${heartbeatRuns.errorCode}, '') = 'execution_reconciliation_required')`))
-      .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(1);
+    const refusedFor = await refusedSource(db, task);
     if (!refusedFor) return null;
     return continueAndSettleClaim(db, task, refusedFor.id, at, claim)
       .catch(error => {
@@ -48,4 +44,27 @@ export async function continueSweepTaskFromSavedWork(db: Db, task: SweepTask, at
       logger.warn({ err: error, companyId: task.companyId, issueId: task.issueId }, "assigned-work continuation from saved work deferred");
       return null;
     });
+}
+
+async function refusedSource(db: Db, task: SweepTask) {
+  const [refusedFor] = await db.select().from(heartbeatRuns).where(and(
+    eq(heartbeatRuns.companyId, task.companyId), sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${task.issueId}`,
+    inArray(heartbeatRuns.status, ["failed", "timed_out", "interrupted", "cancelled"]), sql`${heartbeatRuns.finishedAt} is not null`,
+    sql`not (${heartbeatRuns.status} = 'cancelled' and ${heartbeatRuns.startedAt} is null
+      and coalesce(${heartbeatRuns.errorCode}, '') = 'execution_reconciliation_required')`))
+    .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(1);
+  return refusedFor;
+}
+
+/** Check before the sweep restores a block or records a continuation claim. */
+export async function sweepSourceCancelled(db: Db, task: SweepTask, agentId: string | null) {
+  const latest = task.latestRun;
+  if (!latest?.finishedAt || !agentId || !["failed", "timed_out", "interrupted", "cancelled"].includes(latest.status)) return false;
+  const [run] = await db.select().from(heartbeatRuns).where(and(
+    eq(heartbeatRuns.companyId, task.companyId), eq(heartbeatRuns.agentId, agentId), eq(heartbeatRuns.id, latest.id)));
+  if (!run) return false;
+  if (await rejectsSavedWorkContinuation(db, run)) return true;
+  if (run.status !== "cancelled" || run.startedAt || run.errorCode !== "execution_reconciliation_required") return false;
+  const source = await refusedSource(db, task);
+  return source?.agentId === agentId && await rejectsSavedWorkContinuation(db, source);
 }

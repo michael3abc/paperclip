@@ -1,3 +1,4 @@
+import { recordedSourceRejected } from "./automatic-retry-authority.js";
 import { settleOperatorContainedNativeOwner } from "./native-runtime/native-failed-run-owner-release.js";
 import { notifyRoutineExecutionStatus } from "./routine-execution-status-notifications.js";
 import { notifyNativeStatusReassessment } from "./native-status-reassessment-notifications.js";
@@ -536,7 +537,9 @@ export async function deliverReconciledExecutions(
         if (
           !task ||
           task.assigneeAgentId !== action.returnOwnerAgentId ||
-          ["done", "cancelled"].includes(task.status)
+          ["done", "cancelled"].includes(task.status) ||
+          (action.evidence.freshContinuation && await recordedSourceRejected(db, action.companyId, task.id,
+            action.returnOwnerAgentId, decision.runId))
         ) {
           await db
             .update(issueRecoveryActions)
