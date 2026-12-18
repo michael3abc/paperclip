@@ -53,6 +53,10 @@ wake. See `docs/api/issues.md`.
 Runner receives assigned MCP tools through the controller's PRP relay. The
 retired HTTP gateway environment names remain reserved and must stay out of
 provider environments and materialized homes. See `packages/paperclip-runner/README.md`.
+HOM-1684 checks direct cancellation and same-scope retry ancestry before a
+saved-work claim, continuation, delivery or fold. Keep dispatch revalidation.
+A legacy worker handing its own task to a policy-selected agent reviewer
+commits the write fence with the review and stops the executor after commit.
 Gate release grants no input authority: each saved comment needs its own receipt
 (invalid input cancels without a hold or retry). Owner 2026-12-08 (HOM-411 TODO
 #325, HOM-1126): a new personal board Retry may deliver that same person's

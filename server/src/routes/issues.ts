@@ -3858,6 +3858,7 @@ export function issueRoutes(
     searchService?: CompanySearchService;
     searchRateLimiter?: CompanySearchRateLimiter;
     pluginWorkerManager?: PluginWorkerManager;
+    issueUpdateWakeup?: ReturnType<typeof heartbeatService>["wakeup"];
     taskWatchdogEnqueueWakeup?: TaskWatchdogServiceDeps["enqueueWakeup"] | null;
     recoveryActionEnqueueWakeup?: (
       agentId: string,
@@ -16747,6 +16748,7 @@ export function issueRoutes(
       // Only this request may finish a mutation that intentionally stops its
       // own run (for example handing work to a signoff reviewer).
       const issueMutationStopId = randomUUID();
+      let reviewHandoffRunId: string | null = null;
       if (req.actor.source !== "mcp_oauth" && assigneeWillChange && existing.assigneeAgentId) {
         await stopRunnerGoalForOwnershipChange({
           companyId: existing.companyId,
@@ -16785,7 +16787,19 @@ export function issueRoutes(
             runId: runToStopForReassignment.id,
           });
         }
-        if (runToStopForReassignment && !isHumanSelfHandoff) {
+        // A legacy worker submitting its own governed review must retain write
+        // authority through the comment and review transaction. Fence it there.
+        if (enteringReviewRequested && transition.workflowControlledAssignment &&
+            nextAssigneeAgentId && transition.patch.assigneeAgentId === nextAssigneeAgentId &&
+            req.actor.type === "agent" && req.actor.source === "agent_jwt" &&
+            req.actor.agentId === existing.assigneeAgentId &&
+            runToStopForReassignment?.runtimeMode === "legacy" && runToStopForReassignment.status === "running" &&
+            runToStopForReassignment.id === req.actor.runId && runToStopForReassignment.agentId === req.actor.agentId &&
+            runToStopForReassignment.companyId === existing.companyId &&
+            runToStopForReassignment.contextSnapshot?.issueId === existing.id) {
+          reviewHandoffRunId = runToStopForReassignment.id;
+        }
+        if (runToStopForReassignment && !isHumanSelfHandoff && !reviewHandoffRunId) {
           let cancelled: Awaited<ReturnType<typeof heartbeat.cancelRun>> = null;
           try {
             cancelled = await heartbeat.cancelRun(
@@ -17040,6 +17054,13 @@ export function issueRoutes(
       ) => {
         const lockedExisting = await svc.getByIdForUpdate(id, tx);
         if (!lockedExisting) return false;
+        if (reviewHandoffRunId && (lockedExisting.assigneeAgentId !== existing.assigneeAgentId ||
+            lockedExisting.executionRunId !== existing.executionRunId || lockedExisting.checkoutRunId !== existing.checkoutRunId ||
+            lockedExisting.statusVersion !== existing.statusVersion ||
+            !isDeepStrictEqual(lockedExisting.executionPolicy, existing.executionPolicy) ||
+            !isDeepStrictEqual(lockedExisting.executionState, existing.executionState))) {
+          throw conflict("The task changed before review handoff");
+        }
         if (mcpReviewSensitiveMutation) await assertMcpTaskParticipation(tx ?? db, lockedExisting);
         const lockedPolicyChangeRequested =
           req.body.reviewPolicy !== undefined &&
@@ -17185,7 +17206,7 @@ export function issueRoutes(
               operation: "comment", issueId: id, texts: [commentBody], lock: true,
             });
             if (
-              reviewPolicySensitiveMutationRequested &&
+              (reviewHandoffRunId || reviewPolicySensitiveMutationRequested) &&
               !(await assertLockedReviewPolicyAllowsMutation(tx))
             )
               return null;
@@ -17249,6 +17270,17 @@ export function issueRoutes(
             }
 
             await persistReviewTransitionActivity(tx, updated);
+            if (reviewHandoffRunId) {
+              const [fenced] = await tx.update(heartbeatRuns).set({
+                resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || ${JSON.stringify({
+                  executionCancellation: { state: "requested", requestedAt: new Date().toISOString() },
+                })}::jsonb`,
+              }).where(and(eq(heartbeatRuns.id, reviewHandoffRunId), eq(heartbeatRuns.companyId, existing.companyId),
+                eq(heartbeatRuns.agentId, existing.assigneeAgentId!), eq(heartbeatRuns.status, "running"),
+                eq(heartbeatRuns.runtimeMode, "legacy"), sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${existing.id}`))
+                .returning({ id: heartbeatRuns.id });
+              if (!fenced) throw conflict("The worker stopped before review handoff");
+            }
 
             return updated;
           });
@@ -17286,6 +17318,18 @@ export function issueRoutes(
       if (!issue) {
         res.status(404).json({ error: "Issue not found" });
         return;
+      }
+      if (reviewHandoffRunId) {
+        await heartbeat.cancelRun(reviewHandoffRunId, "Cancelled after review handoff", {
+          expectedStatus: "running", errorCode: "issue_reassigned", suppressImmediateRecovery: true,
+          resultJson: { reassignmentStopConfirmed: true }, eventMessage: "run cancelled after review handoff",
+          eventPayload: { issueId: existing.id },
+        }).catch(err => {
+          // Revocation already committed. A stop transport failure must not
+          // discard the review notification or invite another submission.
+          logger.error({ err, issueId: existing.id, runId: reviewHandoffRunId }, "failed to stop worker after committed review handoff");
+        });
+        interruptedRunId = reviewHandoffRunId;
       }
       for (const publication of postCommitActivityPublications)
         publishActivity(publication);
@@ -18426,8 +18470,7 @@ export function issueRoutes(
         }
 
         for (const { agentId, wakeup } of wakeups.values()) {
-          heartbeat
-            .wakeup(agentId, wakeup)
+          (opts.issueUpdateWakeup ?? heartbeat.wakeup)(agentId, wakeup)
             .then((wakeRun) => {
               if (wakeup.reason !== ISSUE_BLOCKERS_RESOLVED_WAKE_REASON) return;
               const payload =

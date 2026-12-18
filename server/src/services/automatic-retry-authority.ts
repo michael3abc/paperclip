@@ -203,3 +203,17 @@ export async function findCancelledRetryAncestor(db: Db, source: Pick<typeof hea
   }
   return null;
 }
+
+/** Check before creating or folding a continuation. Dispatch rechecks after queueing. */
+export async function rejectsSavedWorkContinuation(db: Db, source: typeof heartbeatRuns.$inferSelect) {
+  return cancelledRunRejectsAutomaticRetry(source)
+    || Boolean(source.retryOfRunId && await findCancelledRetryAncestor(db, source));
+}
+
+/** A recorded delivery can outlive its original assignment or Stop. */
+export async function recordedSourceRejected(db: Db, companyId: string, issueId: string, agentId: string, runId: string) {
+  const [source] = await db.select().from(heartbeatRuns).where(and(
+    eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.agentId, agentId), eq(heartbeatRuns.id, runId),
+    sql`coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.issueId}::text, ${heartbeatRuns.contextSnapshot}->>'issueId') = ${issueId}`));
+  return !source || rejectsSavedWorkContinuation(db, source);
+}

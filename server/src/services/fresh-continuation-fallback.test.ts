@@ -1,3 +1,4 @@
+import { undeliveredContinuation } from "./fresh-continuation-retry-fold.js";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -359,6 +360,63 @@ suite("fresh-continuation fallback", () => {
   // An ordinary system wake (the idle-task sweep's) reaches the fallback. The
   // continuation is recorded pending and counts as delivered only once a run
   // for it exists.
+  it.each(["company", "task", "agent", "historical denial"])(
+    "HOM-1684 admits one retry across a %s boundary", async boundary => {
+      const f = await unfinishedRun({ runtime: "legacy", errorCode: "controller_lease_lost" });
+      const foreignCompany = boundary === "company" ? randomUUID() : companyId;
+      const foreignAgent = boundary === "company" || boundary === "agent" ? randomUUID() : agentId;
+      if (foreignCompany !== companyId) await db.insert(companies).values({ id: foreignCompany, name: "Other", issuePrefix: "OTH" });
+      if (foreignAgent !== agentId) await db.insert(agents).values({ id: foreignAgent, companyId: foreignCompany,
+        name: "Other", adapterType: "process", status: "idle" });
+      const otherIssue = boundary === "task" || boundary === "company" ? randomUUID() : f.issueId;
+      if (otherIssue !== f.issueId) await db.insert(issues).values({ id: otherIssue, companyId: foreignCompany, title: "Other" });
+      const [parent] = await db.insert(heartbeatRuns).values({ companyId: foreignCompany, agentId: foreignAgent,
+        issueId: otherIssue, status: "cancelled", errorCode: boundary === "historical denial" ? "retry_source_cancelled" : "issue_reassigned",
+        createdAt: new Date(Date.now() - 24 * 3600_000), finishedAt: new Date(Date.now() - 23 * 3600_000),
+        contextSnapshot: { issueId: otherIssue } }).returning();
+      await db.update(heartbeatRuns).set({ retryOfRunId: parent.id }).where(eq(heartbeatRuns.id, f.runId));
+      await occupySlot();
+      await sweepWake(f.issueId);
+      await sweepWake(f.issueId);
+      await deliver();
+      const next = await successors(f.runId);
+      expect(next).toHaveLength(1);
+      expect(next[0]).toMatchObject({ companyId, agentId, status: "queued", contextSnapshot: { issueId: f.issueId } });
+      expect(await createPostgresRunDispatchAdapter(db).cancelStaleQueuedRun({ companyId, runId: next[0].id,
+        expectedStatus: "queued", now: new Date() })).toMatchObject({ outcome: "not_stale" });
+    });
+
+  it("HOM-1684 excludes a stopped pending continuation from new input and delivery", async () => {
+    const f = await unfinishedRun({ runtime: "legacy", errorCode: "controller_lease_lost" });
+    await occupySlot();
+    await sweepWake(f.issueId);
+    const pending = () => db.transaction(async tx => {
+      await tx.select().from(issues).where(eq(issues.id, f.issueId)).for("update");
+      return undeliveredContinuation(tx as unknown as typeof db, { companyId, agentId, issueId: f.issueId });
+    });
+    expect(await pending()).toMatchObject({ sourceRunId: f.runId });
+    await db.update(heartbeatRuns).set({ status: "cancelled", errorCode: "issue_reassigned" })
+      .where(eq(heartbeatRuns.id, f.runId));
+    expect(await pending()).toBeNull();
+    const [comment] = await db.insert(issueComments).values({ companyId, issueId: f.issueId, authorType: "user",
+      authorUserId: userId, body: "Independent input" }).returning();
+    await heartbeatService(db).wakeup(agentId, { source: "automation", triggerDetail: "system", reason: "issue_commented",
+      payload: { issueId: f.issueId, commentId: comment.id, mutation: "comment" },
+      requestedByActorType: "user", requestedByActorId: userId,
+      contextSnapshot: { issueId: f.issueId, taskId: f.issueId, commentId: comment.id, wakeCommentId: comment.id,
+        source: "issue.comment", wakeReason: "issue_commented" } });
+    await deliver();
+    const queued = await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.status, "queued"),
+      sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${f.issueId}`));
+    expect(queued).toHaveLength(1);
+    expect(queued[0].retryOfRunId).toBeNull();
+    expect(queued[0].contextSnapshot).not.toHaveProperty("recoveryActionId");
+    expect(await createPostgresRunDispatchAdapter(db).cancelStaleQueuedRun({ companyId, runId: queued[0].id,
+      expectedStatus: "queued", now: new Date() })).toMatchObject({ outcome: "not_stale" });
+    expect(await successors(f.runId)).toHaveLength(0);
+    expect((await pendingRecord(f.issueId))!.evidence.continuationDelivery).toBe("invalidated");
+  });
+
   it("records a pending continuation for an ordinary continuation wake and delivers it once", async () => {
     const f = await unfinishedRun({ runtime: "native", errorCode: "native_continuation_requires_reconciliation",
       error: "runner_remote_process_identity_unavailable" });

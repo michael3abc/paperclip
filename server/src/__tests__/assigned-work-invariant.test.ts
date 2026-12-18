@@ -1,10 +1,19 @@
+import { adapterExecutionControls, createAdapterExecutionControl } from "../services/adapter-execution-control.js";
+import { deliverReconciledExecutions } from "../services/execution-recovery-resolution.js";
+import { createRunDispatch } from "../modules/run-dispatch/index.js";
+import express from "express";
+import request from "supertest";
+import { issueRoutes } from "../routes/issues.js";
+import { errorHandler } from "../middleware/index.js";
+import { claimAdapterSessionAuthority } from "../services/adapter-session-authority.js";
+import { normalizeIssueExecutionPolicy } from "../services/issue-execution-policy.js";
 import { randomUUID } from "node:crypto";
 import { and, eq, sql as sqlTag } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { enableReattachPhase, joinReattachPhase, resetReattachPhaseForTests, settleReattachRun } from "../services/heartbeat/run-admission.js";
 import {
   activityLog, agents, agentTaskSessions, agentWakeupRequests, approvals, companies, createDb, heartbeatRuns, issueApprovals,
-  issueRecoveryActions, issueRelations, issues, issueThreadInteractions, nativeRunFinalizations,
+  assets, issueAttachments, issueComments, issueExecutionDecisions, issueRecoveryActions, issueRelations, issues, issueThreadInteractions, nativeRunFinalizations,
 } from "@paperclipai/db";
 import { recoveryService } from "../services/recovery/service.js";
 import { heartbeatService } from "../services/heartbeat.js";
@@ -73,6 +82,179 @@ describePostgres("assigned-work invariant sweep", () => {
     }
     return { companyId, agentId, issue, run };
   }
+
+  it("HOM-1684 keeps the Bridge worker running if the review comment rolls back", async () => {
+    const f = await seedCompany();
+    const { companyId, agentId } = f;
+    const reviewer = randomUUID();
+    await db.insert(agents).values({ id: reviewer, companyId, name: "Reviewer", adapterType: "ccpocket_bridge", status: "idle" });
+    await db.update(agents).set({ adapterType: "ccpocket_bridge" }).where(eq(agents.id, agentId));
+    const executionPolicy = normalizeIssueExecutionPolicy({ stages: ["review", "approval"].map(type => ({
+      id: randomUUID(), type, participants: [{ type: "agent", agentId: reviewer }],
+    })) })!;
+    const issueId = await f.issue({ executionPolicy: { ...executionPolicy } });
+    async function startTurn(owner: string) {
+      const run = await f.run(issueId, { issueId, agentId: owner, status: "running", errorCode: null, finishedAt: null,
+        createdAt: new Date(), startedAt: new Date(), runtimeMode: "legacy",
+        runnerProfileJson: { adapterDispatch: { adapterType: "ccpocket_bridge" } } });
+      await db.update(issues).set({ executionRunId: run.id, checkoutRunId: run.id }).where(eq(issues.id, issueId));
+      await claimAdapterSessionAuthority(db, { companyId, agentId: owner, runId: run.id, taskKey: issueId }, {
+        hostId: "fixture", provider: "codex", nativeSessionId: randomUUID(), bridgeSessionId: randomUUID(),
+        expectedPreviousRunId: null, expectedGeneration: 0, operationId: randomUUID(),
+      });
+      return run;
+    }
+    let run = await startTurn(agentId);
+    const notified: string[] = [];
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      req.actor = { type: "agent", companyId, agentId: run.agentId, runId: run.id, source: "agent_jwt" as const };
+      next();
+    });
+    app.use("/api", issueRoutes(db, {} as never, { taskWatchdogEnqueueWakeup: null,
+      issueUpdateWakeup: async id => { notified.push(id); return null; } }));
+    const constraints: string[] = [];
+    app.use(((err, _req, _res, next) => {
+      constraints.push(err.cause?.constraint_name ?? err.constraint_name);
+      next(err);
+    }) as express.ErrorRequestHandler);
+    app.use(errorHandler);
+    await db.execute(sqlTag.raw("alter table issue_comments add constraint hom1684_comment check (body <> 'rollback-1684')"));
+    const submit = (comment: string) => request(app).patch(`/api/issues/${issueId}`).send({ status: "done", comment });
+    async function patch(status: string, comment: string) {
+      const result = await request(app).patch(`/api/issues/${issueId}`).send({ status, comment });
+      expect(result.status, comment + JSON.stringify(result.body)).toBe(200);
+    }
+    await patch("done", "first submission");
+    run = await startTurn(reviewer);
+    await patch("done", "first stage approved");
+    for (let round = 1; round <= 2; round++) {
+      await patch("in_progress", `changes ${round}`);
+      run = await startTurn(agentId);
+      if (round === 1) {
+        await patch("done", "second submission");
+        run = await startTurn(reviewer);
+      }
+    }
+    const decisions = await db.select().from(issueExecutionDecisions).where(eq(issueExecutionDecisions.issueId, issueId));
+    expect(decisions.map(d => d.outcome).sort()).toEqual(["approved", "changes_requested", "changes_requested"]);
+    const comments = () => db.select().from(issueComments).where(eq(issueComments.issueId, issueId));
+    const before = await comments();
+    const [asset] = await db.insert(assets).values({ companyId, provider: "fixture", objectKey: randomUUID(),
+      contentType: "text/plain", byteSize: 0, sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" }).returning();
+    const [attachment] = await db.insert(issueAttachments).values({ companyId, issueId, assetId: asset.id,
+      issueCommentId: before[0].id, originatingRunId: run.id }).returning();
+    const attachments = () => db.select().from(issueAttachments).where(eq(issueAttachments.issueId, issueId));
+    const beforeIssue = (await db.select().from(issues).where(eq(issues.id, issueId)))[0];
+    expect(beforeIssue.executionState).toMatchObject({ status: "changes_requested", changesRequestedCount: 2 });
+    const events = () => db.select().from(activityLog).where(and(eq(activityLog.entityId, issueId), eq(activityLog.action, "issue.updated")));
+    const previousEvents = await events();
+    notified.length = 0;
+    const response = await submit("rollback-1684");
+    const readRun = async () => (await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id)))[0];
+    const readIssue = async () => (await db.select().from(issues).where(eq(issues.id, issueId)))[0];
+    expect(response.status, JSON.stringify(response.body)).toBe(500);
+    expect(constraints).toContain("hom1684_comment");
+    expect(await readIssue()).toMatchObject({ status: "in_progress", assigneeAgentId: agentId });
+    expect((await readRun()).status).toBe("running");
+    expect(await comments()).toEqual(before);
+    expect((await readIssue()).executionState).toEqual(beforeIssue.executionState);
+    expect(await events()).toHaveLength(previousEvents.length);
+    expect(notified).toEqual([]);
+    expect(await attachments()).toEqual([attachment]);
+    // A later session claim wins before the outgoing worker submits again.
+    const winner = await startTurn(agentId);
+    const stale = await submit("superseded-1684");
+    expect([403, 409]).toContain(stale.status);
+    expect(await comments()).toEqual(before);
+    expect(notified).toEqual([]);
+    await db.update(heartbeatRuns).set({ status: "cancelled", errorCode: "issue_reassigned", finishedAt: new Date() })
+      .where(eq(heartbeatRuns.id, run.id));
+    run = winner;
+    expect((await readRun()).status).toBe("running");
+    // Hold the fake executor's Stop acknowledgement. A separate connection
+    // must already see both review and revocation before we release it.
+    const control = createAdapterExecutionControl();
+    adapterExecutionControls.set(run.id, control);
+    const stopped = new Promise<void>(resolve => control.controller.signal.addEventListener("abort", () => resolve(), { once: true }));
+    const submitting = submit("ready-1684").then(result => result);
+    try {
+      await Promise.race([stopped, submitting]);
+      expect(control.controller.signal.aborted).toBe(true);
+      expect(await readIssue()).toMatchObject({ status: "in_review", assigneeAgentId: reviewer });
+      expect(await readRun()).toMatchObject({ status: "running", resultJson: { executionCancellation: { state: "requested" } } });
+      expect((await comments()).filter(c => c.body === "ready-1684")).toHaveLength(1);
+      expect(await events()).toHaveLength(previousEvents.length + 1);
+      expect(notified).toEqual([]);
+    } finally {
+      control.finish();
+      adapterExecutionControls.delete(run.id);
+    }
+    const success = await submitting;
+    expect(success.status, JSON.stringify(success.body)).toBe(200);
+    expect(await readIssue()).toMatchObject({ status: "in_review", assigneeAgentId: reviewer });
+    expect((await readIssue()).executionState).toMatchObject({ status: "pending", currentStageIndex: 1,
+      returnAssignee: { agentId }, completedStageIds: [executionPolicy.stages[0].id] });
+    expect((await comments()).filter(c => c.body === "ready-1684")).toHaveLength(1);
+    expect(notified).toEqual([reviewer]);
+    expect(await events()).toHaveLength(previousEvents.length + 1);
+    expect((await readRun()).status).toBe("cancelled");
+    expect((await submit("late-1684")).status).toBeGreaterThanOrEqual(400);
+    const queue = wakeQueue();
+    await assignedWorkSweep(db, { enqueueWakeup: queue.enqueueWakeup }).checkIssue({ companyId, issueId });
+    expect(queue.calls).toHaveLength(0);
+    expect((await readIssue()).assigneeAgentId).toBe(reviewer);
+    expect(await attachments()).toEqual([attachment]);
+    // Simulate a previously queued automatic successor of the outgoing run.
+    const child = await f.run(issueId, { issueId, invocationSource: "automation", status: "queued",
+      startedAt: null, finishedAt: null, errorCode: null, retryOfRunId: run.id, createdAt: new Date(),
+      contextSnapshot: { issueId, retryOfRunId: run.id, wakeReason: "issue_recovery_action_restored" } });
+    expect(await createRunDispatch(db).cancelStaleQueuedRun({ companyId, runId: child.id, expectedStatus: "queued",
+      now: new Date() })).toMatchObject({ outcome: "cancelled", errorCode: "retry_source_cancelled" });
+  }, 30_000);
+
+  it("HOM-1684 lets the new assignee work independently after reassignment", async () => {
+    const f = await seedCompany();
+    const issueId = await f.issue();
+    const next = randomUUID();
+    await db.insert(agents).values({ id: next, companyId: f.companyId, name: "Next", adapterType: "process", status: "idle" });
+    await f.run(issueId, { issueId, status: "cancelled", errorCode: "issue_reassigned",
+      contextSnapshot: { issueId, wakeReason: "issue_continuation_needed" } });
+    await db.update(issues).set({ assigneeAgentId: next }).where(eq(issues.id, issueId));
+    const queue = wakeQueue();
+    const sweep = assignedWorkSweep(db, { enqueueWakeup: queue.enqueueWakeup });
+    for (let i = 0; i < 2; i++) await sweep.checkIssue({ companyId: f.companyId, issueId });
+    expect(queue.calls).toMatchObject([{ agentId: next, issueId }]);
+    expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, issueId))).toHaveLength(0);
+  });
+
+  it.each([0, 1, 2, 116])("HOM-1684 rejects reassignment behind %i retries before claiming work", async depth => {
+    const f = await seedCompany();
+    const issueId = await f.issue();
+    let run = await f.run(issueId, { issueId, status: "cancelled", errorCode: "issue_reassigned",
+      invocationSource: "automation", contextSnapshot: { issueId, wakeReason: "issue_continuation_needed" },
+      resultJson: { reassignmentStopConfirmed: true } });
+    for (let i = 0; i < depth; i++) {
+      run = await f.run(issueId, { issueId, retryOfRunId: depth === 2 && i === 1 ? null : run.id, startedAt: null,
+        createdAt: new Date(run.createdAt.getTime() + 1000), status: depth === 1 ? "failed" : "cancelled",
+        errorCode: depth === 1 ? "process_lost" : depth === 2 && i === 1 ? "execution_reconciliation_required" : "retry_source_cancelled" });
+    }
+    const queue = wakeQueue();
+    let clock = new Date();
+    const sweep = assignedWorkSweep(db, { enqueueWakeup: queue.enqueueWakeup, now: () => clock });
+    const check = () => sweep.checkIssue({ companyId: f.companyId, issueId });
+    await Promise.all([check(), check()]);
+    clock = new Date(clock.getTime() + 48 * HOUR);
+    await check();
+    const delivered: string[] = [];
+    await deliverReconciledExecutions(db, async id => { delivered.push(id); return null; });
+    expect(delivered).not.toContain(f.agentId);
+    expect(queue.calls).toHaveLength(0);
+    expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, issueId))).toHaveLength(0);
+    expect(await db.select().from(activityLog).where(eq(activityLog.entityId, issueId))).toHaveLength(0);
+    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.issueId, issueId))).toHaveLength(depth + 1);
+  });
 
   it("a deploy-interrupted in_progress task with nothing pending gets exactly one continuation; the stranded sweep leaves it", async () => {
     const f = await seedCompany();
