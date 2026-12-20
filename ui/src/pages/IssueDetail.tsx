@@ -4508,8 +4508,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     return [...refs];
   }, [issue?.id, issue?.identifier, issueId]);
 
-  const invalidateIssueDetail = useCallback(() => {
-    for (const ref of issueCacheRefs) {
+  const invalidateIssueDetail = useCallback((refs = issueCacheRefs) => {
+    for (const ref of refs) {
       queryClient.invalidateQueries({ queryKey: queryKeys.issues.detail(ref) });
       queryClient.invalidateQueries({
         queryKey: queryKeys.issues.activity(ref),
@@ -4536,8 +4536,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     }
   }, [issueCacheRefs, queryClient]);
 
-  const invalidateIssueRunState = useCallback(() => {
-    for (const ref of issueCacheRefs) {
+  const invalidateIssueRunState = useCallback((refs = issueCacheRefs) => {
+    for (const ref of refs) {
       queryClient.invalidateQueries({ queryKey: queryKeys.issues.runs(ref) });
       queryClient.invalidateQueries({
         queryKey: queryKeys.issues.liveRuns(ref),
@@ -5314,8 +5314,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       const previousIssue = queryClient.getQueryData<Issue>(
         queryKeys.issues.detail(issueId!),
       );
-      const queuedComment = !interrupt
-        ? readIssueRunStateFromCache(queryClient, issueId!, issue)
+      const queuedComment = !interrupt && issueId
+        ? readIssueRunStateFromCache(queryClient, issueId, issue)
             .interruptibleIssueRun
         : null;
       const optimisticComment = issue
@@ -5925,14 +5925,12 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   });
 
   const interruptQueuedComment = useMutation({
-    mutationFn: (runId: string | null) => issuesApi.interruptLatestQueuedComments(issueId!, runId),
-    onSuccess: () => {
-      invalidateIssueDetail();
-      invalidateIssueRunState();
-    },
-    onError: () => {
-      invalidateIssueDetail();
-      invalidateIssueRunState();
+    mutationFn: ({ issueRef, runId }: { issueRef: string; runId: string | null }) =>
+      issuesApi.interruptLatestQueuedComments(issueRef, runId),
+    onSettled: (_result, _error, { issueRef }) => {
+      const refs = issueCacheRefs.includes(issueRef) ? issueCacheRefs : [issueRef];
+      invalidateIssueDetail(refs);
+      invalidateIssueRunState(refs);
     },
   });
 
@@ -7192,7 +7190,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   );
   const chatDeliveryChain = useRef<Promise<void>>(Promise.resolve());
   const deliverChatAfterSend = useCallback(
-    async (runId: string | null) => {
+    async (issueRef: string, runId: string | null) => {
       try {
         // The message receipt is saved before the comment response returns,
         // but the queue read can briefly trail it. Stop once the run changes.
@@ -7200,7 +7198,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         // own task turn on another issue is interrupted (server-verified).
         const attempts = runId ? 5 : 2;
         for (let attempt = 0; attempt < attempts; attempt += 1) {
-          const queue = await issuesApi.getQueuedComments(issueId!);
+          const queue = await issuesApi.getQueuedComments(issueRef);
           if (runId && queue.targetRunId && queue.targetRunId !== runId) return;
           if (queue.chatDeliveryMode === "steer") {
             // A Codex message supplements the same run. An unavailable/unknown
@@ -7214,22 +7212,22 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
             for (let count = 0; count < queue.entries.length; count += 1) {
               const first = pending.entries[0];
               if (!first || !pending.queueId || pending.targetRunId !== targetRunId || pending.steeringDisposition !== "available") return;
-              pending = await issuesApi.steerQueuedComment(issueId!, first.comment.id, {
+              pending = await issuesApi.steerQueuedComment(issueRef, first.comment.id, {
                 queueId: pending.queueId, revision: pending.revision, targetRunId,
               });
-              queryClient.setQueryData(queryKeys.issues.queuedComments(issueId!), pending);
+              queryClient.setQueryData(queryKeys.issues.queuedComments(issueRef), pending);
             }
-            void queryClient.invalidateQueries({ queryKey: queryKeys.issues.activity(issueId!) });
-            void queryClient.invalidateQueries({ queryKey: queryKeys.issues.comments(issueId!) });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.issues.activity(issueRef) });
+            void queryClient.invalidateQueries({ queryKey: queryKeys.issues.comments(issueRef) });
             return;
           }
           if (runId && queue.queueId && queue.state === "deferred" && queue.entries.length > 0) {
-            await interruptQueuedComment.mutateAsync(queue.targetRunId ?? null);
+            await interruptQueuedComment.mutateAsync({ issueRef, runId: queue.targetRunId ?? null });
             return;
           }
           if (queue.state === "queued") {
             if (queue.queueId && queue.preemptibleRunId && queue.entries.length > 0) {
-              await interruptQueuedComment.mutateAsync(queue.preemptibleRunId);
+              await interruptQueuedComment.mutateAsync({ issueRef, runId: queue.preemptibleRunId });
             }
             return;
           }
@@ -7245,7 +7243,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         });
       }
     },
-    [interruptQueuedComment, issueId, pushToast, queryClient],
+    [interruptQueuedComment, pushToast, queryClient],
   );
   const handleChatAdd = useCallback(
     async (
@@ -7275,12 +7273,14 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       }
       // Server-selected Codex Chats steer the existing turn; other harnesses
       // retain their explicit owner-interrupt delivery contract.
-      const queuedBehindRunId = issue?.conversationAgentId
-        ? readIssueRunStateFromCache(queryClient, issueId!, issue).interruptibleIssueRun?.id ?? null
+      const queuedBehindRunId = issue?.conversationAgentId && issueId
+        ? readIssueRunStateFromCache(queryClient, issueId, issue).interruptibleIssueRun?.id ?? null
         : null;
-      await addComment.mutateAsync({ body, reopen, attachmentIds, clientRequestId, runSettings });
+      const saved = await addComment.mutateAsync({ body, reopen, attachmentIds, clientRequestId, runSettings });
       if (issue?.conversationAgentId) {
-        chatDeliveryChain.current = chatDeliveryChain.current.then(() => deliverChatAfterSend(queuedBehindRunId));
+        // A first send creates the Chat while this callback still sees a draft.
+        const issueRef = issueId ?? saved.issueId;
+        chatDeliveryChain.current = chatDeliveryChain.current.then(() => deliverChatAfterSend(issueRef, queuedBehindRunId));
         await chatDeliveryChain.current;
       }
     },
@@ -7301,9 +7301,10 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   );
   const handleInterruptQueuedRun = useCallback(
     async (runId: string | null) => {
-      return interruptQueuedComment.mutateAsync(runId);
+      if (!issueId) throw new Error("The chat has not been saved yet.");
+      return interruptQueuedComment.mutateAsync({ issueRef: issueId, runId });
     },
-    [interruptQueuedComment],
+    [interruptQueuedComment, issueId],
   );
   const runFinalizationActions = useMemo<
     readonly IssueChatRunFinalizationAction[]
@@ -9197,7 +9198,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
                   onCancelQueued={handleCancelQueuedComment}
                   interruptingQueuedRunId={
                     interruptQueuedComment.isPending
-                      ? (interruptQueuedComment.variables ?? null)
+                      ? (interruptQueuedComment.variables?.runId ?? null)
                       : null
                   }
                   pausingWorkRunId={
