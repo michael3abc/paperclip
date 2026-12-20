@@ -1,3 +1,4 @@
+import { ChatModelContext, useChatModel } from "@/components/task-chat/chat-model";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { agentChatsApi } from "@/api/agentChats";
@@ -133,7 +134,7 @@ export function AgentChat() {
   const sessionView = useQueryView(session);
   const historyView = useQueryView(historyAgent);
   const chatView = useQueryView(chat);
-  const creating = useRef<Promise<Issue> | null>(null);
+  const { control, ensureIssue } = useChatModel(selectedCompanyId, userId, agent?.id, slot, chat.data);
   const [readyIssueId, setReadyIssueId] = useState<string | null>(null);
   const [greetingError, setGreetingError] = useState<string | null>(null);
   const [greetingAttempt, setGreetingAttempt] = useState(0);
@@ -170,30 +171,9 @@ export function AgentChat() {
     return () => { cancelled = true; cancelPaint(); };
   }, [enabled, agent?.id, selectedCompanyId, userId, session.isSuccess, readyIssueId, chat.data?.id, chat.data?.originKind, greetingAttempt, client]);
   useEffect(() => {
-    creating.current = null;
-  }, [selectedCompanyId, userId, agent?.id, slot]);
-  useEffect(() => {
     if (enabled && agent && session.isSuccess && chat.isSuccess)
       recordAgentChatVisit(agent.companyId, userId, agent.id, chat.data?.id ?? null, slot);
   }, [enabled, agent?.id, agent?.companyId, userId, session.isSuccess, chat.isSuccess, chat.data?.id, slot]);
-  const ensureIssue = useCallback(async () => {
-    if (!agent || !selectedCompanyId) throw new Error("Agent not found");
-    if (chat.data) return chat.data;
-    const promise = (creating.current ??= agentChatsApi.ensure(
-      selectedCompanyId,
-      agent.id, slot,
-    ));
-    try {
-      const issue = await promise;
-      client.setQueryData(queryKeys.issues.detail(issue.id), issue);
-      client.setQueryData(chatKey, issue);
-      void client.invalidateQueries({ queryKey: queryKeys.agentChats.list(selectedCompanyId, userId) });
-      return issue;
-    } catch (error) {
-      creating.current = null;
-      throw error;
-    }
-  }, [agent, selectedCompanyId, chat.data, client, userId, slot]);
   // An outage before anything loaded keeps the quiet loading copy; loaded
   // data renders through it.
   const reconnecting = agentsView.kind === "reconnecting" || sessionView.kind === "reconnecting"
@@ -244,10 +224,12 @@ export function AgentChat() {
         revealingChoices: revealingChoicesFor === welcomeIssueId,
         completeChoices,
       } : null}>
-        <TaskDetailSurface
-          key={`${agent.id}:${userId}:${slot}`}
-          conversation={{ agent, slot, issue: chat.data ?? null, ensureIssue, onReady }}
-        />
+        <ChatModelContext.Provider value={control}>
+          <TaskDetailSurface
+            key={`${agent.id}:${userId}:${slot}`}
+            conversation={{ agent, slot, issue: chat.data ?? null, ensureIssue, onReady }}
+          />
+        </ChatModelContext.Provider>
       </OnboardingWelcomeContext.Provider>
     </>
   );

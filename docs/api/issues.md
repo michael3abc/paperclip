@@ -899,6 +899,18 @@ the secondary-slot close path, and the list's `conversationSlot` contract.
 - `POST /api/companies/:companyId/chats/:agentRef/:slot/close` closes slots above 1,
   preserving history as an ordinary done task and writing `issue.conversation_closed`.
 
+For Bridge main Chats the owner with `agent_config:update` may supply
+`{ selection }` on the first POST. An occupied slot then returns 409. For an open
+Chat use `PATCH /api/companies/:companyId/chats/:agentId/:slot/model` with the main
+UUID and `{ issueId, revision, selection }`. Read `assigneeAdapterOverrides.chatModel`
+for the returned `{ revision, selection }`. Use null for the initial revision.
+A null selection restores live inheritance and advances the revision to prevent stale writes.
+A selection contains only `provider` (codex or claude), the fully qualified `model`,
+`effort` (empty means default) and `serviceTier` (standard or Codex fast).
+The server checks the saved host, catalog and capabilities. Invalid options return
+422 and a closed, replaced or changed Chat returns 409. Generic issue edits cannot
+replace a main Chat’s overrides. The mutation records activity and creates no run.
+
 Only `ccpocket_bridge` agents with `adapterConfig.role=main` accept slots above 1.
 Creation is serialized per company/agent/person and capped by
 `runtimeConfig.heartbeat.maxConcurrentRuns` (shared default when unset). Exceeding

@@ -1,5 +1,11 @@
 # AGENTS.md
 
+HOM-1710 keeps Bridge main Harness, model, effort and Fast personal to a Chat.
+Only the owner with main configuration access may write the Chat revision.
+Pin each turn and preserve source-run interaction routing. Pair with CC Pocket
+`9228f165d` for fresh handoff on provider return. See `docs/agents/main-agents.md`
+and `docs/api/issues.md`.
+
 Fork note: this is the `michael3abc/paperclip` fork. Paragraphs that cite the
 Owner, HOM issue keys or `/home/michael` paths are the maintainer's host rules and
 bind every agent on that host. Public host/company examples are fictional;

@@ -33,6 +33,13 @@ added.
 
 ## Main Chat slots
 
+HOM-1710 stores a personal Chat model in the conversation issue. Turn preparation
+pins the effective selection under the issue lock. Interaction continuations use
+their source run in the same company, Chat, agent and generation. Steering follows
+the live dispatch. Switching harnesses starts a fresh native session with bounded
+history from the current generation. Returning to an earlier provider also starts
+fresh. Settings writes leave messages, handoffs and Stop receipts intact.
+
 Every Bridge main (`ccpocket_bridge`, `adapterConfig.role=main`, with or without
 projectId) supports personal Chat 1, Chat 2, ... tabs. Their cap is the main's
 `heartbeat.maxConcurrentRuns`, defaulting to `AGENT_DEFAULT_MAX_CONCURRENT_RUNS`.

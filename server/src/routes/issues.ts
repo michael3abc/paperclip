@@ -1,3 +1,4 @@
+import { chatModelWrite, draftModelWrite, readChatModel, validateChatModel } from "../services/chat-model.js";
 import { editResendIssueCommentSchema } from "@paperclipai/shared";
 import { editResendIssueComment } from "../services/issue-comment-edit-resend.js";
 import { withCommentNonDelivery } from "../services/comment-non-delivery.js";
@@ -21095,6 +21096,51 @@ export function issueRoutes(
     })));
   });
 
+  async function authorizeChatModel(req: Request, companyId: string, agentId: string) {
+    if (req.actor.type !== "board" || !req.actor.userId) throw forbidden("Board user access required");
+    if (!(await instanceSettings.getExperimental()).enableAgentChat) throw notFound("Agent Chat is disabled");
+    const decision = await access.decide({ actor: req.actor, action: "agent_config:update",
+      resource: { type: "agent", companyId, agentId } });
+    if (!decision.allowed) throw forbidden(decision.explanation);
+  }
+
+  router.patch("/companies/:companyId/chats/:agentRef/:slot/model", validate(chatModelWrite), async (req, res) => {
+    const { companyId, agentRef } = req.params as Record<string, string>;
+    assertCompanyAccess(req, companyId);
+    if (req.actor.type !== "board" || !req.actor.userId) throw forbidden("Board user access required");
+    const userId = req.actor.userId;
+    const slot = parseChatSlot(req.params.slot);
+    if (!z.string().uuid().safeParse(agentRef).success) throw unprocessable("Use the main agent UUID");
+    const { issueId, revision, selection } = chatModelWrite.parse(req.body);
+    const chat = await svc.getConversation(companyId, agentRef, userId, slot);
+    if (!chat || chat.id !== issueId) throw conflict("This Chat is no longer open");
+    if (!(await assertIssueReadAllowed(req, res, chat))) return;
+    await authorizeChatModel(req, companyId, agentRef);
+    const agent = await agentsSvc.getById(agentRef);
+    if (!agent || agent.companyId !== companyId) throw notFound("Agent not found");
+    const previous = readChatModel(chat.assigneeAdapterOverrides);
+    if ((previous?.revision ?? null) !== revision) throw conflict("Chat model changed. Reload and choose again.");
+    const chatModel = await validateChatModel(agent, selection, previous?.selection);
+    const publications: ActivityPublication[] = [];
+    await db.transaction(async tx => {
+      const [current] = await tx.select().from(issueRows).where(and(eq(issueRows.companyId, companyId),
+        eq(issueRows.id, issueId), eq(issueRows.conversationAgentId, agentRef), eq(issueRows.conversationSlot, slot),
+        eq(issueRows.conversationUserId, userId), eq(issueRows.assigneeAgentId, agentRef))).for("update");
+      if (!current || (readChatModel(current.assigneeAdapterOverrides)?.revision ?? null) !== revision)
+        throw conflict("Chat closed or model changed. Reload and choose again.");
+      const [main] = await tx.select().from(agents).where(and(eq(agents.companyId, companyId), eq(agents.id, agentRef))).for("share");
+      if (!main || !isMultiChatAgent(main) || !isDeepStrictEqual(main.adapterConfig, agent.adapterConfig))
+        throw conflict("Main settings changed. Reload and choose again.");
+      await tx.update(issueRows).set({ assigneeAdapterOverrides: { ...current.assigneeAdapterOverrides, chatModel },
+        updatedAt: new Date() }).where(eq(issueRows.id, issueId));
+      await logActivity(tx as unknown as Db, { companyId, actorType: "user", actorId: userId,
+        action: "issue.updated", entityType: "issue", entityId: issueId,
+        details: { source: "chat_model", agentId: agentRef, conversationSlot: slot, chatModel } }, publications);
+    });
+    publications.forEach(publishActivity);
+    res.json(chatModel);
+  });
+
   // GET stays read-only. POST resolves a slot on explicit add or first send/upload.
   const resolveAgentChat = (method: "get" | "post") => async (req: Request, res: Response) => {
     const companyId = req.params.companyId as string;
@@ -21109,6 +21155,14 @@ export function issueRoutes(
     if (slot > 1 && !isMultiChatAgent(agent)) throw conflict("Only Bridge main agents support multiple Chats");
     const existing = await svc.getConversation(companyId, agent.id, req.actor.userId, slot);
     if (existing && !(await assertIssueReadAllowed(req, res, existing))) return;
+    let initialModel;
+    if (method === "post" && req.body?.selection !== undefined) {
+      const parsed = draftModelWrite.safeParse(req.body);
+      if (!parsed.success) throw unprocessable("Invalid draft Chat model");
+      if (existing) throw conflict("A Chat already occupies this slot. Reload before sending.");
+      await authorizeChatModel(req, companyId, agent.id);
+      initialModel = await validateChatModel(agent, parsed.data.selection);
+    }
     if (method === "post" && projectId && existing?.projectId && existing.projectId !== projectId) {
       throw conflict("Chat belongs to a different project; reconcile the agent binding before sending work");
     }
@@ -21124,13 +21178,14 @@ export function issueRoutes(
     }
     const issue = await svc.create(companyId, {
       title: `Chat with ${agent.name}`, generateConversationTitle: true, assigneeAgentId: agent.id,
+      ...(initialModel ? { assigneeAdapterOverrides: { chatModel: initialModel } } : {}),
       ...(projectId ? { projectId } : {}),
       conversationAgentId: agent.id, conversationUserId: req.actor.userId, conversationSlot: slot,
       conversationState: "waiting", status: "in_review", createdByUserId: req.actor.userId,
     });
     await logActivity(db, { companyId, actorType: "user", actorId: req.actor.userId,
       action: "issue.conversation_opened", entityType: "issue", entityId: issue.id,
-      details: { agentId: agent.id, conversationSlot: slot } });
+      details: { agentId: agent.id, conversationSlot: slot, ...(initialModel ? { chatModel: initialModel } : {}) } });
     res.json((await withConversationReadState(db, companyId, req.actor.userId, [issue]))[0]);
   };
   router.get(["/companies/:companyId/chats/:agentRef", "/companies/:companyId/chats/:agentRef/:slot"], resolveAgentChat("get"));

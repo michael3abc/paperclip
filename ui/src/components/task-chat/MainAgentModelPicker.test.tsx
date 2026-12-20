@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { ChatModelContext, type ChatModelControl } from "./chat-model";
 import { act } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -52,20 +53,20 @@ function ToastList() {
   return <ul data-testid="toasts">{toasts.map((toast) => <li key={toast.id} data-tone={toast.tone}>{toast.title}: {toast.body}</li>)}</ul>;
 }
 
-/** The composer reads the agent from the company agents list, as IssueDetail's agentMap does. */
+const save = vi.fn<ChatModelControl["save"]>();
+const barrier: ChatModelControl["barrier"] = {};
 function Harness({ mobile }: { mobile?: boolean }) {
   const { data } = useQuery({ queryKey: queryKeys.agents.list("company-1"), queryFn: async () => [serverAgent] });
   const current = data?.[0];
-  return current ? <MainAgentModelPicker agent={current} companyId="company-1" mobile={mobile} /> : null;
-}
-
-function storePatch(patch: { adapterConfig?: unknown }) {
-  serverAgent = { ...serverAgent, adapterConfig: { ...serverAgent.adapterConfig, ...(patch.adapterConfig as object) } };
-  return serverAgent as never;
+  return current ? <ChatModelContext.Provider value={{ key: "chat-1", save, barrier, selection: {
+    model: String(current.adapterConfig.model), provider: "codex", effort: "high", serviceTier: "standard",
+  } }}><MainAgentModelPicker agent={current} companyId="company-1" mobile={mobile} /></ChatModelContext.Provider> : null;
 }
 
 function mockSavedUpdate() {
-  return vi.spyOn(agentsApi, "update").mockImplementation(async (_id, patch) => storePatch(patch));
+  return save.mockImplementation(async next => {
+    serverAgent = { ...serverAgent, adapterConfig: { ...serverAgent.adapterConfig, ...next } };
+  });
 }
 
 async function render(options: { role?: "owner" | "operator" | "viewer"; mobile?: boolean } = {}) {
@@ -118,12 +119,12 @@ async function release(range: HTMLInputElement) {
 beforeEach(() => {
   serverAgent = agent;
   vi.spyOn(agentsApi, "adapterModels").mockResolvedValue(catalog);
-  vi.spyOn(agentsApi, "getConfiguration").mockImplementation(async () => ({
-    ...serverAgent, adapterConfig: { ...serverAgent.adapterConfig, env: { TOKEN: "***REDACTED***" } }, configurationRevision: "rev-1",
-  }) as never);
+  save.mockReset();
+  vi.spyOn(agentsApi, "update");
 });
 
 afterEach(() => {
+  expect(agentsApi.update).not.toHaveBeenCalled();
   vi.restoreAllMocks();
   flushSync(() => root?.unmount());
   root = null;
@@ -132,6 +133,20 @@ afterEach(() => {
 });
 
 describe("MainAgentModelPicker", () => {
+  it.each([false, true])("cancels browsing and saves only the selected harness model (mobile %s)", async mobile => {
+    vi.mocked(agentsApi.adapterModels).mockResolvedValue([...catalog,
+      { id: "controller-host/claude/sonnet", label: "Claude Sonnet" }]);
+    await render({ mobile });
+    await click(pill());
+    const claude = () => document.querySelectorAll('[aria-label="Harness"] button')[1];
+    await click(claude());
+    expect(options().map(m => m.title)).toEqual(["controller-host/claude/sonnet"]);
+    await click(document.querySelector('[aria-label="Back"]'));
+    expect(save).not.toHaveBeenCalled();
+    await click(claude());
+    await click(options()[0]);
+    expect(save).toHaveBeenCalledExactlyOnceWith({ provider: "claude", model: "controller-host/claude/sonnet", effort: "", serviceTier: "standard" });
+  });
   it("uses a collapsed Codex member's capabilities and saves the same explicit selector", async () => {
     const model = "controller-host/codex/compass-6.1-sol";
     const family = {
@@ -150,18 +165,14 @@ describe("MainAgentModelPicker", () => {
 
     setRange(slider()!, "1");
     await release(slider()!);
-    expect(update).toHaveBeenLastCalledWith(agent.id, {
-      adapterConfig: { model, effort: "high" }, expectedConfigurationRevision: "rev-1",
-    }, agent.companyId);
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ model, effort: "high" }));
     expect(serverAgent.adapterConfig.serviceTier).toBe("fast");
 
     await click(byTestId("main-agent-model-current"));
     expect(options().map((item) => [item.title, item.getAttribute("aria-selected"), item.tabIndex]))
       .toEqual([[family.id, "false", 0]]);
     await click(options()[0]);
-    expect(update).toHaveBeenLastCalledWith(agent.id, {
-      adapterConfig: { model: family.id, effort: "high", serviceTier: "standard" }, expectedConfigurationRevision: "rev-1",
-    }, agent.companyId);
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ model: family.id, effort: "high", serviceTier: "standard" }));
   });
 
   it("refreshes an expired Bridge catalog when the picker reopens", async () => {
@@ -217,7 +228,7 @@ describe("MainAgentModelPicker", () => {
     const panel = byTestId("main-agent-model-popover")!;
     expect(byTestId("main-agent-model-effort")!.textContent).toBe("High");
     expect(byTestId("main-agent-model-current")!.textContent).toBe("GPT-6.1 Sol");
-    expect(byTestId("main-agent-model-hint")!.textContent).toBe("Applies from the next turn in this session.");
+    expect(byTestId("main-agent-model-hint")!.textContent).toBe("Applies to the next new turn in this Chat only.");
     const range = slider()!;
     expect(range.max).toBe("4");
     expect(range.value).toBe("3");
@@ -251,10 +262,7 @@ describe("MainAgentModelPicker", () => {
     await click(option("GPT-6 Astra"));
     expect(update).toHaveBeenCalledTimes(1);
     // The stored ID stays qualified; "high" is not offered by GPT-6 Astra, so effort falls back to the model default.
-    expect(update).toHaveBeenCalledWith("agent-main", {
-      adapterConfig: { model: "controller-host/codex/gpt-6-astra", effort: "" },
-      expectedConfigurationRevision: "rev-1",
-    }, "company-1");
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ model: "controller-host/codex/gpt-6-astra", effort: "" }));
     expect(byTestId("main-agent-model-main-view")).not.toBeNull();
     expect(byTestId("main-agent-model-current")!.textContent).toBe("GPT-6 Astra");
     expect(byTestId("main-agent-model-effort")!.textContent).toBe("Default");
@@ -292,10 +300,7 @@ describe("MainAgentModelPicker", () => {
 
     await release(slider()!);
     expect(update).toHaveBeenCalledTimes(1);
-    expect(update).toHaveBeenCalledWith("agent-main", {
-      adapterConfig: { model: "controller-host/codex/gpt-6-sol", effort: "xhigh" },
-      expectedConfigurationRevision: "rev-1",
-    }, "company-1");
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ model: "controller-host/codex/gpt-6-sol", effort: "xhigh" }));
     expect(pillEffort()).toBe("Extra high");
     expect(byTestId("main-agent-model-popover")).not.toBeNull();
   });
@@ -312,10 +317,7 @@ describe("MainAgentModelPicker", () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, MAIN_AGENT_EFFORT_SAVE_DELAY + 50)); });
     await settle();
     expect(update).toHaveBeenCalledTimes(1);
-    expect(update).toHaveBeenCalledWith("agent-main", {
-      adapterConfig: { model: "controller-host/codex/gpt-6-sol", effort: "low" },
-      expectedConfigurationRevision: "rev-1",
-    }, "company-1");
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ model: "controller-host/codex/gpt-6-sol", effort: "low" }));
   });
 
   it("saves a pending slider change when Escape closes the picker and returns focus to the pill", async () => {
@@ -327,10 +329,7 @@ describe("MainAgentModelPicker", () => {
     await settle();
     expect(byTestId("main-agent-model-popover")).toBeNull();
     expect(document.activeElement).toBe(pill());
-    expect(update).toHaveBeenCalledWith("agent-main", {
-      adapterConfig: { model: "controller-host/codex/gpt-6-sol", effort: "medium" },
-      expectedConfigurationRevision: "rev-1",
-    }, "company-1");
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ model: "controller-host/codex/gpt-6-sol", effort: "medium" }));
   });
 
   it("reverts to the setting from when the picker opened", async () => {
@@ -342,10 +341,7 @@ describe("MainAgentModelPicker", () => {
     expect(resetButton()!.disabled).toBe(false);
 
     await click(resetButton());
-    expect(update).toHaveBeenLastCalledWith("agent-main", {
-      adapterConfig: { model: "controller-host/codex/gpt-6-sol", effort: "high" },
-      expectedConfigurationRevision: "rev-1",
-    }, "company-1");
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ model: "controller-host/codex/gpt-6-sol", effort: "high" }));
     expect(slider()!.getAttribute("aria-valuetext")).toBe("High");
     expect(resetButton()!.disabled).toBe(true);
     expect(document.activeElement).toBe(slider());
@@ -353,8 +349,8 @@ describe("MainAgentModelPicker", () => {
 
   it("saves a change made during a running save after it, against the value just stored", async () => {
     const resolvers: Array<() => void> = [];
-    const update = vi.spyOn(agentsApi, "update").mockImplementation((_id, patch) => new Promise((resolve) => {
-      resolvers.push(() => resolve(storePatch(patch)));
+    const update = save.mockImplementation(() => new Promise<void>((resolve) => {
+      resolvers.push(() => resolve());
     }));
     await render();
     await click(pill());
@@ -371,10 +367,7 @@ describe("MainAgentModelPicker", () => {
     await act(async () => { resolvers.shift()!(); });
     await settle();
     expect(update).toHaveBeenCalledTimes(2);
-    expect(update).toHaveBeenLastCalledWith("agent-main", {
-      adapterConfig: { model: "controller-host/codex/gpt-6-sol", effort: "medium" },
-      expectedConfigurationRevision: "rev-1",
-    }, "company-1");
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ model: "controller-host/codex/gpt-6-sol", effort: "medium" }));
     await act(async () => { resolvers.shift()!(); });
     await settle();
     expect(byTestId("main-agent-model-saving")).toBeNull();
@@ -408,10 +401,7 @@ describe("MainAgentModelPicker", () => {
 
     await click(toggle);
     expect(update).toHaveBeenCalledTimes(1);
-    expect(update).toHaveBeenCalledWith("agent-main", {
-      adapterConfig: { model: "controller-host/codex/gpt-6-sol", effort: "high", serviceTier: "fast" },
-      expectedConfigurationRevision: "rev-1",
-    }, "company-1");
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ model: "controller-host/codex/gpt-6-sol", effort: "high", serviceTier: "fast" }));
     expect(fastToggle()!.getAttribute("aria-pressed")).toBe("true");
     expect(fastToggle()!.title).toBe("Fast mode is on");
     expect(fastToggle()!.classList.contains("main-agent-model-accent")).toBe(true);
@@ -420,10 +410,7 @@ describe("MainAgentModelPicker", () => {
     expect(resetButton()!.disabled).toBe(false);
 
     await click(fastToggle());
-    expect(update).toHaveBeenLastCalledWith("agent-main", {
-      adapterConfig: { model: "controller-host/codex/gpt-6-sol", effort: "high", serviceTier: "standard" },
-      expectedConfigurationRevision: "rev-1",
-    }, "company-1");
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ model: "controller-host/codex/gpt-6-sol", effort: "high", serviceTier: "standard" }));
     expect(fastToggle()!.getAttribute("aria-pressed")).toBe("false");
     expect(pillFast()).toBeNull();
   });
@@ -456,31 +443,22 @@ describe("MainAgentModelPicker", () => {
     await click(byTestId("main-agent-model-current"));
     // A model that also offers fast keeps it; the tier is not rewritten.
     await click(option("GPT-6 Astra"));
-    expect(update).toHaveBeenLastCalledWith("agent-main", {
-      adapterConfig: { model: "controller-host/codex/gpt-6-astra", effort: "" },
-      expectedConfigurationRevision: "rev-1",
-    }, "company-1");
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ model: "controller-host/codex/gpt-6-astra", effort: "" }));
     expect(pillFast()).toBe("Fast");
     await click(byTestId("main-agent-model-current"));
     await click(option("6.1 Sol"));
-    expect(update).toHaveBeenLastCalledWith("agent-main", {
-      adapterConfig: { model: "controller-host/codex/compass-6.1-sol", effort: "", serviceTier: "standard" },
-      expectedConfigurationRevision: "rev-1",
-    }, "company-1");
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ model: "controller-host/codex/compass-6.1-sol", effort: "", serviceTier: "standard" }));
     expect(fastToggle()!.getAttribute("aria-pressed")).toBe("false");
     expect(pillFast()).toBeNull();
     expect(serverAgent.adapterConfig).toMatchObject({ serviceTier: "standard" });
   });
 
   it("does not save over fast mode changed elsewhere", async () => {
-    const update = vi.spyOn(agentsApi, "update").mockResolvedValue({} as never);
-    vi.spyOn(agentsApi, "getConfiguration").mockResolvedValue({
-      ...agent, adapterConfig: { ...agent.adapterConfig, serviceTier: "fast" }, configurationRevision: "rev-2",
-    } as never);
+    const update = save.mockRejectedValue(new Error("Chat model changed elsewhere"));
     await render();
     await click(pill());
     await click(fastToggle());
-    expect(update).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledOnce();
     expect(container!.querySelector('[data-testid="toasts"] li')!.textContent).toContain("changed elsewhere");
     expect(fastToggle()!.getAttribute("aria-pressed")).toBe("false");
   });
@@ -503,7 +481,7 @@ describe("MainAgentModelPicker", () => {
 
   it("reverts the optimistic selection and reports a failed save", async () => {
     let reject!: (error: Error) => void;
-    vi.spyOn(agentsApi, "update").mockReturnValue(new Promise((_resolve, fail) => { reject = fail; }) as never);
+    save.mockReturnValue(new Promise((_resolve, fail) => { reject = fail; }) as never);
     await render({ role: "operator" });
     await click(pill());
     await click(byTestId("main-agent-model-current"));
@@ -523,15 +501,12 @@ describe("MainAgentModelPicker", () => {
   });
 
   it("does not save over a model changed elsewhere", async () => {
-    const update = vi.spyOn(agentsApi, "update").mockResolvedValue({} as never);
-    vi.spyOn(agentsApi, "getConfiguration").mockResolvedValue({
-      ...agent, adapterConfig: { ...agent.adapterConfig, model: "controller-host/codex/compass-6.1-sol" }, configurationRevision: "rev-2",
-    } as never);
+    const update = save.mockRejectedValue(new Error("Chat model changed elsewhere"));
     await render();
     await click(pill());
     await click(byTestId("main-agent-model-current"));
     await click(option("GPT-6 Astra"));
-    expect(update).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledOnce();
     expect(container!.querySelector('[data-testid="toasts"] li')!.textContent).toContain("changed elsewhere");
   });
 });

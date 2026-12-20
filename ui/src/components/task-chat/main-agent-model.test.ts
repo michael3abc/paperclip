@@ -1,11 +1,12 @@
 import type { Agent } from "@paperclipai/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { agentsApi } from "@/api/agents";
+import { agentChatsApi } from "@/api/agentChats";
+import { api } from "@/api/client";
 import type { CurrentBoardAccess } from "@/api/access";
 import {
   bridgeCatalogForScope, bridgeModelDisplayName, bridgeModelEfforts, bridgeModelHasFastTier, canEditAgentConfiguration,
   compactBridgeModelName, effortForModel, groupBridgeCatalog, humanizeBridgeModelId, isBridgeMainAgent, mainAgentEffortLabel,
-  MainAgentModelConflictError, readMainAgentModelScope, saveMainAgentModel, serviceTierForModel, unqualifiedBridgeModelId,
+  readMainAgentModelScope, serviceTierForModel, unqualifiedBridgeModelId,
 } from "./main-agent-model";
 
 const scope = { hostId: "controller-host", provider: "codex" };
@@ -26,6 +27,7 @@ describe("main agent model helpers", () => {
   });
 
   it("reads the saved scope with the Bridge's default executor", () => {
+    expect(readMainAgentModelScope({ hostId: "controller-host", model: "controller-host/claude/sonnet" }).provider).toBe("claude");
     expect(readMainAgentModelScope({ hostId: "controller-host", model: "controller-host/codex/gpt-6-sol" }))
       .toEqual({ hostId: "controller-host", provider: "codex", model: "controller-host/codex/gpt-6-sol", effort: "", serviceTier: "standard" });
   });
@@ -157,54 +159,10 @@ describe("main agent model helpers", () => {
     expect(canEditAgentConfiguration(access({ memberships: [{ companyId: "company-2", membershipRole: "owner", status: "active" }] }), "company-1")).toBe(false);
   });
 
-  it("patches only model and effort, bound to the current configuration revision", async () => {
-    const saved = { ...scope, model: "controller-host/codex/gpt-6-sol", effort: "high", serviceTier: "standard" as const };
-    // A config without serviceTier reads as standard; an unchanged tier is not written.
-    vi.spyOn(agentsApi, "getConfiguration").mockResolvedValue({
-      adapterConfig: { ...scope, model: saved.model, effort: saved.effort, role: "main", env: { TOKEN: "***REDACTED***" } },
-      configurationRevision: "rev-9",
-    } as never);
-    const update = vi.spyOn(agentsApi, "update").mockResolvedValue({} as never);
-    await saveMainAgentModel({ agentId: "agent-1", companyId: "company-1", saved,
-      next: { model: "controller-host/codex/gpt-6-astra", effort: "low", serviceTier: "standard" } });
-    expect(update).toHaveBeenCalledWith("agent-1", {
-      adapterConfig: { model: "controller-host/codex/gpt-6-astra", effort: "low" },
-      expectedConfigurationRevision: "rev-9",
-    }, "company-1");
-  });
-
-  it.each([
-    { from: "standard", to: "fast", stored: {} },
-    { from: "fast", to: "standard", stored: { serviceTier: "fast" } },
-  ] as const)("writes serviceTier $to when fast mode changes from $from", async ({ from, to, stored }) => {
-    const saved = { ...scope, model: "controller-host/codex/gpt-6-sol", effort: "high", serviceTier: from };
-    vi.spyOn(agentsApi, "getConfiguration").mockResolvedValue({
-      adapterConfig: { hostId: saved.hostId, provider: saved.provider, model: saved.model, effort: saved.effort, ...stored },
-      configurationRevision: "rev-9",
-    } as never);
-    const update = vi.spyOn(agentsApi, "update").mockResolvedValue({} as never);
-    await saveMainAgentModel({ agentId: "agent-1", companyId: "company-1", saved,
-      next: { model: saved.model, effort: "high", serviceTier: to } });
-    expect(update).toHaveBeenCalledWith("agent-1", {
-      adapterConfig: { model: "controller-host/codex/gpt-6-sol", effort: "high", serviceTier: to },
-      expectedConfigurationRevision: "rev-9",
-    }, "company-1");
-  });
-
-  it.each([
-    { label: "model", change: { model: "controller-host/codex/other" } },
-    { label: "effort", change: { effort: "low" } },
-    { label: "service tier", change: { serviceTier: "fast" } },
-    { label: "host", change: { hostId: "remote-host-b" } },
-    { label: "executor", change: { provider: "claude" } },
-  ])("refuses to save when the $label changed elsewhere", async ({ change }) => {
-    const saved = { ...scope, model: "controller-host/codex/gpt-6-sol", effort: "high", serviceTier: "standard" as const };
-    vi.spyOn(agentsApi, "getConfiguration").mockResolvedValue({
-      adapterConfig: { ...saved, ...change }, configurationRevision: "rev-9",
-    } as never);
-    const update = vi.spyOn(agentsApi, "update").mockResolvedValue({} as never);
-    await expect(saveMainAgentModel({ agentId: "agent-1", companyId: "company-1", saved,
-      next: { model: "controller-host/codex/gpt-6-astra", effort: "", serviceTier: "standard" } })).rejects.toBeInstanceOf(MainAgentModelConflictError);
-    expect(update).not.toHaveBeenCalled();
+  it("binds a model write to company, main, slot, issue and revision", async () => {
+    const patch = vi.spyOn(api, "patch").mockResolvedValue({});
+    const body = { issueId: "chat-2", revision: "v1", selection: null };
+    await agentChatsApi.saveModel("company", "main", 2, body);
+    expect(patch).toHaveBeenCalledWith("/companies/company/chats/main/2/model", body);
   });
 });

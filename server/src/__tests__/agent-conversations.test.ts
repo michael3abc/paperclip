@@ -1,3 +1,5 @@
+import { chatTurnConfig } from "../services/chat-model.js";
+import { registerServerAdapter, unregisterServerAdapter } from "../adapters/index.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
 import { applyRunnerGoalPrpEvent } from "../services/runner-goals.js";
@@ -200,6 +202,126 @@ import {
       expect((await request(app).post(route)).status).toBe(409);
       expect((await request(app).get(route)).body.projectId).toBe(foreignProjectId);
     });
+    it("HOM-1710 isolates Chat models, binds interactions, and rejects stale or unauthorized writes", async () => {
+      const mainId = randomUUID();
+      const hostId = "fixture-host";
+      const codex = { provider: "codex", model: hostId + "/codex/gpt-test", effort: "low", serviceTier: "fast" };
+      const claude = { provider: "claude", model: hostId + "/claude/sonnet", effort: "high", serviceTier: "standard" };
+      const config = { role: "main", hostId, ...codex, effort: "high", serviceTier: "standard" };
+      const [main] = await db.insert(agents).values({ id: mainId, companyId, name: "Chat fixture", status: "idle",
+        adapterType: "ccpocket_bridge", adapterConfig: config, runtimeConfig: { heartbeat: { maxConcurrentRuns: 4 } } }).returning();
+      let outage = false;
+      const models = async (scope?: { provider?: string; serverVerifiedHostId?: string; companyId?: string }) => {
+        if (outage) throw new Error("Fixture catalog offline");
+        expect(scope).toMatchObject({ serverVerifiedHostId: hostId, companyId });
+        return [codex, claude].filter(m => m.provider === scope?.provider).map(m => ({
+          id: m.model, label: m.provider === "codex" ? "GPT Test" : "Claude Sonnet",
+          efforts: m.provider === "codex" ? ["low", "high"] : ["high"], serviceTiers: m.provider === "codex" ? ["standard", "fast"] : [],
+        }));
+      };
+      registerServerAdapter({ type: main.adapterType, testEnvironment: async () => { throw new Error("No probe"); }, catalogScope: "company", listModels: models,
+        execute: async () => { throw new Error("No real execution"); } });
+      try {
+        const app = express(); app.use(express.json());
+        app.use((req, _res, next) => {
+          req.actor = { type: "board", userId: req.header("fixture-user") ?? "local-board",
+            source: req.header("fixture-viewer") ? "session" : "local_implicit", companyIds: [companyId] } as never;
+          next();
+        });
+        app.use("/api", issueRoutes(db, { wakeup: async () => { throw new Error("Unexpected wake"); } } as never));
+        app.use(errorHandler);
+        const route = `/api/companies/${companyId}/chats/${mainId}`;
+        const open = async (slot: number, body = {}) => (await request(app).post(route + "/" + slot).send(body).expect(200)).body;
+        const first = await open(1);
+        const second = await open(2, { selection: claude });
+        const third = await open(3);
+        const read = async (slot: number) => (await request(app).get(route + "/" + slot).expect(200)).body;
+        expect(second.assigneeAdapterOverrides.chatModel.selection).toEqual(claude);
+        expect((await read(3)).assigneeAdapterOverrides).toBeNull();
+        await request(app).post(route + "/2").send({ selection: codex }).expect(409);
+        await db.update(issues).set({ assigneeAdapterOverrides: { useProjectWorkspace: true } }).where(eq(issues.id, first.id));
+        const [history] = await db.insert(issueComments).values({ companyId, issueId: first.id, authorUserId: "local-board", body: "CHAT_ONE" }).returning();
+        await db.insert(issueComments).values({ companyId, issueId: second.id, authorUserId: "local-board", body: "CHAT_TWO" });
+        const [task] = await db.insert(issues).values({ companyId, title: "Ordinary task", status: "blocked" }).returning();
+        await db.insert(chatTaskHandoffs).values({ companyId, conversationId: first.id, agentId: mainId, taskId: task.id, sessionGeneration: 0 });
+        const path = route + "/1/model";
+        const initial = { issueId: first.id, revision: null, selection: codex };
+        const save = (body: unknown) => request(app).patch(path).send(body as object);
+        const saved = (await save(initial).expect(200)).body;
+        const write = { ...initial, revision: saved.revision, selection: claude };
+        await save(initial).expect(409);
+        await save({ ...write, hostId: "other" }).expect(400);
+        await save({ ...write, issueId: second.id }).expect(409);
+        await save(write).set("fixture-user", "other").expect(409);
+        await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: "local-board", status: "active", membershipRole: "viewer" }).onConflictDoNothing();
+        await ensureHumanRoleDefaultGrants(db, { companyId, principalId: "local-board", membershipRole: "viewer", grantedByUserId: null });
+        await request(app).get(route + "/1").set("fixture-viewer", "yes").expect(200);
+        await save(write).set("fixture-viewer", "yes").expect(403);
+        await request(app).patch(path.replace(companyId, randomUUID())).set("fixture-viewer", "yes").send(write).expect(403);
+        for (const change of [{ model: "other/claude/sonnet" }, { model: hostId + "/claude/missing" }, { serviceTier: "fast" }, { effort: "low" }])
+          await save({ ...write, selection: { ...claude, ...change } }).expect(422);
+        await save({ ...write, selection: { ...claude, provider: "antigravity" } }).expect(400);
+        outage = true;
+        expect((await save(write)).status).toBeGreaterThanOrEqual(400);
+        outage = false;
+        // Simulate a rejected storage write on this owned row only.
+        await db.execute(sql.raw(`alter table issues add constraint fixture_model_write
+          check (id <> '${first.id}' or assignee_adapter_overrides->'chatModel'->'selection'->>'provider' <> 'claude')`));
+        try {
+          await save(write).expect(500);
+        } finally {
+          await db.execute(sql`alter table issues drop constraint fixture_model_write`);
+        }
+        await request(app).patch("/api/issues/" + first.id).send({ assigneeAdapterOverrides: { adapterConfig: claude } }).expect(422);
+        expect((await read(1)).assigneeAdapterOverrides).toEqual({ useProjectWorkspace: true, chatModel: saved });
+        expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, mainId)))).toHaveLength(0);
+        expect((await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, mainId)))).toHaveLength(0);
+        const turn = async (chat: typeof first, extra = {}) => {
+          const [run] = await db.insert(heartbeatRuns).values({ companyId, agentId: mainId, status: "running",
+            contextSnapshot: { issueId: chat.id, taskKey: chat.id, ...extra } }).returning();
+          const prepared = await prepareConversationTurn(db, run);
+          const effective = chatTurnConfig(config, (prepared.context as Record<string, unknown>).chatTurnModel);
+          return { run, effective };
+        };
+        const original = await turn(first, { wakeCommentId: history.id });
+        expect(original.effective).toMatchObject(codex);
+        const [card] = await db.insert(issueThreadInteractions).values({ companyId, issueId: first.id, kind: "ask_user_questions",
+          createdByAgentId: mainId, sourceRunId: original.run.id, status: "answered", payload: { version: 1, questions: [] } }).returning();
+        const race = await Promise.all([save(write), save(write)]);
+        expect(race.map(r => r.status).sort()).toEqual([200, 409]);
+        expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, mainId))).map(r => r.status)).toEqual(["running"]);
+        expect((await turn(first, { interactionId: card.id })).effective).toMatchObject(codex);
+        const next = await turn(first);
+        expect(next.effective.provider).toBe("claude");
+        expect(next.effective.serviceTier).toBeUndefined();
+        expect(chatTurnConfig({ ...config, contextWindow: 150000 }, codex).contextWindow).toBeUndefined();
+        const current = (await read(1)).assigneeAdapterOverrides.chatModel;
+        await save({ ...write, revision: current.revision, selection: null }).expect(200);
+        expect((await read(1)).assigneeAdapterOverrides).toMatchObject({ useProjectWorkspace: true, chatModel: { selection: null } });
+        expect((await db.select().from(chatTaskHandoffs).where(eq(chatTaskHandoffs.taskId, task.id)))[0].conversationId).toBe(first.id);
+        expect((await db.select().from(issues).where(eq(issues.id, task.id)))[0]).toEqual(task);
+        expect((await read(2)).assigneeAdapterOverrides.chatModel.selection).toEqual(claude);
+        expect((await db.select().from(agents).where(eq(agents.id, mainId)))[0]).toMatchObject({ adapterConfig: config, runtimeConfig: main.runtimeConfig });
+        expect((await db.select().from(issueComments).where(eq(issueComments.id, history.id)))[0].body).toBe("CHAT_ONE");
+        const changedDefault = { ...config, effort: "low" };
+        await db.update(agents).set({ adapterConfig: changedDefault }).where(eq(agents.id, mainId));
+        expect((await turn(first)).effective.effort).toBe("low");
+        expect((await turn(third)).effective.effort).toBe("low");
+        expect((await turn(second)).effective.effort).toBe("high");
+        await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.agentId, mainId));
+        const stopped = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, mainId));
+        await save({ ...write, revision: (await read(1)).assigneeAdapterOverrides.chatModel.revision }).expect(200);
+        expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, mainId))).toEqual(stopped);
+        await db.update(issues).set({ conversationState: "waiting", status: "in_review" }).where(eq(issues.id, second.id));
+        await request(app).post(route + "/2/close").expect(200);
+        const reused = await open(2);
+        expect(reused.id).not.toBe(second.id);
+        expect(reused.assigneeAdapterOverrides).toBeNull();
+        await request(app).patch(route + "/2/model").send({ ...write, issueId: second.id }).expect(409);
+      } finally {
+        unregisterServerAdapter(main.adapterType);
+      }
+    }, 90000);
     it("supports main Chat slots atomically, read-only drafts, limits, close and reuse", async () => {
       const mainId = randomUUID();
       await db.insert(agents).values({ id: mainId, companyId, name: "Tabbed main", status: "idle",

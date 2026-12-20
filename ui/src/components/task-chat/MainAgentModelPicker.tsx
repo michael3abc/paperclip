@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChatModelContext } from "./chat-model";
+import { useContext, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Loader2, RotateCcw, Zap } from "lucide-react";
 import type { Agent } from "@paperclipai/shared";
 import { accessApi } from "@/api/access";
@@ -14,7 +15,7 @@ import {
   BRIDGE_ADAPTER_TYPE, MAIN_AGENT_EFFORT_SAVE_DELAY, MAIN_AGENT_MODEL_CATALOG_STALE_TIME, bridgeCatalogForScope,
   bridgeCollapsedModelCapabilities, bridgeModelDisplayName, bridgeModelEfforts,
   bridgeModelHasFastTier, canEditAgentConfiguration, compactBridgeModelName, effortForModel, groupBridgeCatalog,
-  mainAgentEffortLabel, readMainAgentModelScope, sameSelection, saveMainAgentModel, serviceTierForModel,
+  mainAgentEffortLabel, readMainAgentModelScope, sameSelection, serviceTierForModel,
   type BridgeCatalogModel, type MainAgentModelSelection,
 } from "./main-agent-model";
 import "./main-agent-model-picker.css";
@@ -23,24 +24,21 @@ interface Props {
   agent: Agent;
   companyId: string;
   mobile?: boolean;
+  defaults?: Agent["adapterConfig"];
 }
 
 type View = "main" | "models";
 
-const HELPER_TEXT = "Applies from the next turn in this session.";
+const HELPER_TEXT = "Applies to the next new turn in this Chat only.";
 const PILL_CLASS = "inline-flex h-8 min-w-0 max-w-full items-center gap-1 rounded-full px-2.5 text-xs font-medium text-muted-foreground";
 const ICON_BUTTON_CLASS = "grid shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40";
 /** The fast toggle stays focusable and hoverable while unavailable so its tooltip explains why. */
 const FAST_TOGGLE_CLASS = "aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground";
 const NO_FAST_TIER = "This model has no fast tier";
 
-/**
- * Main-agent chat composer control for the agent's saved Bridge model, effort and Codex fast
- * mode. Changes save as soon as the slider settles, a model is picked or fast mode is toggled,
- * and apply from the agent's next turn in the same native session.
- */
-export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props) {
-  const queryClient = useQueryClient();
+export function MainAgentModelPicker({ agent, companyId, defaults, mobile = false }: Props) {
+  const control = useContext(ChatModelContext);
+  const [target, setTarget] = useState<string | null>(null);
   const { pushToast } = useToastActions();
   const idBase = useId();
   const [open, setOpen] = useState(false);
@@ -53,10 +51,12 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
   const [saving, setSaving] = useState(false);
   /** The setting when the picker opened; reset returns to it. */
   const [baseline, setBaseline] = useState<MainAgentModelSelection | null>(null);
-  const saved = readMainAgentModelScope(agent.adapterConfig);
+  const saved = { ...readMainAgentModelScope(agent.adapterConfig), inherit: !control?.selection };
+  const provider = target ?? (optimistic?.model.split("/")[1] || saved.provider);
+  const scope = { hostId: saved.hostId, provider };
 
   const savedRef = useRef(saved);
-  const serverRef = useRef<MainAgentModelSelection>({ model: saved.model, effort: saved.effort, serviceTier: saved.serviceTier });
+  const serverRef = useRef<MainAgentModelSelection>({ ...saved });
   const draftRef = useRef<MainAgentModelSelection | null>(null);
   const queuedRef = useRef<MainAgentModelSelection | null>(null);
   const busyRef = useRef(false);
@@ -74,17 +74,17 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
   const canEdit = canEditAgentConfiguration(boardAccess, companyId);
   const catalogQuery = useQuery({
     queryKey: queryKeys.agents.adapterModels(companyId, BRIDGE_ADAPTER_TYPE, agent.defaultEnvironmentId ?? null,
-      JSON.stringify([saved.hostId, saved.provider, agent.id])),
+      JSON.stringify([saved.hostId, provider, agent.id])),
     queryFn: () => agentsApi.adapterModels(companyId, BRIDGE_ADAPTER_TYPE, {
-      environmentId: agent.defaultEnvironmentId ?? null, hostId: saved.hostId || undefined, provider: saved.provider, agentId: saved.hostId ? agent.id : undefined,
+      environmentId: agent.defaultEnvironmentId ?? null, hostId: saved.hostId || undefined, provider, ...(target && target !== saved.provider ? { refresh: true } : {}), agentId: saved.hostId ? agent.id : undefined,
     }),
-    staleTime: MAIN_AGENT_MODEL_CATALOG_STALE_TIME,
+    staleTime: target && target !== saved.provider ? 0 : MAIN_AGENT_MODEL_CATALOG_STALE_TIME,
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     enabled: open && canEdit,
   });
-  const catalog = bridgeCatalogForScope(Array.isArray(catalogQuery.data) ? catalogQuery.data as BridgeCatalogModel[] : [], saved);
+  const catalog = bridgeCatalogForScope(!catalogQuery.isError && !(target && catalogQuery.isFetching) && Array.isArray(catalogQuery.data) ? catalogQuery.data as BridgeCatalogModel[] : [], scope);
 
   useEffect(() => {
     savedRef.current = saved;
@@ -92,9 +92,9 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
   // Fresh agent data replaces the optimistic value, except while our own saves are running.
   useEffect(() => {
     if (busyRef.current) return;
-    serverRef.current = { model: saved.model, effort: saved.effort, serviceTier: saved.serviceTier };
+    serverRef.current = { ...saved };
     setOptimistic(null);
-  }, [saved.model, saved.effort, saved.serviceTier]);
+  }, [saved.model, saved.effort, saved.serviceTier, saved.inherit]);
 
   const setDraft = (next: MainAgentModelSelection | null) => {
     draftRef.current = next;
@@ -106,15 +106,6 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
     timerRef.current = null;
   };
 
-  const applySaved = (next: MainAgentModelSelection) => {
-    queryClient.setQueryData<Agent[]>(queryKeys.agents.list(companyId), (list) => list?.map((item) => item.id === agent.id
-      ? { ...item, adapterConfig: { ...item.adapterConfig, model: next.model, effort: next.effort, serviceTier: next.serviceTier } }
-      : item));
-    void queryClient.invalidateQueries({ queryKey: queryKeys.agents.detail(agent.id) });
-    if (agent.urlKey) void queryClient.invalidateQueries({ queryKey: queryKeys.agents.detail(agent.urlKey) });
-    void queryClient.invalidateQueries({ queryKey: queryKeys.agents.configRevisions(agent.id) });
-  };
-
   /** Saves run one at a time; a change made meanwhile is saved next, against the value just stored. */
   const runSaves = async (first: MainAgentModelSelection) => {
     busyRef.current = true;
@@ -123,13 +114,13 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
     try {
       while (next) {
         setOptimistic(next);
-        const scope = savedRef.current;
-        await saveMainAgentModel({
-          agentId: agent.id, companyId, next,
-          saved: { hostId: scope.hostId, provider: scope.provider, ...serverRef.current },
+        if (!control) throw new Error("Open this agent’s Chat to change its model.");
+        const harness = next.model.split("/")[1];
+        if (!next.inherit && harness !== "claude" && harness !== "codex") throw new Error("Choose a qualified Bridge model.");
+        await control.save(next.inherit ? null : {
+          provider: harness as "claude" | "codex", model: next.model, effort: next.effort, serviceTier: next.serviceTier,
         });
         serverRef.current = next;
-        applySaved(next);
         const queued: MainAgentModelSelection | null = queuedRef.current;
         queuedRef.current = null;
         next = queued && !sameSelection(queued, serverRef.current) ? queued : null;
@@ -138,16 +129,17 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
       queuedRef.current = null;
       clearTimer();
       setDraft(null);
-      setOptimistic(sameSelection(serverRef.current, savedRef.current) ? null : serverRef.current);
+      setOptimistic(null);
+      serverRef.current = savedRef.current;
       pushToast({
         title: "Couldn't change the model",
         body: error instanceof Error ? error.message : "The setting wasn't saved. Try again.",
         tone: "error",
       });
+      throw error;
     } finally {
       busyRef.current = false;
       setSaving(false);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.agents.list(companyId) });
     }
   };
 
@@ -163,7 +155,13 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
       setOptimistic(sameSelection(next, savedRef.current) ? null : next);
       return;
     }
-    void runSaves(next);
+    const previous = control?.barrier.pending;
+    const pending = previous ? previous.then(() => runSaves(next)) : runSaves(next);
+    if (control) control.barrier.pending = pending;
+    const complete = () => {
+      if (control?.barrier.pending === pending) delete control.barrier.pending;
+    };
+    void pending.then(complete, complete);
   };
   const flush = () => {
     clearTimer();
@@ -175,11 +173,19 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
     flushRef.current = flush;
   });
   // A slider change still inside the debounce window is saved, not dropped, on unmount.
-  useEffect(() => () => flushRef.current(), []);
+  const barrier = control?.barrier;
+  useEffect(() => {
+    const drain = () => flushRef.current();
+    if (barrier) barrier.flush = drain;
+    return () => {
+      drain();
+      if (barrier?.flush === drain) delete barrier.flush;
+    };
+  }, [barrier]);
 
   const shown = draft ?? optimistic ?? saved;
   const selectedOption = catalog.find((model) => model.id === shown.model);
-  const selectedModel = selectedOption ?? bridgeCollapsedModelCapabilities(shown.model, catalog, saved);
+  const selectedModel = selectedOption ?? bridgeCollapsedModelCapabilities(shown.model, catalog, scope);
   const efforts = bridgeModelEfforts(selectedModel);
   const stops = ["", ...efforts];
   const effortIndex = Math.max(0, stops.indexOf(effortForModel(shown.effort, efforts)));
@@ -243,14 +249,16 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
   const setView = (next: View) => {
     sliderFocusPendingRef.current = false;
     setViewChanged(true);
+    if (next === "main") setTarget(null);
     setViewState(next);
   };
   const onOpenChange = (next: boolean) => {
     if (next) {
       const current = optimistic ?? saved;
-      setBaseline({ model: current.model, effort: current.effort, serviceTier: current.serviceTier });
+      setBaseline({ ...current });
     } else flush();
     sliderFocusPendingRef.current = false;
+    setTarget(null);
     setViewState("main");
     setViewChanged(false);
     setOpen(next);
@@ -261,16 +269,16 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
     timerRef.current = window.setTimeout(flush, MAIN_AGENT_EFFORT_SAVE_DELAY);
   };
   const chooseModel = (model: BridgeCatalogModel) => {
-    if (model.id !== shown.model) {
+    if (model.id !== shown.model || shown.inherit) {
       commit({
         model: model.id, effort: effortForModel(shown.effort, bridgeModelEfforts(model)),
-        serviceTier: serviceTierForModel(shown.serviceTier, model),
+        serviceTier: provider === "codex" ? serviceTierForModel(shown.serviceTier, model) : "standard",
       });
     }
     setView("main");
   };
   // Fast needs a model that offers it; a fast setting the model lacks can still be turned off.
-  const fastAvailable = bridgeModelHasFastTier(selectedModel);
+  const fastAvailable = provider === "codex" && bridgeModelHasFastTier(selectedModel);
   const fastEnabled = fastAvailable || fastOn;
   const toggleFast = () => {
     if (!fastEnabled) return;
@@ -331,6 +339,16 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
 
   const mainView = (
     <div className={cn("flex flex-col gap-4", mobile ? "px-4 pb-5 pt-2" : "p-4")} data-testid="main-agent-model-main-view">
+      <div role="group" aria-label="Harness" className="flex items-center gap-2">
+        <span className="mr-auto text-xs font-medium text-muted-foreground">Harness</span>
+        {["Codex", "Claude"].map(label => {
+          const name = label.toLowerCase();
+          return <Button key={name} type="button" size="sm" variant={provider === name ? "secondary" : "ghost"}
+            aria-pressed={provider === name} onClick={() => { setTarget(name); setView("models"); }}>
+            {provider === name && <Check className="size-3" aria-hidden />}{label}
+          </Button>;
+        })}
+      </div>
       <div className="flex items-center gap-2">
         <button type="button" aria-label="Fast mode" aria-pressed={fastOn} aria-disabled={!fastEnabled} title={fastTitle}
           onClick={toggleFast} data-testid="main-agent-model-fast" data-slot={mobile ? undefined : "icon-button"}
@@ -362,12 +380,14 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
       {modelMissing ? (
         <p role="alert" className="text-center text-xs text-destructive">This model isn't offered on this host anymore. Choose another.</p>
       ) : null}
+      <Button type="button" variant="ghost" size="sm" disabled={saving || !control?.selection}
+        onClick={() => commit({ ...readMainAgentModelScope(defaults), inherit: true })}>Use main defaults</Button>
       <p data-testid="main-agent-model-hint" className="text-center text-xs text-muted-foreground">{HELPER_TEXT}</p>
       <span role="status" className="sr-only">{saving ? "Saving…" : ""}</span>
     </div>
   );
 
-  const groups = groupBridgeCatalog(catalog, saved);
+  const groups = groupBridgeCatalog(catalog, scope);
   const tabStopId = selectedOption?.id ?? catalog[0]?.id;
   const modelView = (
     <div className="flex min-h-0 flex-col" data-testid="main-agent-model-models-view">
@@ -376,7 +396,7 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
           className={cn(ICON_BUTTON_CLASS, iconBox)} data-slot={mobile ? undefined : "icon-button"}>
           <ChevronLeft className="size-4" aria-hidden />
         </button>
-        <span id={`${idBase}-models`} className="min-w-0 flex-1 text-center text-sm font-semibold">Model</span>
+        <span id={`${idBase}-models`} className="min-w-0 flex-1 text-center text-sm font-semibold">{provider === "claude" ? "Claude" : "Codex"} · Model</span>
         <span className={cn("shrink-0", iconBox)} aria-hidden />
       </div>
       <div ref={listRef} role="listbox" aria-labelledby={`${idBase}-models`} onKeyDown={onListKeyDown}
@@ -397,7 +417,7 @@ export function MainAgentModelPicker({ agent, companyId, mobile = false }: Props
                   tabIndex={model.id === tabStopId ? 0 : -1} onClick={() => chooseModel(model)}
                   className={cn("flex w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none",
                     mobile ? "min-h-11" : "h-9", selected && "font-medium")}>
-                  <span className="min-w-0 flex-1 truncate">{bridgeModelDisplayName(model.id, catalog, saved)}</span>
+                  <span className="min-w-0 flex-1 truncate">{bridgeModelDisplayName(model.id, catalog, scope)}</span>
                   {selected ? <Check className="main-agent-model-accent size-4 shrink-0" aria-hidden /> : null}
                 </button>
               );

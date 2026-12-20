@@ -1,3 +1,4 @@
+import { chatModelWrite, draftModelWrite } from "../services/chat-model.js";
 import { completeIssueExternalWaitSchema, registerIssueExternalWaitSchema } from "@paperclipai/shared";
 import {
   taskBrowserControlResultSchema, taskBrowserControlSchema, taskBrowserHolderSchema, taskBrowserOpenSchema,
@@ -4749,10 +4750,21 @@ for (const path of ["/api/companies/{companyId}/chats/{agentRef}", "/api/compani
     method: "post", path, tags: ["issues"],
     summary: "Open or adopt the board user's agent Chat slot",
     description: "Creates or adopts a personal agent Chat. A project main uses only its configured project conversation. Bridge mains can open secondary slots up to heartbeat.maxConcurrentRuns per person; Chat 1 can always be established. Opening a Chat starts no agent turn. Returns a conflict when a secondary slot exceeds the runtime limit or a retained conversation belongs to another project.",
-    request: { params },
+    request: { params, body: { required: false, content: { "application/json": { schema: draftModelWrite.partial() } } } },
     responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict },
   });
 }
+
+registry.registerPath({
+  method: "patch",
+  path: "/api/companies/{companyId}/chats/{agentRef}/{slot}/model",
+  tags: ["issues"],
+  summary: "Choose a personal Bridge main Chat model for future turns",
+  description: "Requires the conversation owner and agent configuration access. Use the main UUID and the current issue UUID and revision. A null selection restores inheritance.",
+  request: { params: z.object({ companyId: z.string(), agentRef: z.string().uuid(), slot: z.string() }),
+    body: { required: true, content: { "application/json": { schema: chatModelWrite } } } },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden, 404: r.notFound, 409: r.conflict, 422: { description: "Unavailable model or options" } },
+});
 
 registry.registerPath({
   method: "post",
