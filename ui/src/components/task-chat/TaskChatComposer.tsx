@@ -1,9 +1,11 @@
+import { useChatAgent, ChatModelContext } from "./chat-model";
 import type { AttachmentUploadOptions } from "@/api/issues";
 import { createUuid } from "@/lib/uuid";
 import { useCurrentAccountGuard } from "@/hooks/useAccountBoundMutation";
 import { ComposerFileDropTarget } from "./ComposerFileDropTarget";
 import { AgentAvatar } from "../AgentAvatar";
 import {
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -641,9 +643,11 @@ export function TaskChatComposer({
   );
   const assigneeValue = creation || conversationMode ? currentAssigneeValue : pendingAssignee ?? suggestedAssigneeValue ?? currentAssigneeValue;
   const showConversationModel = coordinator && conversationMode && supportsComposerModel(modelAgents?.get(assigneeValue.slice(6)));
-  // Main-agent chats edit the Bridge agent's saved model/effort instead of per-message run settings.
+  // Use the same Chat selection for the model pill and Native plan guidance.
   const conversationAgent = conversationMode && !creation ? modelAgents?.get(assigneeValue.slice(6)) : undefined;
-  const mainAgentModelAgent = isBridgeMainAgent(conversationAgent) ? conversationAgent : undefined;
+  const control = useContext(ChatModelContext);
+  const effectiveAgent = useChatAgent(conversationAgent);
+  const mainAgentModelAgent = isBridgeMainAgent(effectiveAgent) ? effectiveAgent : undefined;
   // Main-agent chats also offer the harness's own plan mode (Codex: with a tooltip about older Bridges).
   const nativePlan = mainAgentModelAgent ? mainAgentNativePlan(mainAgentModelAgent) : undefined;
   // `/plan` selects Native plan wherever the composer offers it (main-agent chats only).
@@ -1600,7 +1604,7 @@ export function TaskChatComposer({
             <div className={cn("ml-auto flex min-w-0 max-w-full items-center gap-2", mobile && !queuedEdit && "flex-1 justify-end")}>
 
             {mainAgentModelAgent && !queuedEdit && companyId ? (
-              <MainAgentModelPicker agent={mainAgentModelAgent} companyId={companyId} mobile={mobile} />
+              <MainAgentModelPicker key={control?.key} agent={mainAgentModelAgent} defaults={conversationAgent?.adapterConfig} companyId={companyId} mobile={mobile} />
             ) : null}
 
             {(showAssignee || showConversationModel) && !queuedEdit && companyId && modelAgents ? (

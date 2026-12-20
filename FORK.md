@@ -1,5 +1,11 @@
 # Paperclip fork
 
+HOM-1710 keeps Bridge main Harness, model, effort and Fast personal to a Chat.
+Only the owner with main configuration access may write the Chat revision.
+Pin each turn and preserve source-run interaction routing. Pair with CC Pocket
+`9228f165d` for fresh handoff on provider return. See `docs/agents/main-agents.md`
+and `docs/api/issues.md`.
+
 HOM-458 (michael/main-context-compact): server-owned idle context-maintenance policy
 for ccpocket_bridge main Chats, default 150K / 0 off. Requires the paired CC Pocket
 adapter/Bridge commit. No migration, deployment or restart; see docs/agents/session-bridge.md.

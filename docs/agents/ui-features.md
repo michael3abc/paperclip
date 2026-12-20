@@ -315,15 +315,14 @@ expose adapter configs, credentials or transcripts, fetch each card separately, 
 In-progress tasks stay above the rest of that list in every sort order (Owner 2026-11-30, HOM-411).
 
 Project main-agent chats (`ccpocket_bridge` with `adapterConfig.role === "main"`) show a quiet
-`Effort · Model` pill on the right of the composer (`MainAgentModelPicker`). It edits the agent's saved
-`model`/`effort`, not per-message run settings: read `GET /agents/:id/configuration`, refuse if the
-viewed model, effort, host or executor changed, then `PATCH /agents/:id` with only those two keys
-(server merge) and `expectedConfigurationRevision`. Models come from the company-scoped Bridge
-catalog for the agent's own host and executor, in Bridge order with qualified IDs; efforts come from
-the selected model's `efforts` metadata, with no slider when it reports none. Editing is gated in the
-UI by the viewer's default `agents:configure` role (local board, instance admin, owner, admin,
-operator, member); others see the same pill read-only, and the server's `agent_config:update` check
-stays authoritative. A saved change applies from the next turn in the same native session.
+`Effort · Model` pill on the right of the composer (`MainAgentModelPicker`). The Harness row opens the saved host’s
+Codex or Claude catalog. Back cancels browsing. Choosing a model saves the qualified ID,
+effort and tier together for this Chat’s next new turn. The Native plan hint follows the
+effective provider. Revert restores the selection or inheritance from panel open.
+Use main defaults restores dynamic inheritance. A draft stays local until the first
+send or upload. Sends drain the slider debounce and wait for pending writes.
+The viewer needs configuration access and ownership of the Chat. The server enforces
+`agent_config:update` and the Chat revision. See `docs/api/issues.md` (HOM-1710).
 All copy is English. The popover (a bottom sheet on mobile) has two views: the main view shows the
 effort label, the model name linking to the model view, a revert-to-opened-setting button and one
 discrete pill slider without tick labels (Default, Low, Medium, High, Extra high, Max, limited to the
@@ -334,8 +333,7 @@ at a time and a failure reverts with a toast. Display names use a human catalog 
 humanized ID (`claude-fable-5-1[1m]` -> "Claude Fable 5.1 · 1M", `compass-opus5.5` -> "Opus 5.5");
 the stored ID never changes.
 The main view's top-left lightning button (`Zap`, `aria-pressed`, label "Fast mode") toggles Codex
-fast mode, saved as `adapterConfig.serviceTier` `"fast"`/`"standard"` with the same revision-checked
-save (the PATCH adds `serviceTier` only when it changes, and a tier changed elsewhere is a conflict).
+fast mode, saved as `selection.serviceTier` with the same revision-checked write.
 It is enabled only when the selected model's catalog `serviceTiers` include `"fast"` (route families
 report their subscription model's tiers); otherwise it is muted with the tooltip "This model has no
 fast tier", though a saved fast setting can still be turned off. Picking a model without fast saves

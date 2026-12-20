@@ -1,11 +1,10 @@
 import type { Agent } from "@paperclipai/shared";
-import { agentsApi, type AdapterModel } from "@/api/agents";
+import type { AdapterModel } from "@/api/agents";
 import type { CurrentBoardAccess } from "@/api/access";
 
 /**
  * Project main agents are CC Pocket Bridge agents with `adapterConfig.role === "main"`.
- * Their chat composer edits the agent's saved model/effort and Codex fast mode; the Bridge applies it on the
- * next turn of the same native session.
+ * Chat selection is scoped to the conversation and applies to its next new turn.
  */
 export const BRIDGE_ADAPTER_TYPE = "ccpocket_bridge";
 export const MAIN_AGENT_MODEL_CATALOG_STALE_TIME = 60_000;
@@ -19,6 +18,7 @@ export type MainAgentServiceTier = "standard" | "fast";
 export interface MainAgentModelSelection {
   /** Qualified Bridge model ID (`<host>/<provider>/<model>`), stored verbatim. */
   model: string;
+  inherit?: boolean;
   /** Empty string means the model's own default effort. */
   effort: string;
   serviceTier: MainAgentServiceTier;
@@ -46,17 +46,19 @@ function configString(config: Record<string, unknown> | null | undefined, key: s
 }
 
 export function readMainAgentModelScope(config: Record<string, unknown> | null | undefined): MainAgentModelScope {
+  const model = configString(config, "model");
+  const parts = model.split("/");
   return {
     hostId: configString(config, "hostId"),
-    provider: configString(config, "provider") || "codex",
-    model: configString(config, "model"),
+    provider: configString(config, "provider") || (parts.length >= 3 && parts[1] === "claude" ? "claude" : "codex"),
+    model,
     effort: configString(config, "effort"),
     serviceTier: configString(config, "serviceTier") === "fast" ? "fast" : "standard",
   };
 }
 
 export function sameSelection(a: MainAgentModelSelection, b: MainAgentModelSelection): boolean {
-  return a.model === b.model && a.effort === b.effort && a.serviceTier === b.serviceTier;
+  return !!a.inherit === !!b.inherit && a.model === b.model && a.effort === b.effort && a.serviceTier === b.serviceTier;
 }
 
 /**
@@ -305,38 +307,4 @@ export function canEditAgentConfiguration(access: CurrentBoardAccess | null | un
   if (access.source === "local_implicit" || access.isInstanceAdmin) return true;
   const membership = access.memberships?.find((item) => item.companyId === companyId && item.status === "active");
   return ["owner", "admin", "operator", "member"].includes(membership?.membershipRole ?? "");
-}
-
-export class MainAgentModelConflictError extends Error {
-  constructor() {
-    super("This agent's model settings changed elsewhere. The current settings were reloaded; choose again.");
-    this.name = "MainAgentModelConflictError";
-  }
-}
-
-/**
- * Save through the Agent settings update path: read the current configuration revision,
- * confirm the viewer saw the saved model/effort/service tier, then PATCH only `model` and
- * `effort` (server-side merge) bound to that revision, plus `serviceTier` when it changes.
- * Redacted values are never sent back.
- */
-export async function saveMainAgentModel(input: {
-  agentId: string;
-  companyId: string;
-  saved: MainAgentModelScope;
-  next: MainAgentModelSelection;
-}) {
-  const current = await agentsApi.getConfiguration(input.agentId, input.companyId);
-  const currentScope = readMainAgentModelScope(current.adapterConfig);
-  if (currentScope.hostId !== input.saved.hostId || currentScope.provider !== input.saved.provider
-    || !sameSelection(currentScope, input.saved)) {
-    throw new MainAgentModelConflictError();
-  }
-  return agentsApi.update(input.agentId, {
-    adapterConfig: {
-      model: input.next.model, effort: input.next.effort,
-      ...(input.next.serviceTier !== currentScope.serviceTier ? { serviceTier: input.next.serviceTier } : {}),
-    },
-    expectedConfigurationRevision: current.configurationRevision,
-  }, input.companyId);
 }

@@ -1,3 +1,5 @@
+import { isMultiChatAgent } from "@paperclipai/shared";
+import { defaultChatModel, readChatModel } from "./chat-model.js";
 import { commentNotSuperseded } from "../lib/issue-comment-input.js";
 import { sessionBridgeChatBinding } from "./session-bridge-chat.js";
 import { RESPONSIBILITIES_OFF_GUIDANCE } from "./responsibilities-disabled.js";
@@ -223,6 +225,25 @@ export async function prepareConversationTurn(
       throw new Error(
         "Conversation session changed; this older turn cannot resume",
       );
+    }
+    // Pin the turn while holding the conversation lock. Never accept a model from a wake payload.
+    delete context.chatTurnModel;
+    if (issue.conversationAgentId === run.agentId) {
+      const [main] = await tx.select({ adapterType: agents.adapterType, adapterConfig: agents.adapterConfig })
+        .from(agents).where(and(eq(agents.companyId, run.companyId), eq(agents.id, run.agentId)));
+      if (main && isMultiChatAgent(main)) {
+        let chosen = readChatModel(issue.assigneeAdapterOverrides)?.selection ?? defaultChatModel(main.adapterConfig);
+        if (typeof context.interactionId === "string") {
+          const [source] = await tx.select({ snapshot: heartbeatRuns.contextSnapshot }).from(issueThreadInteractions)
+            .innerJoin(heartbeatRuns, eq(heartbeatRuns.id, issueThreadInteractions.sourceRunId))
+            .where(and(eq(issueThreadInteractions.id, context.interactionId), eq(issueThreadInteractions.issueId, issueId),
+              eq(issueThreadInteractions.companyId, run.companyId), eq(heartbeatRuns.companyId, run.companyId),
+              eq(heartbeatRuns.agentId, run.agentId), sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issueId}`,
+              sql`${heartbeatRuns.contextSnapshot}->>'conversationSessionGeneration' = ${String(generation)}`));
+          if (source) chosen = source.snapshot?.chatTurnModel as typeof chosen ?? defaultChatModel(main.adapterConfig);
+        }
+        context.chatTurnModel = chosen;
+      }
     }
     // Compaction maintains this session; it is not a new conversation turn.
     // Keep the parked state and unanswered interactions while carrying the

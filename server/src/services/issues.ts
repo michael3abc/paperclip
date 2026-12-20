@@ -11157,15 +11157,19 @@ export function issueService(db: Db) {
             eq(issues.conversationAgentId, issueData.conversationAgentId), eq(issues.conversationUserId, issueData.conversationUserId)));
           const existing = conversations.find(chat => chat.conversationSlot === slot);
           if (existing) {
+            if (issueData.assigneeAdapterOverrides?.chatModel) throw conflict("A Chat already occupies this slot");
             const adopted = existing.scope === "chat" ? existing : (await tx.update(issues)
               .set({ scope: "chat", updatedAt: new Date() }).where(eq(issues.id, existing.id)).returning())[0]!;
             const [enriched] = await withIssueLabels(tx, [adopted]);
             const [withRelations] = await withIssueRelationSummaries(companyId, [enriched], tx);
             return withRelations;
           }
-          const [chatAgent] = await tx.select().from(agents).where(and(eq(agents.companyId, companyId), eq(agents.id, issueData.conversationAgentId)));
+          const [chatAgent] = await tx.select().from(agents).where(and(eq(agents.companyId, companyId), eq(agents.id, issueData.conversationAgentId))).for("share");
           if (!chatAgent) throw notFound("Conversation agent not found");
           if (slot > 1 && !isMultiChatAgent(chatAgent)) throw conflict("Only Bridge main agents support multiple Chats");
+          const initial = issueData.assigneeAdapterOverrides?.chatModel as { selection?: { model: string; provider: string } } | undefined;
+          if (initial && (!isMultiChatAgent(chatAgent) || !initial.selection?.model.startsWith(
+            chatAgent.adapterConfig.hostId + "/" + initial.selection.provider + "/"))) throw conflict("Main host changed");
           const limit = agentChatSlotLimit(chatAgent);
           // Chat 1 is the permanent default (proactive messages, onboarding, old links), so the cap never blocks it.
           if (slot > 1 && (slot > limit || conversations.length >= limit)) throw conflict(`Chat limit is ${limit}. Change 同時執行數 in the agent's Harness / Runtime settings.`);
@@ -12250,6 +12254,11 @@ export function issueService(db: Db) {
         await assertExecutionTaskParent(dbOrTx, existing.companyId, data.parentId);
       }
       if (existing.conversationAgentId) {
+        if (data.assigneeAdapterOverrides !== undefined) {
+          const [owner] = await dbOrTx.select({ adapterType: agents.adapterType, adapterConfig: agents.adapterConfig })
+            .from(agents).where(and(eq(agents.companyId, existing.companyId), eq(agents.id, existing.conversationAgentId)));
+          if (owner && isMultiChatAgent(owner)) throw unprocessable("Use the Chat model endpoint for Bridge main conversations");
+        }
         if (data.scope !== undefined && data.scope !== "chat") {
           throw unprocessable("Conversation issues must keep scope 'chat'");
         }

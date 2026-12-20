@@ -1,3 +1,4 @@
+import { chatTurnConfig } from "./chat-model.js";
 import { maybePostWorkerTaskStalledNotice } from "./recovery/worker-task-stalled-notice.js";
 import { cancelledRunRejectsAutomaticRetry } from "./automatic-retry-authority.js";
 import { prepareBridgeWorkerRoute } from "./heartbeat/bridge-worker-routing.js";
@@ -2342,6 +2343,9 @@ export function heartbeatService(
       }
       const preparedConversation = await timePreparation("conversation", () => prepareConversationTurn(db, run));
       run = { ...run, contextSnapshot: preparedConversation.context };
+      if (preparedConversation.conversation && isMainAgent(agent)) {
+        agent = { ...agent, adapterConfig: chatTurnConfig(agent.adapterConfig, run.contextSnapshot?.chatTurnModel) };
+      }
       if (preparedConversation.reset) {
         const contextSnapshot = { ...preparedConversation.context, conversationReset: true };
         await setRunStatus(run.id, "succeeded", { finishedAt: new Date(), contextSnapshot, resultJson: { conversationReset: true }, issueCommentStatus: "not_applicable" });
@@ -2594,6 +2598,12 @@ export function heartbeatService(
               : expanded.aiConnection ? { aiConnection: expanded.aiConnection as NonNullable<typeof issueAssigneeOverrides>["aiConnection"] } : {}),
           };
         }
+      }
+      // Legacy issue model fields must not override the admitted Chat turn or its saved host.
+      if (preparedConversation.conversation && isMainAgent(agent) && issueAssigneeOverrides?.adapterConfig) {
+        const unrelated = { ...issueAssigneeOverrides.adapterConfig };
+        for (const key of ["model", "hostId", "provider", "effort", "serviceTier", "contextWindow"]) delete unrelated[key];
+        issueAssigneeOverrides = { ...issueAssigneeOverrides, adapterConfig: Object.keys(unrelated).length ? unrelated : null };
       }
       const experimentalInstanceSettings =
         await timePreparation("instance_settings", () => instanceSettings.getExperimental());
