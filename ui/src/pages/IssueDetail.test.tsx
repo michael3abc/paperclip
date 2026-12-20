@@ -2211,6 +2211,54 @@ describe("IssueDetail", () => {
     expect(ensureIssue).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { delivery: "steer", mobile: true },
+    { delivery: "interrupt", mobile: false },
+    { delivery: "queue read failure", mobile: false },
+  ])("binds the first Chat 2 send to its saved queue for $delivery", async ({ delivery, mobile }) => {
+    mockSidebarState.isMobile = mobile;
+    const agent = createAgent();
+    const chat = createIssue({ id: "saved-chat-2", conversationAgentId: agent.id, conversationSlot: 2, conversationUserId: "user-1" });
+    const ensureIssue = vi.fn().mockResolvedValue(chat);
+    const comment = createIssueComment({ issueId: chat.id, body: "First message" });
+    mockIssuesApi.addComment.mockClear().mockResolvedValue(comment);
+    mockIssuesApi.getQueuedComments.mockClear().mockImplementation(async (id: string) => {
+      if (id !== chat.id) throw new Error("Issue not found");
+      if (delivery === "queue read failure") throw new Error("Queue unavailable");
+      return createQueuedCommentQueue({
+        issueId: id, entries: [{ comment, position: 0, canEdit: true, canDiscard: true }],
+        ...(delivery === "steer"
+          ? { chatDeliveryMode: "steer" as const }
+          : { state: "queued" as const, targetRunId: null, preemptibleRunId: "own-task" }),
+      });
+    });
+    const empty = createQueuedCommentQueue({ issueId: chat.id, entries: [], queueId: null, state: null });
+    mockIssuesApi.steerQueuedComment.mockClear().mockResolvedValue(empty);
+    await act(async () => renderIssueView(<TaskDetailSurface conversation={{ agent, slot: 2, issue: null, ensureIssue }} />));
+    await flushReact();
+    const props = mockIssueChatThreadRender.mock.calls.at(-1)?.[0] as { onAdd: (body: string) => Promise<void> };
+    await act(async () => props.onAdd(comment.body));
+    expect(ensureIssue).toHaveBeenCalledOnce();
+    expect(mockIssuesApi.addComment).toHaveBeenCalledOnce();
+    expect(mockIssuesApi.addComment.mock.calls[0]?.[0]).toBe(chat.id);
+    expect(mockIssuesApi.getQueuedComments.mock.calls.map(([id]) => id)).toEqual(
+      delivery === "interrupt" ? [chat.id, chat.id] : [chat.id],
+    );
+    if (delivery === "queue read failure") {
+      expect(mockPushToast).toHaveBeenCalledWith(expect.objectContaining({ tone: "error", body: expect.stringContaining("Queue unavailable") }));
+      expect(mockIssuesApi.steerQueuedComment).not.toHaveBeenCalled();
+      expect(mockIssuesApi.interruptQueuedComments).not.toHaveBeenCalled();
+      return;
+    }
+    expect(mockPushToast).not.toHaveBeenCalledWith(expect.objectContaining({ tone: "error" }));
+    if (delivery === "steer") {
+      expect(mockIssuesApi.steerQueuedComment).toHaveBeenCalledWith(chat.id, comment.id, expect.objectContaining({ targetRunId: "run-active-1" }));
+      expect(queryClient.getQueryData(queryKeys.issues.queuedComments(chat.id))).toEqual(empty);
+    } else {
+      expect(mockIssuesApi.interruptQueuedComments).toHaveBeenCalledWith(chat.id, expect.objectContaining({ targetRunId: "own-task" }));
+    }
+  });
+
   it("retries the chosen initial chat mode after creation succeeded but mode persistence failed", async () => {
     mockIssuesApi.addComment.mockClear();
     mockIssuesApi.update.mockClear();
