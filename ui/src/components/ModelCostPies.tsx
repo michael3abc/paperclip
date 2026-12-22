@@ -14,6 +14,7 @@ import {
   splitModelCosts,
   splitModelTokens,
   type ModelCostPeriod,
+  type ModelCostSplit,
   type ModelCostWhole,
   type ModelTokenWhole,
 } from "../lib/model-cost-split";
@@ -106,10 +107,16 @@ function SharePie({ slices, empty, valueLabel, ariaLabel }: { slices: PieSlice[]
   );
 }
 
-export function ModelCostPie({ whole, valueLabel, ariaLabel }: { whole: ModelCostWhole; valueLabel: string; ariaLabel: string }) {
+function formatTrialCents(cents: number): string {
+  return cents > 0 && cents < 0.5 ? "<$0.01" : formatCents(cents);
+}
+
+export function ModelCostPie({ whole, valueLabel, ariaLabel, formatAmount = formatCents }: {
+  whole: ModelCostWhole; valueLabel: string; ariaLabel: string; formatAmount?: (cents: number) => string;
+}) {
   return (
     <SharePie
-      slices={whole.slices.map((slice) => ({ ...slice, amount: formatCents(slice.cents) }))}
+      slices={whole.slices.map((slice) => ({ ...slice, amount: formatAmount(slice.cents) }))}
       empty="No priced usage in this period"
       valueLabel={valueLabel}
       ariaLabel={ariaLabel}
@@ -128,7 +135,9 @@ export function ModelTokenPie({ whole, ariaLabel }: { whole: ModelTokenWhole; ar
   );
 }
 
-function UnpricedNote({ whole, kind }: { whole: ModelCostWhole; kind: "subscription" | "compass" }) {
+export function UnpricedNote({ whole, kind, showingTrial = false }: {
+  whole: ModelCostWhole; kind: "subscription" | "compass"; showingTrial?: boolean;
+}) {
   if (whole.unpriced.length === 0) return null;
   const parts = whole.unpriced.map((item) =>
     kind === "subscription"
@@ -137,9 +146,68 @@ function UnpricedNote({ whole, kind }: { whole: ModelCostWhole; kind: "subscript
   );
   return (
     <p className="text-(length:--text-nano) text-muted-foreground">
-      {kind === "subscription" ? "Unpriced usage, excluded from estimate: " : "Unpriced runs, not in total: "}
+      {kind === "subscription" ? "Unpriced usage, excluded from estimate: "
+        : showingTrial ? "Unpriced runs in records: " : "Unpriced runs, not in total: "}
       {parts.join(" · ")}
     </p>
+  );
+}
+
+function recordedCompassTotal(whole: ModelCostWhole): string {
+  return whole.slices.length === 0 && whole.unpriced.length > 0 ? "Unpriced" : formatCents(whole.totalCents);
+}
+
+function CompassCostSection({ compass, compassTrial }: Pick<ModelCostSplit, "compass" | "compassTrial">) {
+  const [preferTrial, setPreferTrial] = useState(true);
+  const trial = preferTrial ? compassTrial : null;
+
+  return (
+    <section className="min-w-0 space-y-2">
+      <div className="flex items-baseline justify-between gap-2">
+        <h4 className="text-xs font-medium">Compass</h4>
+        <span className="text-sm font-semibold tabular-nums">
+          {trial ? formatTrialCents(trial.whole.totalCents) : recordedCompassTotal(compass)}
+        </span>
+      </div>
+      {compassTrial && (
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Compass cost view">
+          <Button variant={trial ? "secondary" : "ghost"} size="xs" aria-pressed={!!trial} onClick={() => setPreferTrial(true)}>
+            With Astra estimate
+          </Button>
+          <Button variant={trial ? "ghost" : "secondary"} size="xs" aria-pressed={!trial} onClick={() => setPreferTrial(false)}>
+            Recorded
+          </Button>
+        </div>
+      )}
+      <p className="text-(length:--text-nano) text-muted-foreground">
+        {trial ? <>Recorded Compass total <span className="tabular-nums">{recordedCompassTotal(compass)}</span> plus Astra standard-price estimate</>
+          : "Estimated spend at list price"}
+      </p>
+      <ModelCostPie
+        whole={trial?.whole ?? compass}
+        valueLabel={trial ? "Compass with Astra standard-price estimate" : "Compass estimate"}
+        ariaLabel={trial ? "Compass cost by model with Astra standard-price estimate" : "Compass cost by model"}
+        formatAmount={trial ? formatTrialCents : formatCents}
+      />
+      {trial && (
+        <div className="text-xs">
+          <p className="flex flex-wrap gap-x-2">
+            <span>GPT-6.3 Astra standard-price estimate</span>
+            <span className="whitespace-nowrap font-medium tabular-nums">{formatTrialCents(trial.astraCents)} ({percent(trial.astraShare)})</span>
+          </p>
+          <p className="text-(length:--text-nano) text-muted-foreground">
+            Standard short-context rates in USD. Cache writes use ordinary input rates.
+            {trial.legacyEvents > 0 && (
+              <> Standard rates assumed for {trial.legacyEvents} unpriced {trial.legacyEvents === 1 ? "run" : "runs"}. Actual tiers are unknown.</>
+            )}
+            {trial.subsetEvents > 0 && <> {trial.subsetEvents} eligible unpriced {trial.subsetEvents === 1 ? "run" : "runs"} included.</>}
+            {trial.uncoveredEvents > 0 && <> {trial.uncoveredEvents} unpriced Astra {trial.uncoveredEvents === 1 ? "run" : "runs"} outside estimate.</>}
+            {" "}Other unpriced usage stays outside the total.
+          </p>
+        </div>
+      )}
+      <UnpricedNote whole={compass} kind="compass" showingTrial={!!trial} />
+    </section>
   );
 }
 
@@ -271,15 +339,7 @@ export function ModelCostPies({ companyId }: { companyId: string }) {
         <ModelTokenPie whole={tokens.subscription} ariaLabel="Subscription tokens by model" />
       </section>
       </> : <>
-      <section className="space-y-2">
-        <div className="flex items-baseline justify-between gap-2">
-          <h4 className="text-xs font-medium">Compass</h4>
-          <span className="text-sm font-semibold tabular-nums">{formatCents(split.compass.totalCents)}</span>
-        </div>
-        <p className="text-(length:--text-nano) text-muted-foreground">Estimated spend at list price</p>
-        <ModelCostPie whole={split.compass} valueLabel="Compass estimate" ariaLabel="Compass cost by model" />
-        <UnpricedNote whole={split.compass} kind="compass" />
-      </section>
+      <CompassCostSection key={JSON.stringify([companyId, period, from])} compass={split.compass} compassTrial={split.compassTrial} />
       <section className="space-y-2">
         <div className="flex items-baseline justify-between gap-2">
           <h4 className="text-xs font-medium">Subscription</h4>

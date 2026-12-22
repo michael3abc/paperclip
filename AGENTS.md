@@ -313,6 +313,12 @@ include routine agent IDs and the dashboard routine filter; see `doc/PRODUCT.md`
 
 ## 9. UI Expectations
 
+HOM-1808 keeps the Compass Astra 6.3 standard-price estimate in an alternate
+display total and preserves the recorded chart. Use a validated by-provider
+subset when present. Only a fully unpriced legacy row with zero recorded and
+exact cost may use aggregate tokens under an explicit standard-tier assumption.
+See `docs/guides/board-operator/costs-and-budgets.md`.
+
 The Bridge main Chat model picker refreshes expired catalogs on open. Exact options
 take precedence. Hidden Codex selectors use only complete `collapsedMembers` records
 that match their saved qualified ID and the current host and provider. Effort and tier

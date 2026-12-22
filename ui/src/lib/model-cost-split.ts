@@ -25,12 +25,14 @@ interface Family {
   label: string;
 }
 
+const ASTRA_63_FAMILY = { key: "gpt-6.3-astra", label: "GPT-6.3 Astra" };
+
 const FAMILIES: ReadonlyArray<{ test: RegExp } & Family> = [
   { test: /opus/i, key: "opus", label: "Opus 5.5" },
   { test: /sonnet/i, key: "sonnet", label: "Sonnet 5.5" },
   { test: /haiku/i, key: "haiku", label: "Haiku 4.5" },
   { test: /^(?:fable|claude-fable-5-2|compass-fable5\.2)(?:\[1m\])?$/i, key: "fable-5.2", label: "Fable 5.2" },
-  { test: /(^|[-/])(gpt-)?6\.3-astra$/i, key: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
+  { test: /(^|[-/])(gpt-)?6\.3-astra$/i, ...ASTRA_63_FAMILY },
   { test: /(^|[-/])(gpt-)?6\.2-astra$/i, key: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
   { test: /(^|[-/])(gpt-)?6\.2-sol$/i, key: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
   { test: /(^|[-/])(gpt-)?6-astra$/i, key: "gpt-6-astra", label: "GPT-6 Astra" },
@@ -121,12 +123,55 @@ export function modelColorVar(key: string): string {
   return slot ? `var(--chart-series-${slot})` : "var(--chart-series-other)";
 }
 
-export function listPriceCents(rates: Rates, row: Pick<CostByProviderModel, "inputTokens" | "cachedInputTokens" | "outputTokens">): number {
+type TokenCounts = Pick<CostByProviderModel, "inputTokens" | "cachedInputTokens" | "outputTokens">;
+
+export function listPriceCents(rates: Rates, row: TokenCounts): number {
   // The API's inputTokens excludes cache reads for every provider. Each input
   // category is priced once; do not subtract cachedInputTokens a second time.
   const usd =
     (row.inputTokens * rates[0] + row.cachedInputTokens * rates[1] + row.outputTokens * rates[2]) / 1_000_000;
   return usd * 100;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function hasTokenCounts(value: unknown): value is TokenCounts {
+  return !!value && typeof value === "object" &&
+    "inputTokens" in value && isCount(value.inputTokens) &&
+    "cachedInputTokens" in value && isCount(value.cachedInputTokens) &&
+    "outputTokens" in value && isCount(value.outputTokens);
+}
+
+function astraTrialUsage(row: CostByProviderModel) {
+  if (row.biller !== "compass" || row.billingType !== "metered_api" ||
+      (row.model !== "compass-6.3-astra" && row.model !== "gpt-6.3-astra")) return null;
+
+  const { eventCount, estimatedEventCount, unpricedEventCount } = row;
+  if (!isCount(eventCount) || !isCount(unpricedEventCount) || unpricedEventCount === 0 ||
+      unpricedEventCount > eventCount || !isCount(estimatedEventCount) ||
+      estimatedEventCount > eventCount - unpricedEventCount || !hasTokenCounts(row)) return null;
+
+  const entirelyUnpriced = unpricedEventCount === eventCount;
+  if (entirelyUnpriced && (row.costCents !== 0 ||
+      typeof row.costCentsExact !== "string" || !/^0(?:\.0+)?$/.test(row.costCentsExact))) return null;
+
+  // Omission identifies the older API. An explicit subset must stand on its own.
+  if (!("referenceUsage" in row)) {
+    const cents = entirelyUnpriced ? listPriceCents(ASTRA_63, row) : 0;
+    return cents > 0 ? { cents, legacyEvents: unpricedEventCount, subsetEvents: 0 } : null;
+  }
+
+  const usage = row.referenceUsage;
+  if (!hasTokenCounts(usage) || !("events" in usage) || !isCount(usage.events) ||
+      usage.events === 0 || usage.events > unpricedEventCount) return null;
+  const allEventsCovered = usage.events === eventCount;
+  for (const key of ["inputTokens", "cachedInputTokens", "outputTokens"] as const) {
+    if (allEventsCovered ? usage[key] !== row[key] : usage[key] > row[key]) return null;
+  }
+  const cents = listPriceCents(ASTRA_63, usage);
+  return cents > 0 ? { cents, legacyEvents: 0, subsetEvents: usage.events } : null;
 }
 
 export interface ModelCostSlice {
@@ -147,6 +192,14 @@ export interface ModelCostWhole {
 
 export interface ModelCostSplit {
   compass: ModelCostWhole;
+  compassTrial: {
+    whole: ModelCostWhole;
+    astraCents: number;
+    astraShare: number;
+    legacyEvents: number;
+    subsetEvents: number;
+    uncoveredEvents: number;
+  } | null;
   subscription: ModelCostWhole;
 }
 
@@ -199,13 +252,21 @@ function topSlices(items: ShareItem[]): { total: number; slices: (ShareItem & { 
   return { total, slices };
 }
 
-function buildWhole(buckets: Map<string, Bucket>): ModelCostWhole {
+function buildCostSlices(buckets: Map<string, Bucket>, astraCents = 0) {
   const { total: totalCents, slices: shared } = topSlices(
     [...buckets.values()]
       .filter((bucket) => bucket.priced)
-      .map((bucket) => ({ key: bucket.key, label: bucket.label, value: bucket.cents, models: [...bucket.models].sort() })),
+      .map((bucket) => ({
+        key: bucket.key, label: bucket.label,
+        value: bucket.cents + (bucket.key === ASTRA_63_FAMILY.key ? astraCents : 0),
+        models: [...bucket.models].sort(),
+      })),
   );
   const slices: ModelCostSlice[] = shared.map(({ value, ...slice }) => ({ ...slice, cents: value }));
+  return { totalCents, slices };
+}
+
+function buildWhole(buckets: Map<string, Bucket>): ModelCostWhole {
   const unpriced = [...buckets.values()]
     .filter((bucket) => bucket.unpricedTokens > 0 || bucket.unpricedEvents > 0)
     .map((bucket) => ({
@@ -217,7 +278,7 @@ function buildWhole(buckets: Map<string, Bucket>): ModelCostWhole {
       events: bucket.unpricedEvents,
     }))
     .sort((a, b) => b.tokens - a.tokens);
-  return { totalCents, slices, unpriced };
+  return { ...buildCostSlices(buckets), unpriced };
 }
 
 function bucketFor(buckets: Map<string, Bucket>, family: Family): Bucket {
@@ -232,6 +293,9 @@ function bucketFor(buckets: Map<string, Bucket>, family: Family): Bucket {
 export function splitModelCosts(rows: readonly CostByProviderModel[]): ModelCostSplit {
   const compass = new Map<string, Bucket>();
   const subscription = new Map<string, Bucket>();
+  let astraCents = 0;
+  let legacyEvents = 0;
+  let subsetEvents = 0;
   for (const row of rows) {
     const tokens = row.inputTokens + row.cachedInputTokens + row.outputTokens;
     const family = modelFamily(row.model);
@@ -253,10 +317,29 @@ export function splitModelCosts(rows: readonly CostByProviderModel[]): ModelCost
       bucket.priced = true;
       bucket.cents += row.costCents;
       bucket.unpricedEvents += row.unpricedEventCount ?? 0;
+      const trialUsage = astraTrialUsage(row);
+      if (trialUsage) {
+        astraCents += trialUsage.cents;
+        legacyEvents += trialUsage.legacyEvents;
+        subsetEvents += trialUsage.subsetEvents;
+      }
       if ((row.unpricedEventCount ?? 0) > 0) bucket.unpricedTokens += tokens;
     }
   }
-  return { compass: buildWhole(compass), subscription: buildWhole(subscription) };
+  const recorded = buildWhole(compass);
+  const trial = astraCents > 0 ? buildCostSlices(compass, astraCents) : null;
+  return {
+    compass: recorded,
+    compassTrial: trial && {
+      whole: { ...trial, unpriced: recorded.unpriced },
+      astraCents,
+      astraShare: astraCents / trial.totalCents,
+      legacyEvents,
+      subsetEvents,
+      uncoveredEvents: (compass.get(ASTRA_63_FAMILY.key)?.unpricedEvents ?? 0) - legacyEvents - subsetEvents,
+    },
+    subscription: buildWhole(subscription),
+  };
 }
 
 export interface ModelTokenSlice {

@@ -1044,7 +1044,11 @@ based on those estimates. They use the model list-price cards for ordinary input
 cache reads and output under standard processing, not the monthly subscription
 fee or a claim that each run was charged. Cache writes are not fully itemized;
 models without a known card remain explicitly unpriced and outside the estimate.
-Compass continues to use its recorded estimated spend.
+The Compass **Recorded** view uses its recorded estimated spend. When eligible
+unpriced Astra 6.3 usage exists, **With Astra estimate** adds a display-only
+standard short-context estimate to the recorded amounts and shows the resulting
+model shares. See [Costs and budgets](../../docs/guides/board-operator/costs-and-budgets.md)
+for the older response requirements and coverage labels.
 
 The Dashboard's Project usage table uses the same selected year/month/week/day
 and company as the model charts. It reads the existing project cost rollup and

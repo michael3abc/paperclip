@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CostByProviderModel } from "@paperclipai/shared";
+import { legacyAstra, legacyCompass, mixedAstra, recordedCompass, subsetAstra, subsetCompass, tinyAstra } from "./compass-astra.test-fixture";
 import { modelColorVar, modelCostPeriodStartIso, modelFamily, OTHER_SLICE_KEY, splitModelCosts, splitModelTokens } from "./model-cost-split";
 
 function row(partial: Partial<CostByProviderModel>): CostByProviderModel {
@@ -41,6 +42,103 @@ describe("modelFamily", () => {
 });
 
 describe("splitModelCosts", () => {
+  it("adds the legacy Astra trial only to the alternate Compass total and shares", () => {
+    const { compass, compassTrial } = splitModelCosts(legacyCompass);
+    expect(compass.totalCents).toBe(437912);
+    expect(compass.unpriced).toMatchObject([{ key: "gpt-6.3-astra", events: 869 }]);
+    expect(compassTrial?.whole.totalCents).toBe(577912);
+    expect(compassTrial?.astraCents).toBe(140000);
+    expect(compassTrial?.astraShare).toBeCloseTo(0.24225, 5);
+    expect(compassTrial?.whole.slices.filter(({ key }) => key === "fable-5.2"))
+      .toMatchObject([{ cents: 35295 }]);
+    expect(splitModelCosts(legacyCompass)).toMatchObject({ compass, compassTrial });
+    expect(splitModelTokens(legacyCompass).compass.totalTokens).toBe(610_000_000);
+  });
+
+  it.each([
+    ["nonzero recorded cents", { ...legacyAstra, costCents: 1 }],
+    ["nonzero exact cents", { ...legacyAstra, costCentsExact: "0.0000001" }],
+    ["missing exact cents", { ...legacyAstra, costCentsExact: undefined }],
+    ["contradictory counts", { ...legacyAstra, eventCount: 868 }],
+    ["estimated events", { ...legacyAstra, estimatedEventCount: 1 }],
+    ["missing estimate count", { ...legacyAstra, estimatedEventCount: undefined }],
+    ["unknown alias", { ...legacyAstra, model: "vendor/gpt-6.3-astra" }],
+    ["case variant", { ...legacyAstra, model: "GPT-6.3-Astra" }],
+    ["missing token count", { ...legacyAstra, outputTokens: undefined }],
+    ["all zero tokens", { ...legacyAstra, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }],
+    ["negative tokens", { ...legacyAstra, inputTokens: -1 }],
+    ["invalid tokens", { ...legacyAstra, inputTokens: NaN }],
+    ["fractional tokens", { ...legacyAstra, inputTokens: 0.5 }],
+    ["subscription", { ...legacyAstra, billingType: "subscription_included" }],
+    ["other biller", { ...legacyAstra, biller: "openai" }],
+    ["other billing type", { ...legacyAstra, billingType: "unknown" }],
+  ] as const)("keeps %s out of the legacy trial", (_, input) => {
+    const item = Object.freeze(input) as CostByProviderModel;
+    const rows = Object.freeze([item]);
+    const result = splitModelCosts(rows);
+    expect(result.compassTrial).toBeNull();
+    expect(splitModelCosts(rows)).toEqual(result);
+  });
+
+  it("preserves the paid amount and unpriced count for a mixed legacy row", () => {
+    const rows = Object.freeze([mixedAstra]);
+    const result = splitModelCosts(rows);
+    expect(result.compassTrial).toBeNull();
+    expect(result.compass).toMatchObject({
+      totalCents: 200, slices: [{ cents: 200 }], unpriced: [{ events: 869 }],
+    });
+    expect(splitModelCosts(rows)).toEqual(result);
+  });
+
+  it("adds only the eligible subset to the trial for a mixed-price response", () => {
+    const { compass, compassTrial } = splitModelCosts(subsetCompass);
+    expect(compass.totalCents).toBe(35495);
+    expect(compass.slices).toMatchObject([{ cents: 35295 }, { cents: 200 }]);
+    expect(compass.unpriced).toMatchObject([{ events: 2 }]);
+    expect(compassTrial).toMatchObject({
+      astraCents: 400, subsetEvents: 1, legacyEvents: 0, uncoveredEvents: 1,
+      whole: { totalCents: 35895, slices: [{ cents: 35295 }, { cents: 600 }] },
+    });
+  });
+
+  it("adds both exact Astra identifiers and reports legacy and subset coverage separately", () => {
+    const { compass, compassTrial } = splitModelCosts([
+      { ...legacyAstra, model: "gpt-6.3-astra" },
+      subsetAstra,
+      { ...legacyAstra, model: "partner/gpt-6.3-astra", eventCount: 1, unpricedEventCount: 1 },
+    ]);
+    expect(compass.totalCents).toBe(200);
+    expect(compassTrial).toMatchObject({
+      astraCents: 140400, legacyEvents: 869, subsetEvents: 1, uncoveredEvents: 2,
+      whole: { totalCents: 140600 },
+    });
+  });
+
+  it.each([
+    ["null", null],
+    ["explicit undefined", undefined],
+    ["invalid count", { ...subsetAstra.referenceUsage, events: 0.5 }],
+    ["excess count", { ...subsetAstra.referenceUsage, events: 870 }],
+    ["negative tokens", { ...subsetAstra.referenceUsage, outputTokens: -1 }],
+    ["excess tokens", { ...subsetAstra.referenceUsage, outputTokens: 10_000_001 }],
+    ["empty tokens", { events: 1, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }],
+    ["partial tokens for all events", { ...subsetAstra.referenceUsage, events: 869 }],
+  ] as const)("refuses whole-row estimation for a present %s subset", (_, referenceUsage) => {
+    expect(splitModelCosts([{ ...legacyAstra, referenceUsage } as CostByProviderModel]).compassTrial).toBeNull();
+  });
+
+  it("preserves Other totals and an independently readable trial when Astra falls into Other", () => {
+    const { compassTrial } = splitModelCosts([...recordedCompass, tinyAstra]);
+    expect(compassTrial?.whole.slices).toHaveLength(6);
+    expect(compassTrial?.whole.slices.at(-1)).toMatchObject({
+      key: OTHER_SLICE_KEY, models: expect.arrayContaining([tinyAstra.model]),
+    });
+    expect(compassTrial?.astraCents).toBeCloseTo(0.0008, 10);
+    expect(compassTrial?.whole.totalCents).toBeCloseTo(437912.0008, 6);
+    expect(compassTrial?.whole.slices.reduce((sum, slice) => sum + slice.cents, 0))
+      .toBeCloseTo(compassTrial!.whole.totalCents, 6);
+  });
+
   it.each([
     ["GPT-6.3 Astra", ["gpt-6.3-astra", "compass-6.3-astra"], 5000],
     ["Fable 5.2", ["claude-fable-5-2[1m]", "claude-fable-5-2", "fable", "fable[1m]", "compass-fable5.2", "compass-fable5.2[1m]"], 4900],
