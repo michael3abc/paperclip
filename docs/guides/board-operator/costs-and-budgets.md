@@ -104,9 +104,22 @@ pricing. Run totals never select a tier. If the final receipt is lost, settlemen
 uses the observed checkpoint’s service and context tiers. Unsupported tiers
 remain unpriced and do not qualify for the reference estimate.
 
-Cost by Model shows a separate standard short-context reference for eligible
-unpriced Compass Astra 6.3 usage. It includes writes at ordinary input rates.
-Recorded totals, shares, historical receipts and budgets stay unchanged.
+Cost by Model opens **With Astra estimate** when there is eligible unpriced
+Compass GPT-6.3 Astra usage. This view adds the estimate once to the recorded
+Compass total and recalculates its model shares. **Recorded** shows the
+original amounts, shares and unpriced counts. Both views are scoped to the
+selected company and period.
+
+The display estimate uses USD 8 per million ordinary input tokens (including
+writes), USD 0.40 per million cache-read tokens and USD 40 per million output
+tokens. It applies only to exact `compass-6.3-astra` and `gpt-6.3-astra` rows
+billed by Compass as metered API usage. When `referenceUsage` is present, only
+the validated subset contributes. With an older response that omits the field,
+the estimate assumes standard short-context rates for a whole row only when
+all events are unpriced, no event is estimated, both recorded cost fields are
+zero and the row has valid positive usage. Actual tiers for those rows are
+unknown. Coverage appears beside the estimate, including unpriced Astra runs
+outside it. The ledger, the existing subset reference, and budgets are unchanged.
 
 Card version compass-official-2026-12-04 adds `compass-6.2-astra` and
 `compass-6.2-sol`; the direct Codex card `openai-standard-2026-12-04` adds

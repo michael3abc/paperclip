@@ -340,6 +340,12 @@ include routine agent IDs and the dashboard routine filter; see `doc/PRODUCT.md`
 
 ## 9. UI Expectations
 
+HOM-1808 keeps the Compass Astra 6.3 standard-price estimate in an alternate
+display total and preserves the recorded chart. Use a validated by-provider
+subset when present. Only a fully unpriced legacy row with zero recorded and
+exact cost may use aggregate tokens under an explicit standard-tier assumption.
+See `docs/guides/board-operator/costs-and-budgets.md`.
+
 HOM-1565: scrolling a narrow Chat with its editor focused keeps the composer
 and navigation visible even without a soft keyboard. Resume ordinary scroll
 tracking after blur without restoring focus. See `docs/agents/ui-features.md`.

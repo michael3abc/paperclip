@@ -1044,7 +1044,11 @@ based on those estimates. They use the model list-price cards for ordinary input
 cache reads and output under standard processing, not the monthly subscription
 fee or a claim that each run was charged. Cache writes are not fully itemized;
 models without a known card remain explicitly unpriced and outside the estimate.
-Compass continues to use its recorded estimated spend.
+The Compass **Recorded** view uses its recorded estimated spend. When eligible
+unpriced Astra 6.3 usage exists, **With Astra estimate** adds a display-only
+standard short-context estimate to the recorded amounts and shows the resulting
+model shares. See [Costs and budgets](../../docs/guides/board-operator/costs-and-budgets.md)
+for the older response requirements and coverage labels.
 
 The by-provider response can include `referenceUsage` (events, inputTokens,
 cachedInputTokens, outputTokens) within each company, period and provider group.
@@ -1056,10 +1060,9 @@ Before live or final rate-card estimates, explicit `pricingContext` fields take 
 Only the same checkpoint's validated `pricingProvenance` can supply missing tiers.
 Malformed or contradictory evidence excludes both estimates. A new checkpoint
 clears omitted tiers, while ordinary metadata updates keep the accepted projection.
-Ordinary input excludes cache reads. A missing or null subset yields no estimate.
-Cost by Model prices only this subset at standard short-context input, cache
-read and output rates, without separating writes. The reference leaves the
-ledger, budget, subscription estimate, chart shares and original counts intact.
+Ordinary input excludes cache reads. An explicit null or invalid subset adds
+nothing to the alternate view. The existing reference remains a separate
+annotation of eligible usage. Ledger amounts and budgets use the recorded basis.
 
 The Dashboard's Project usage table uses the same selected year/month/week/day
 and company as the model charts. It reads the existing project cost rollup and
