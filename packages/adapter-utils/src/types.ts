@@ -237,6 +237,8 @@ export interface AgentRuntimeIdentity {
 }
 
 export interface AdapterExecutionContext {
+  /** The resident Chat can now accept follow-ups. The server resolves the authorized queue. */
+  onChatSteeringReady?: () => Promise<void>;
   /** Awaited server CAS before handing a resident session to this run.
    * The adapter supplies observed host identity, never company or actor authority.
    * Persist the returned receipt in the host binding before provider input. */

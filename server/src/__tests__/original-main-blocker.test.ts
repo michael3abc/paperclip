@@ -61,6 +61,26 @@ describe("original main blocker delivery", () => {
     const cards = () => db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.companyId, companyId));
     return { ...input, mainId, ownerId, conversationId, originRunId, taskId, failedRunId, action, read, owner, service, wakeup, cards };
   }
+  it("keeps 42 scheduled repairs with their assigned owners across concurrent sweeps", async () => {
+    const f = await fixture();
+    const tasks = await db.insert(issues).values(Array.from({ length: 42 }, () => ({
+      companyId: f.companyId, title: "routine", status: "in_progress", originKind: "routine_execution",
+      originRunId: randomUUID(), assigneeAgentId: f.mainId,
+    }))).returning();
+    const rows = await db.insert(issueRecoveryActions).values(tasks.map((task, idx) => ({
+      companyId: f.companyId, sourceIssueId: task.id, kind: "deliberate_wait_without_target",
+      cause: "deliberate_wait_without_target", fingerprint: randomUUID(), ownerType: "agent", ownerAgentId: f.mainId,
+      nextAction: "Complete disposition", evidence: { mainBlockerPolicy: 1 },
+      wakePolicy: { type: "bounded_owner_disposition_repair", retryAgentId: f.mainId, attempt: idx % 2 },
+    }))).returning();
+    for (const row of rows) await Promise.all([f.service.check(row.id), f.service.check(row.id)]);
+    const actions = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.companyId, f.companyId));
+    expect(actions.filter(row => row.ownerType === "agent" && row.ownerAgentId === f.mainId &&
+      row.status === "active" && !readMainBlockerNotice(row))).toHaveLength(42);
+    expect(f.wakeup).not.toHaveBeenCalled();
+    expect(await f.cards()).toHaveLength(0);
+  });
+
   async function interruptedQuestion() {
     const f = await fixture(), creatorActionId = randomUUID(), interruptedRunId = randomUUID();
     const stoppedAt = new Date(Date.now() - 1000);

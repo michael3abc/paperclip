@@ -37,7 +37,7 @@ import { registerIssueDocumentBatchRoute } from "./issue-document-batch.js";
 import { executionProjectionsForRuns, loadExecutionProjectionFactsForRuns } from "../services/execution-projection.js";
 import { issueRunPresenceService } from "../services/issue-run-presence.js";
 import { activityService } from "../services/activity.js";
-import { listIssueNavigationState, listIssueReadAuthzRows, listIssueSummaries } from "../services/issue-summaries.js";
+import { listIssueNavigationState, listIssueReadAuthzRows, listIssueStatuses, listIssueSummaries } from "../services/issue-summaries.js";
 import { listIssueStatusBlockerAttention } from "../services/issue-status-presentation.js";
 import { assertNoCaseHandoffMutation } from "../services/heartbeat/case-handoff-lifecycle.js";
 import { assertHandedOffRunTaskOwnership } from "../run-task-ownership.js";
@@ -8778,6 +8778,27 @@ export function issueRoutes(
       projectReadCondition: await projectReadSqlCondition(db, req.actor),
     });
     res.json(result);
+  });
+
+  router.get("/companies/:companyId/issues/statuses", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    if (isTaskBridgeKeyActor(req) || isSessionBridgeKeyActor(req)) {
+      res.status(403).json({ error: "Scoped bridge keys cannot read company issue statuses" });
+      return;
+    }
+    const raw = typeof req.query.refs === "string" ? req.query.refs.split(",") : [];
+    const refs = raw.map(value => value.trim()).map(value =>
+      isUuidLike(value) ? value.toLowerCase() : normalizeIssueReferenceIdentifier(value));
+    if (!refs.length || refs.length > 12 || refs.includes(null) || Object.keys(req.query).length !== 1) {
+      res.status(400).json({ error: "refs must contain one to twelve comma-separated task UUIDs or identifiers" });
+      return;
+    }
+    const rows = await listIssueStatuses(db, companyId, refs.filter((ref): ref is string => !!ref),
+      await issueReadSqlCondition(db, req.actor));
+    const visible = await actorCanReadCompanyScope(req, companyId) ? rows : await filterIssuesForActor(req, rows);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json(visible.map(({ id, identifier, status }) => ({ id, identifier, status })));
   });
 
   router.get("/companies/:companyId/issues/summaries", async (req, res) => {
@@ -21580,7 +21601,7 @@ export function issueRoutes(
             eq(issueComments.issueId, issue.id), eq(issueComments.authorUserId, userId),
             eq(issueComments.clientRequestId, req.body.clientRequestId),
           ));
-          // HOM-326: the only metadata a Chat composer may set is the voice-input marker, and only
+          // Persist queue intent independently of the server-verified voice-input marker, valid only
           // for the caller's own live agent_chat call on this Chat. It only ever restricts the message.
           const voiceSessionId = req.body.metadata?.voiceInput?.sessionId;
           if (voiceSessionId) {
@@ -21593,6 +21614,9 @@ export function issueRoutes(
           }
           const saved = await svc.addComment(issue.id, req.body.body, { userId }, {
             clientRequestId: req.body.clientRequestId, authorType: "user", attachmentIds: req.body.attachmentIds,
+            ...(req.body.deliveryMode === "queue" && !voiceSessionId ? { metadata: {
+              version: 1 as const, sections: [], chatQueueOnly: true as const,
+            } } : {}),
             ...(voiceSessionId ? { metadata: { version: 1 as const, voiceInput: { sessionId: voiceSessionId },
               sections: [{ title: "Voice input", rows: [{ type: "key_value" as const, label: "Source", value: "Speech recognition; not an approval" }] }] } } : {}),
             ...(validatedCommentKvLabels !== undefined ? { kvLabels: validatedCommentKvLabels } : {}),

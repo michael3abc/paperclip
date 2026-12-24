@@ -4,7 +4,7 @@ import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { agents, companies, companyMemberships, issues, heartbeatRuns, agentWakeupRequests, issueComments, issueAttachments, assets, activityLog, createDb } from "@paperclipai/db";
-import { bridgeChatSteeringService } from "../services/bridge-chat-steering.js";
+import { bridgeChatSteeringService, notifyChatSteeringReady } from "../services/bridge-chat-steering.js";
 import { queuedCommentQueueRevision, queuedCommentIdsFromWakePayload, withQueuedCommentIdsInWakePayload, preserveQueuedSteeringAcknowledgementsSql } from "../services/issue-queued-comment-queue.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { errorHandler } from "../middleware/index.js";
@@ -51,6 +51,32 @@ const support = await getEmbeddedPostgresTestSupport();
     return { input, agentId, app, service: bridgeChatSteeringService(db), wake: () => db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, queueId)).then(r => r[0]!),
       run: () => db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId)).then(r => r[0]!) };
   }
+
+  it("drains saved follow-ups in order on native readiness, even without a browser", async () => {
+    const f = await fixture(), { companyId, issueId, queueId, commentId, targetRunId: runId } = f.input;
+    const second = randomUUID();
+    await db.insert(issueComments).values({ id: second, companyId, issueId, authorType: "user", authorUserId: owner, body: "next" });
+    await db.update(agentWakeupRequests).set({ payload: withQueuedCommentIdsInWakePayload({ issueId }, [commentId, second]) })
+      .where(eq(agentWakeupRequests.id, queueId));
+    steering.state.mockResolvedValueOnce({ disposition: "temporarily_unavailable" });
+    await notifyChatSteeringReady(db, { companyId, issueId });
+    await notifyChatSteeringReady(db, { companyId, issueId, runId: randomUUID() });
+    expect(steering.send).not.toHaveBeenCalled();
+    await Promise.all([notifyChatSteeringReady(db, { companyId, issueId, runId }), notifyChatSteeringReady(db, { companyId, issueId })]);
+    expect(steering.send.mock.calls.map(([input]) => input.commentId)).toEqual([commentId, second]);
+    expect((await f.wake()).status).toBe("cancelled");
+  });
+
+  it("leaves explicitly queued owner text and session reset commands for the next turn", async () => {
+    const f = await fixture(), { companyId, issueId, commentId } = f.input;
+    for (const change of [{ metadata: { version: 1 as const, sections: [], chatQueueOnly: true as const } },
+      { metadata: null, body: "/new" }]) {
+      await db.update(issueComments).set(change).where(eq(issueComments.id, commentId));
+      await f.service.drain({ companyId, issueId });
+    }
+    expect(steering.send).not.toHaveBeenCalled();
+    expect((await f.wake()).status).toBe("deferred_issue_execution");
+  });
 
   it("HTTP delivers to the same run once, retains the comment and accepts a duplicate acknowledgement", async () => {
     const f = await fixture(), { input } = f;

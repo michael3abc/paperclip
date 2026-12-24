@@ -248,6 +248,17 @@ export function costRoutes(
     res.json(await costs.byUser(companyId, range));
   });
 
+  router.get("/companies/:companyId/costs/autonomy", async (req, res) => {
+    const companyId = req.params.companyId as string;
+    assertCompanyAccess(req, companyId);
+    if (!(await assertCompanyCostReadAllowed(req, res, companyId))) return;
+    const scope = z.object({ agentId: z.string().uuid(), projectId: z.string().uuid().optional() }).safeParse(req.query);
+    const range = parseCostDateRange(req.query);
+    if (!scope.success || !range?.from) throw badRequest("Autonomy usage requires a valid agent, optional project and start date");
+    res.set("Cache-Control", "private, no-store");
+    res.json(await costs.autonomy(companyId, scope.data.agentId, scope.data.projectId, range));
+  });
+
   router.get("/companies/:companyId/costs/by-agent", async (req, res) => {
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);

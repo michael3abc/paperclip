@@ -229,7 +229,7 @@ describePostgres("assigned-work invariant sweep", () => {
     expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, issueId))).toHaveLength(0);
   });
 
-  it.each([0, 1, 2, 116])("HOM-1684 rejects reassignment behind %i retries before claiming work", async depth => {
+  it.each([0, 1, 2, 116, 550])("HOM-1684 rejects reassignment behind %i retries before claiming work", async depth => {
     const f = await seedCompany();
     const issueId = await f.issue();
     let run = await f.run(issueId, { issueId, status: "cancelled", errorCode: "issue_reassigned",

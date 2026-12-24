@@ -1,3 +1,4 @@
+import { notifyChatSteeringReady } from "./bridge-chat-steering.js";
 import { isMultiChatAgent } from "@paperclipai/shared";
 import { defaultChatModel, readChatModel } from "./chat-model.js";
 import { commentNotSuperseded } from "../lib/issue-comment-input.js";
@@ -766,6 +767,7 @@ export async function deliverConversationComments(
     return { invokable: false, reason: hold.reason };
   };
   for (;;) {
+    let enqueued = false;
     const delivered = await db.transaction(async (tx) => {
       // Contenders release their connection while waiting so concurrent sends
       // cannot exhaust the pool needed by normal wake admission.
@@ -798,6 +800,7 @@ export async function deliverConversationComments(
               source: "issue.comment",
             },
           });
+          enqueued = true;
         } catch (error) {
           // Admission remains authoritative if eligibility changes after our
           // read. Only defer the matching invokability conflict; other failures
@@ -812,7 +815,10 @@ export async function deliverConversationComments(
       }
       return "delivered" as const;
     });
-    if (delivered !== "retry") return delivered;
+    if (delivered !== "retry") {
+      if (enqueued) void notifyChatSteeringReady(db, { companyId: issue.companyId, issueId: issue.id });
+      return delivered;
+    }
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }

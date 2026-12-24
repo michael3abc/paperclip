@@ -211,11 +211,20 @@ export async function verifyMainBlockerRun(db: Db, run: typeof heartbeatRuns.$in
 }
 
 type Owner = { wakeup(agentId: string, opts: WakeupOptions): Promise<unknown>; schedulingSuppressed(): Promise<boolean> };
+// A disposition repair reserves its own wake before the scheduled run exists.
+// Looking for a creator Chat here would transfer routine work to the board.
+function hasDispositionOwner(action: Action) {
+  return action.kind === "deliberate_wait_without_target" && action.status === "active"
+    && action.ownerType === "agent" && !!action.ownerAgentId
+    && object(action.wakePolicy).type === "bounded_owner_disposition_repair"
+    && object(action.wakePolicy).retryAgentId === action.ownerAgentId;
+}
+
 export function originalMainBlockerService(db: Db, owner: Owner) {
   async function save(action: Action, notice: Notice, expected: Notice | null) {
     return db.transaction(async tx => {
       const [current] = await tx.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id)).for("update");
-      if (!current || !["active", "escalated"].includes(current.status) || mainBlockerKey(current) !== notice.key) return false;
+      if (!current || hasDispositionOwner(current) || !["active", "escalated"].includes(current.status) || mainBlockerKey(current) !== notice.key) return false;
       const prior = readMainBlockerNotice(current);
       if (!sameNotice(prior, expected)) return false;
       if (sameNotice(prior, notice)) return true;
@@ -316,7 +325,7 @@ export function originalMainBlockerService(db: Db, owner: Owner) {
       if (typeof old.key === "string" && (old.key !== mainBlockerKey(action) || !["active", "escalated"].includes(action.status)))
         await withdrawOwnerQuestion(action, old as Notice, "原阻擋已結束或被新的證據取代；保留原處理紀錄。");
     }
-    if (!["active", "escalated"].includes(action.status)) return;
+    if (!["active", "escalated"].includes(action.status) || hasDispositionOwner(action)) return;
     let notice = readMainBlockerNotice(action);
     if (notice && ["pending", "waiting_main", "needs_owner", "uncertain"].includes(notice.status)) {
       // A later mutation of the source task by the original main proves it took

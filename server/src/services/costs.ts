@@ -10,7 +10,7 @@ import { logActivity, type LogActivityInput, type ActivityPublication } from "./
 import { withAccountingReadSnapshot, withOperationAccountingTransaction } from "./accounting-transaction.js";
 import { queueBudgetEvaluation } from "./budget-evaluation-work.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
-import { costEventHasNoProjectSql, effectiveCostEventProjectIdSql, resolveCostEventProjectId } from "./project-attribution.js";
+import { costEventCountsTowardProjectSql, costEventHasNoProjectSql, effectiveCostEventProjectIdSql, resolveCostEventProjectId } from "./project-attribution.js";
 
 import { resolveCostDateRange, type CostDateRange } from "./cost-date-range.js";
 export type { CostDateRange } from "./cost-date-range.js";
@@ -650,6 +650,24 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         const appearance = row.agentId ? resolveAgentAppearance(row.agentAppearance, row.agentId) : null;
         return { ...row, agentAppearance: appearance, avatarUrl: appearance ? agentAvatarUrl(appearance, 512) : undefined };
       });
+    },
+
+    // One scan of the union. A main's project-attributed turns must count only once.
+    autonomy: async (companyId: string, agentId: string, projectId: string | undefined, range: CostDateRange) => {
+      const scope = projectId
+        ? sql`(${costEvents.agentId} = ${agentId} or ${costEventCountsTowardProjectSql(companyId, projectId)})`
+        : eq(costEvents.agentId, agentId);
+      const subscription = inArray(costEvents.billingType, [...SUBSCRIPTION_BILLING_TYPES]);
+      const [usage] = await db.select({
+        reportedCents: sql<number>`coalesce(sum(${costEvents.costCents}) filter (where ${costEvents.costStatus} = 'reported'), 0)::double precision`,
+        estimatedCents: sql<number>`coalesce(sum(${costEvents.costCents}) filter (where ${costEvents.costStatus} = 'estimated'), 0)::double precision`,
+        unpricedEvents: sql<number>`count(*) filter (where ${costEvents.costStatus} = 'unpriced')::int`,
+        subscriptionTokens: sql<number>`coalesce(sum(${ordinaryInputTokens}::bigint + ${costEvents.cachedInputTokens} +
+          ${costEvents.outputTokens}) filter (where ${subscription}), 0)::double precision`,
+      }).from(costEvents).where(and(eq(costEvents.companyId, companyId), scope,
+        range.from ? gte(costEvents.occurredAt, range.from) : undefined,
+        range.to ? lte(costEvents.occurredAt, range.to) : undefined));
+      return usage;
     },
 
     byProject: async (companyId: string, range?: CostDateRange) => {

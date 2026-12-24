@@ -13,7 +13,7 @@ export const CHAT_COMPLETION_WAKE_REASON = "chat_task_completed";
 export const COMPLETED_HANDOFF_READ_EVENT = "chat_handoff.completed_read";
 const MAX_ATTEMPTS = 5;
 /** Default settle window: completions of one conversation that land this close together share one wake. */
-export const DEFAULT_CHAT_COMPLETION_SETTLE_MS = 3 * 60_000;
+export const DEFAULT_CHAT_COMPLETION_SETTLE_MS = 0;
 /** PAPERCLIP_CHAT_COMPLETION_SETTLE_MS, read at call time so tests can change it. 0 disables the window
  * (immediate delivery); unset or invalid values use the default; capped at one hour. */
 export function chatCompletionSettleMs(env: NodeJS.ProcessEnv = process.env): number {

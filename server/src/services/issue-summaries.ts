@@ -1,7 +1,7 @@
 import { issueDisplayStatusSql } from "./issue-display-status.js";
-import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { activityLog, issueComments, issueReadStates, issueThreadInteractions, issues, routineRuns, type Db } from "@paperclipai/db";
-import { ISSUE_SUMMARIES_MAX_IDS } from "@paperclipai/shared";
+import { ISSUE_SUMMARIES_MAX_IDS, isUuidLike } from "@paperclipai/shared";
 import {
   directHumanCommentCondition,
   humanCreatedIssueCondition,
@@ -10,6 +10,18 @@ import {
 } from "./issue-participation.js";
 import { inboxVisibleForUserCondition, unreadForUserCondition } from "./issues.js";
 import { externalConversationStateSql } from "./slack-conversation-state.js";
+
+/** Main TODO annotations: no detail projection, lifecycle reads or recovery writes. */
+export async function listIssueStatuses(db: Db, companyId: string, refs: string[], readCondition: SQL<boolean>) {
+  const ids = refs.filter(isUuidLike);
+  const identifiers = refs.filter(ref => !isUuidLike(ref));
+  return db.select({
+    id: issues.id, identifier: issues.identifier, status: issues.status,
+    companyId: issues.companyId, projectId: issues.projectId, parentId: issues.parentId,
+    assigneeAgentId: issues.assigneeAgentId, assigneeUserId: issues.assigneeUserId,
+  }).from(issues).where(and(eq(issues.companyId, companyId), isNull(issues.hiddenAt), readCondition,
+    or(inArray(issues.id, ids), inArray(issues.identifier, identifiers))));
+}
 
 /** A bounded projection with the columns needed by task-read authorization. */
 export async function listIssueSummaries(

@@ -260,6 +260,7 @@ export async function readBoardQueuedComments(input: {
   });
   // Bridge main Chats (Codex and Claude) steer follow-ups into the live turn;
   // the browser only interrupts when the server selects "interrupt".
+  if (chatSteers) queue.serverSteering = true;
   if (input.issue.conversationAgentId) queue.chatDeliveryMode = chatSteers ? "steer" : "interrupt";
   if (pendingSteering) {
     queue.steeringDelivery = { commentId: pendingSteering.commentId, status: pendingSteering.status };

@@ -1,5 +1,13 @@
 # execution-semantics
 
+A scheduled disposition repair with a matching active owner and retry agent
+remains with that agent. Recheck ownership under lock before recording an
+original-main notice. A cancelled source in the same task and agent ancestry
+forbids an automatic successor, including a renamed wake. Preserve Stop,
+pause, handoff and stale rejection receipts. Finalize review and rework
+ownership before interrupting the previous run. Keep transient backoff and
+deduplicate actionable deterministic notices until their cause changes.
+
 Moved from `AGENTS.md` on 2026-11-13 and rewritten the same day for liveness-first.
 Binding source: `/home/michael/services/docs/agents/liveness-first.md` (Owner
 2026-11-13); it wins over any conflicting rule here or in `doc/execution-semantics.md`.

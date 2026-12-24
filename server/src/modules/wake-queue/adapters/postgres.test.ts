@@ -1492,6 +1492,25 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
     expect(drainCalls).toBe(4);
   });
 
+  it("prioritizes an Owner message over an older completion on the same Chat", async () => {
+    const companyId = await seedCompany();
+    const agentId = await seedAgent({ companyId });
+    const issueId = await seedIssue({ companyId, assigneeAgentId: agentId });
+    const runId = await seedRun({ companyId, agentId, contextSnapshot: { issueId }, status: "succeeded" });
+    await db.update(issues).set({ executionRunId: runId }).where(eq(issues.id, issueId));
+    const previous = await seedDeferredWake({ companyId, agentId, issueId });
+    const next = await seedDeferredWake({ companyId, agentId, issueId });
+    await db.update(agentWakeupRequests).set({ requestedAt: new Date("2026-01-01") }).where(eq(agentWakeupRequests.id, previous));
+    await db.update(agentWakeupRequests).set({ reason: "chat_task_completed" }).where(eq(agentWakeupRequests.id, previous));
+    await db.update(agentWakeupRequests).set({ requestedByActorType: "user" }).where(eq(agentWakeupRequests.id, next));
+    const adapter = createPostgresWakeQueueAdapter(db, stubDeps);
+    await adapter.withIssueExecutionLock({ companyId, runId, now: new Date() }, async (_locked, ports) => {
+      expect((await ports.transaction.findNextDeferredWake({ companyId, issueId }))?.id).toBe(next);
+      expect((await ports.transaction.findNextDeferredWake({ companyId, issueId, excludedWakeIds: [next] }))?.id).toBe(previous);
+      return { outcome: { kind: "released" as const }, postCommitEffects: [] };
+    });
+  });
+
   // Review test (a): a foreign-company agent id produces the current failed
   // wake status and the current error text, and creates no run.
   it("skips preserved handoff receipts for one drain without changing their durable state", async () => {
