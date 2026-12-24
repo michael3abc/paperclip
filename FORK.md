@@ -1,5 +1,7 @@
 # Paperclip fork
 
+`michael/dispatch-route-20261224` follows `c8f43cc0f8`. Shared-worker routing errors stop before automatic retries and saved-work continuations. Server-only change with no migrations or adapter changes.
+
 ## 2026-12-24 main dispatch and recovery (`michael/dispatch-flow-20261224`)
 
 Based on `f0e0324402` including HOM-1560 and HOM-1684. Pair with the CC Pocket

@@ -1,5 +1,13 @@
 # execution-semantics
 
+When a shared Bridge worker lacks a host-qualified model, has an invalid host
+configuration or conflicts with its pinned provider, setup records
+`bridge_worker_route_invalid`. The normal deterministic-failure notice applies
+once. Automatic retries and saved-work continuations cannot select a different
+host. The responsible agent must correct the selection on the original task,
+then resume through normal admission. Existing fixed-host settings, Owner stops
+and permissions still apply.
+
 A scheduled disposition repair with a matching active owner and retry agent
 remains with that agent. Recheck ownership under lock before recording an
 original-main notice. A cancelled source in the same task and agent ancestry

@@ -127,6 +127,7 @@ export const DETERMINISTIC_RUN_FAILURE_CODES: ReadonlySet<string> = new Set<stri
   "worktree_unavailable",
   "workspace_not_allowed",
   "invalid_config",
+  "bridge_worker_route_invalid",
   "model_unavailable",
   "model_provider_mismatch",
   "project_pm_out_of_bounds",

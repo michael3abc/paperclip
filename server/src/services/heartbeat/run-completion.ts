@@ -225,6 +225,11 @@ function nonRetryablePreflightFailureCode(error: unknown): string | null {
   }
   if (!(error instanceof HttpError) || error.status !== 422) return null;
   const code = readNonEmptyString(parseObject(error.details).code);
+  // Keep the public validation errors for the caller. All three require
+  // a corrected worker selection before another automatic attempt is useful.
+  if (code === "PM_WORKER_HOST_MISMATCH" || code === "BRIDGE_WORKER_ROUTE_CHANGED") {
+    return "bridge_worker_route_invalid";
+  }
   return code && NON_RETRYABLE_PREFLIGHT_FAILURE_CODES.has(code) ? code : null;
 }
 

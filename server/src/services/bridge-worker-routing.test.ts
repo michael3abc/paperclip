@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { canContinueRecoveryRunAutomatically, isSystemOwnedFailureCode } from "./continuation-cause.js";
+import { shouldAutoRetryRunFailure } from "./recovery/failure-classification.js";
 import { bridgeWorkerCapacities, bridgeWorkerCapacity, bridgeWorkerSupportsHost, resolveBridgeWorkerRoute } from "./bridge-worker-routing.js";
 
 const worker = { adapterType: "ccpocket_bridge", adapterConfig: { provider: "codex", hostId: "remote-host-a" },
@@ -6,6 +8,20 @@ const worker = { adapterType: "ccpocket_bridge", adapterConfig: { provider: "cod
 const overrides = (host: string, provider = "codex") => ({ adapterConfig: { model: `${host}/${provider}/model` } });
 
 describe("shared Bridge worker routes", () => {
+  it("keeps missing selections out of retry and recovery until a valid host is selected", () => {
+    const code = "bridge_worker_route_invalid";
+    expect(() => resolveBridgeWorkerRoute(worker, null)).toThrow(
+      expect.objectContaining({ status: 422, details: { code } }),
+    );
+    expect(shouldAutoRetryRunFailure(code, 1)).toBe(false);
+    expect(isSystemOwnedFailureCode(code)).toBe(false);
+    for (const reason of ["issue_continuation_needed", "issue_recovery_action_restored", "transient_failure_retry"]) {
+      expect(canContinueRecoveryRunAutomatically({ status: "failed", errorCode: code, error: null,
+        contextSnapshot: { wakeReason: reason }, retryOfRunId: null, scheduledRetryReason: reason,
+        runnerProfileJson: null })).toBe(false);
+    }
+    expect(resolveBridgeWorkerRoute(worker, overrides("remote-host-a"))?.hostId).toBe("remote-host-a");
+  });
   it("keeps fixed workers unchanged and requires explicit valid opt-in", () => {
     const fixed = { ...worker, runtimeConfig: {} };
     expect(resolveBridgeWorkerRoute(fixed, null)).toBeNull();

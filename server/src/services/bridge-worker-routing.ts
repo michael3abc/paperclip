@@ -9,9 +9,9 @@ const capacitiesSchema = z.record(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)
 export function bridgeWorkerCapacities(worker: Worker): Record<string, number> | null {
   const value = worker.runtimeConfig?.bridgeWorkerHostCapacity;
   if (value === undefined) return null;
-  if (!bridgeWorkerProvider(worker)) throw unprocessable("Multi-host routing requires a plain Bridge worker");
+  if (!bridgeWorkerProvider(worker)) throw unprocessable("Multi-host routing requires a plain Bridge worker", { code: "bridge_worker_route_invalid" });
   const result = capacitiesSchema.safeParse(value);
-  if (!result.success) throw unprocessable("Invalid Bridge worker host capacity");
+  if (!result.success) throw unprocessable("Invalid Bridge worker host capacity", { code: "bridge_worker_route_invalid" });
   return result.data;
 }
 
@@ -29,7 +29,7 @@ export function resolveBridgeWorkerRoute(worker: Worker, overrides: unknown, sav
   const config = (overrides as { adapterConfig?: Record<string, unknown> } | null)?.adapterConfig;
   const model = config?.model;
   const provider = bridgeWorkerProvider(worker)!;
-  if (typeof model !== "string") throw unprocessable("Select a host-qualified model for this shared worker");
+  if (typeof model !== "string") throw unprocessable("Select a host-qualified model for this shared worker", { code: "bridge_worker_route_invalid" });
   const [hostId, engine, ...parts] = model.split("/");
   if (!hostId || engine !== provider || !parts.join("/") || !bridgeWorkerSupportsHost(worker, hostId)
     || (config?.hostId !== undefined && config.hostId !== hostId)) {
