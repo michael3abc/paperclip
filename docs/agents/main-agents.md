@@ -13,6 +13,15 @@ managed block. Saved model, connection, permission, speed and host selections
 remain authoritative. Main dispatch is company/project scoped and retains source
 trust, human approval and review requirements.
 
+Default to direct execution, even across files and repositories. Use native
+subagents for worthwhile parallel research, LRH for long observable jobs,
+and the configured worker table only for independent parallel deliverables
+or an explicit assignment. Verify each result once. Continue to the requested
+goal, then stop unless exploration was requested. Simple edits need no TODO.
+
+`PAPERCLIP_CHAT_COMPLETION_SETTLE_MS` defaults to zero. Ready completions can
+still coalesce. Pending Owner messages take precedence in the same Chat.
+
 ## Concurrency
 
 The main's own 同時執行數 appears on Harness / Runtime and edits

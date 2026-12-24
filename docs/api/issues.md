@@ -126,6 +126,20 @@ establish list order, then enriches only visible rows in batches of at most 50.
 
 Full list responses (when `view` is omitted) also include `channelPath` (`string | null`), resolved from `channelId` when the issue belongs to a channel that the caller's scopes and channel membership allow reading (`null` when `channelId` is unset or inaccessible to the caller). Lightweight `index`, `rows`, and `compact` projections omit `channelPath`. Serialized issue responses never include `claimTokenHash`.
 
+## Linked task status and main usage
+
+`GET /api/companies/:companyId/issues/statuses?refs=HOM-12,SHO-13,<uuid>`
+accepts 1–12 comma-separated identifiers or UUIDs. Returns one row per visible
+task with `id`, `identifier` and `status`. Missing, hidden and inaccessible
+issues are omitted. Company and per-issue read rules apply. Scoped bridge keys
+are denied. TODO reads have one second overall, with unknown statuses on failure.
+
+`GET /api/companies/:companyId/costs/autonomy?agentId=<uuid>&projectId=<uuid>&from=<ISO>`
+requires company cost read access. The project is optional. Counts the union
+of agent and project budget events once, with `reportedCents`, `estimatedCents`,
+`unpricedEvents` and `subscriptionTokens` (cache counted once). Unknown cost
+does not imply free usage.
+
 ## Navigation summaries
 
 `GET /api/companies/{companyId}/issues/summaries?ids={comma-separated UUIDs}`

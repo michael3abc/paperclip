@@ -1262,6 +1262,8 @@ export interface IssueQueuedCommentEntry {
  */
 export interface IssueQueuedCommentQueue {
   /** Server-selected Chat delivery; explicit Interrupt remains a separate action. */
+  /** The server drains same-turn messages when the resident turn becomes ready. */
+  serverSteering?: true;
   chatDeliveryMode?: "steer" | "interrupt";
   /** A persisted attempt fences automatic promotion and mutation until its outcome is known. */
   steeringDelivery?: { commentId: string; status: "sending" | "uncertain" };
@@ -1347,6 +1349,8 @@ export interface IssueCommentMetadataSection {
 }
 
 export interface IssueCommentMetadata {
+  /** Owner explicitly kept this message for the next turn. */
+  chatQueueOnly?: true;
   /** Server-generated for materialized final replies only; never replay authority. */
   unexecutedToolCallText?: import("../unexecuted-tool-call.js").UnexecutedToolCallText;
   /** Server-owned lineage of a board comment edited and resent as a new message. */

@@ -207,7 +207,7 @@ describePostgres("heartbeat task context delivered to an adapter", () => {
     expect(context.paperclipAgentJwtScope).toEqual({ kind: recovering ? "skill_test" : "standard", ...(recovering ? { issueId: f.issueId } : {}) });
   });
 
-  it("rebuilds main Chat compaction scope from the assigned agent rather than caller context", async () => {
+  it("drops stale Chat maintenance policy even on a configured main", async () => {
     const f = await seed();
     const [savedAgent] = await db.select().from(agents).where(eq(agents.id, f.agentId));
     const [issueRef] = await db.select().from(issues).where(eq(issues.id, f.issueId));
@@ -222,9 +222,7 @@ describePostgres("heartbeat task context delivered to an adapter", () => {
         policy: { recovering: false, trustPreset: { kind: "standard" }, experimentalInstanceSettings: {} },
         services: { issuesSvc: { getAncestors: async () => [] }, getPinnedSkillTestContext: async () => null },
       });
-      if (conversationAgentId) expect(context.paperclipMainContextCompact).toEqual({ version: 1,
-        issueId: f.issueId, agentId: f.agentId, thresholdTokens: 180000 });
-      else expect(context.paperclipMainContextCompact).toBeUndefined();
+      expect(context.paperclipMainContextCompact).toBeUndefined();
     }
   });
 

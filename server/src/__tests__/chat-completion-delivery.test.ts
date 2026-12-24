@@ -483,12 +483,12 @@ import { ALREADY_REPORTED_WAKE_REASON, createPostgresWakeQueueAdapter } from "..
     const WINDOW_MS = 180_000;
     beforeEach(() => { process.env.PAPERCLIP_CHAT_COMPLETION_SETTLE_MS = String(WINDOW_MS); });
     afterAll(() => { process.env.PAPERCLIP_CHAT_COMPLETION_SETTLE_MS = "0"; });
-    it("defaults to three minutes and honors 0 and invalid values", () => {
-      expect(chatCompletionSettleMs({} as any)).toBe(180_000);
+    it("defaults to immediate delivery and honors explicit windows", () => {
+      expect(chatCompletionSettleMs({} as any)).toBe(0);
       expect(chatCompletionSettleMs({ PAPERCLIP_CHAT_COMPLETION_SETTLE_MS: "0" } as any)).toBe(0);
       expect(chatCompletionSettleMs({ PAPERCLIP_CHAT_COMPLETION_SETTLE_MS: "5000" } as any)).toBe(5000);
-      expect(chatCompletionSettleMs({ PAPERCLIP_CHAT_COMPLETION_SETTLE_MS: "nope" } as any)).toBe(180_000);
-      expect(chatCompletionSettleMs({ PAPERCLIP_CHAT_COMPLETION_SETTLE_MS: "-1" } as any)).toBe(180_000);
+      expect(chatCompletionSettleMs({ PAPERCLIP_CHAT_COMPLETION_SETTLE_MS: "nope" } as any)).toBe(0);
+      expect(chatCompletionSettleMs({ PAPERCLIP_CHAT_COMPLETION_SETTLE_MS: "-1" } as any)).toBe(0);
     });
     it("wakes once for two completions inside the window and reports both", async () => {
       const f = await seed(); const second = await f.create();

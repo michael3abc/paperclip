@@ -1,5 +1,11 @@
 # AGENTS.md
 
+Main does the requested work directly by default. Delegate only for a worthwhile
+independent parallel deliverable or on explicit request. Preserve Owner input
+priority, native harness compaction and the single-delivery contract in
+`docs/agents/session-bridge.md`. See `docs/agents/execution-semantics.md` for
+cancellation ancestry and routine repair ownership.
+
 HOM-1710 keeps Bridge main Harness, model, effort and Fast personal to a Chat.
 Only the owner with main configuration access may write the Chat revision.
 Pin each turn and preserve source-run interaction routing. Pair with CC Pocket

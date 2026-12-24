@@ -1,3 +1,4 @@
+import { notifyChatSteeringReady } from "../bridge-chat-steering.js";
 import { claimAdapterSessionAuthority } from "../adapter-session-authority.js";
 import { recordChatInputDispatch } from "./chat-input-provenance.js";
 import { appendHeartbeatRunEvent } from "../heartbeat-run-events.js";
@@ -984,6 +985,9 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
               },
               ...(decisionDelegation && issueRef ? { onRuntimeDecision: (decision: Parameters<NonNullable<AdapterExecutionContext["onRuntimeDecision"]>>[0]) =>
                 requestLegacyRuntimeDecision(db, { companyId: agent.companyId, agentId: agent.id, runId: run.id, issueId: issueRef.id }, decision) } : {}),
+              ...(adapter.type === "ccpocket_bridge" && issueId && isConversation(issueContext) ? {
+                onChatSteeringReady: () => notifyChatSteeringReady(db, { companyId: agent.companyId, issueId, runId: run.id }),
+              } : {}),
               onProviderStopped: collectStoppedInstructions,
               ...(agent.adapterType === "ccpocket_bridge" && taskKey ? {
                 onSessionAuthority: async (claim: Parameters<NonNullable<AdapterExecutionContext["onSessionAuthority"]>>[0]) => {

@@ -1,29 +1,19 @@
 # session-bridge
 
-## Main Chat context maintenance (HOM-458)
+## Main Chat delivery and context
 
-For ccpocket_bridge with adapterConfig.role=main, task-context preparation rebuilds
-paperclipMainContextCompact from the assigned agent and its own Chat; caller/wake
-context cannot widen the scope. adapterConfig.mainContextCompactThresholdTokens
-defaults to 150000; 0 disables it, and a value that is not a nonnegative safe integer is logged and treated as off.
-Tasks, workers, foreign Chats and other adapters do not receive this policy.
-Server preparation owns scope/configuration; the adapter owns idle maintenance;
-Bridge owns native readiness and compaction RPCs. No migration or timer is added.
+Codex and Claude compact their own sessions. Paperclip sends no compaction
+policy or end-of-turn maintenance call. Restore current rules and TODO on a
+native context change, and keep incremental prompts in an unchanged context.
 
-The paired CC Pocket implementation persists intent before maintenance, rechecks
-native identity/epoch/activity and idle state, and never retries unknown compaction
-or resends user input. Stop/hold and unanswered native prompts defer maintenance.
-The same native session remains. TODO, approvals and interaction cards remain
-canonical Paperclip data; compaction never grants approval. The adapter reloads
-TODO/rules on the next authorized turn even with autonomy off. Maintenance
-failure preserves the completed user result; missing maintenance usage stays
-explicitly incomplete.
-
-Requires Bridge idle_session_compact_v1 and the matching adapter. Main owns
-rollout; HOM-458 does not deploy or restart anything. Disable new attempts with
-threshold 0, or revert the paired commits through normal release procedures,
-preserving native sessions and operation receipts. See CC Pocket's existing
-docs/paperclip-main-agent.md for wire, accounting and re-arm semantics.
+After the Owner's message is durable, the server drains the deferred text
+queue on commit and when the adapter signals an accepted, owned live turn.
+No browser is required. Check company, author, session generation, queue
+revision and target run before transport. Preserve message order and receipts.
+A file, voice, edit, explicit queue, fresh session, interaction or uncertain
+delivery at the head stays in the existing queue flow. Never switch a failed
+steer to an interrupt. Recheck history and card state on result, status,
+permission or background changes, including events during I/O.
 
 Moved from `AGENTS.md` on 2026-11-13 and rewritten the same day for liveness-first.
 Binding source: `/home/michael/services/docs/agents/liveness-first.md`; it wins over
@@ -144,10 +134,6 @@ or cancel the active worker. Codex Bridge workers require the paired adapter's
 
 Moved verbatim from `AGENTS.md` on 2026-11-27. These rules remain binding;
 read the matching topic before changing it. Repository policy precedence is unchanged.
-
-### Main Chat compaction
-
-HOM-458 main Chat compaction scope is rebuilt in task-context from the assigned ccpocket_bridge main. mainContextCompactThresholdTokens defaults to 150000, 0 disables. Keep maintenance at the adapter/Bridge idle boundary; never replay unknown maintenance or turn its failure into a user-input retry. Preserve canonical TODO/cards/decisions. See docs/agents/session-bridge.md.
 
 ### Main-to-worker steer and decision cards
 

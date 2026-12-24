@@ -7200,6 +7200,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         for (let attempt = 0; attempt < attempts; attempt += 1) {
           const queue = await issuesApi.getQueuedComments(issueRef);
           if (runId && queue.targetRunId && queue.targetRunId !== runId) return;
+          if (queue.serverSteering) return; // Server owns the saved follow-up, including during native startup.
           if (queue.chatDeliveryMode === "steer") {
             // A Codex message supplements the same run. An unavailable/unknown
             // turn stays queued; never turn that into an interrupt or a replay.

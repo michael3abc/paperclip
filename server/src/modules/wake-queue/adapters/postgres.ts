@@ -299,7 +299,9 @@ function buildTransaction(tx: Db, deps: WakeQueuePostgresAdapterDeps, db: Db, ru
               interruptQueueId ? eq(agentWakeupRequests.agentId, run.agentId) : undefined,
             ),
           )
-          .orderBy(asc(agentWakeupRequests.requestedAt))
+          // Owner input for this conversation outranks automatic completion notices. Keep FIFO within each class.
+          .orderBy(sql`case when ${agentWakeupRequests.reason} = 'chat_task_completed' then 1 else 0 end`,
+            asc(agentWakeupRequests.requestedAt), asc(agentWakeupRequests.id))
           .limit(1)
           .then((rows) => rows[0] ?? null);
         if (!row) return null;

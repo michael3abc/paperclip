@@ -1,5 +1,13 @@
 # Paperclip fork
 
+## 2026-12-24 main dispatch and recovery (`michael/dispatch-flow-20261224`)
+
+Based on `f0e0324402` including HOM-1560 and HOM-1684. Pair with the CC Pocket
+adapter from the matching topic. Lightweight issue status and autonomy usage,
+server-owned Chat steering, zero completion settle window, native compaction
+and protection for scheduled repairs. No migration. Release through the
+paired T4 path on `michael/main`. Retain both prior releases and their receipts.
+
 HOM-1710 keeps Bridge main Harness, model, effort and Fast personal to a Chat.
 Only the owner with main configuration access may write the Chat revision.
 Pin each turn and preserve source-run interaction routing. Pair with CC Pocket

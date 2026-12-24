@@ -1,6 +1,7 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { agentWakeupRequests, heartbeatRuns, issueComments, issueAttachments, issues, type Db } from "@paperclipai/db";
 import { getServerAdapter } from "../adapters/index.js";
+import { logger } from "../middleware/logger.js";
 import { conflict, forbidden } from "../errors.js";
 import { queuedCommentIdsFromWakePayload, queuedCommentQueueRevision, withQueuedCommentIdsInWakePayload } from "./issue-queued-comment-queue.js";
 import { logActivity, publishActivity, type ActivityPublication } from "./activity-log.js";
@@ -162,5 +163,61 @@ export function bridgeChatSteeringService(db: Db, hook = () => getServerAdapter(
       { code: rejected ? "steering_rejected" : "steering_uncertain" });
     }
   }
-  return { state, deliver, reconcile };
+  /** Only the queue head may be steered. Revalidate ownership and revision under the delivery lock. */
+  async function drain(input: { companyId: string; issueId: string; runId?: string }) {
+    const { companyId, issueId } = input;
+    const [issue] = await db.select({
+      agentId: issues.conversationAgentId, actorId: issues.conversationUserId,
+      runId: issues.executionRunId, generation: issues.conversationSessionGeneration,
+    }).from(issues).where(and(eq(issues.companyId, companyId), eq(issues.id, issueId), isNull(issues.hiddenAt)));
+    if (!issue?.agentId || !issue.actorId || !issue.runId || (input.runId && input.runId !== issue.runId)) return;
+    const { agentId, actorId, runId } = issue;
+    const [run] = await db.select({ runnerProfileJson: heartbeatRuns.runnerProfileJson }).from(heartbeatRuns)
+      .where(and(eq(heartbeatRuns.id, runId), eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.agentId, agentId),
+        eq(heartbeatRuns.status, "running")));
+    if (!run || !isSteerableBridgeChatDispatch(run)) return;
+    let previous: string | undefined;
+    for (;;) {
+      const [wake] = await db.select().from(agentWakeupRequests).where(and(
+        eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.agentId, agentId),
+        eq(agentWakeupRequests.status, "deferred_issue_execution"), eq(agentWakeupRequests.requestedByActorType, "user"),
+        eq(agentWakeupRequests.requestedByActorId, actorId), isNull(agentWakeupRequests.runId),
+        sql`${agentWakeupRequests.payload}->>'issueId' = ${issueId}`,
+      )).orderBy(asc(agentWakeupRequests.requestedAt), asc(agentWakeupRequests.id)).limit(1);
+      if (!wake || bridgeSteeringAttempt(wake.payload) || queuedInteractionId(wake.payload) ||
+          wake.payload?.queuedCommentInterrupt || object(wake.payload?._paperclipWakeContext).forceFreshSession) return;
+      const ids = queuedCommentIdsFromWakePayload(wake.payload);
+      if (!ids.length) return;
+      const rows = await db.select().from(issueComments).where(and(eq(issueComments.companyId, companyId),
+        eq(issueComments.issueId, issueId), inArray(issueComments.id, ids), isNull(issueComments.deletedAt)));
+      const comments = ids.flatMap(id => rows.filter(row => row.id === id));
+      const first = comments[0];
+      if (!first || first.id === previous || first.authorUserId !== actorId || first.authorAgentId || first.origin !== "comment" ||
+          first.metadata?.chatQueueOnly || first.metadata?.voiceInput || first.metadata?.editOf ||
+          first.body.trim() === "/new" || first.schemaBlocks?.length ||
+          (first.conversationSessionGeneration != null && first.conversationSessionGeneration !== issue.generation)) return;
+      const [file] = await db.select({ id: issueAttachments.id }).from(issueAttachments).where(and(
+        eq(issueAttachments.companyId, companyId), eq(issueAttachments.issueId, issueId),
+        eq(issueAttachments.issueCommentId, first.id))).limit(1);
+      if (file || (await state({ companyId, issueId, agentId, runId })).disposition !== "available") return;
+      previous = first.id;
+      await deliver({ companyId, issueId, actorId, commentId: first.id, queueId: wake.id,
+        revision: queuedCommentQueueRevision({ queueId: wake.id, comments }), targetRunId: runId });
+    }
+  }
+  return { state, deliver, reconcile, drain };
+}
+
+/** Serialize commit and ready notifications. No timer or connection held during native I/O. */
+const pendingDrains = new WeakMap<Db, Map<string, Promise<void>>>();
+export function notifyChatSteeringReady(db: Db, input: { companyId: string; issueId: string; runId?: string }) {
+  const pending = pendingDrains.get(db) ?? new Map<string, Promise<void>>();
+  pendingDrains.set(db, pending);
+  const key = input.issueId;
+  const next: Promise<void> = (pending.get(key) ?? Promise.resolve()).then(() => bridgeChatSteeringService(db).drain(input))
+    .catch(error => { logger.warn({ ...input, code: object(error).code ?? "chat_steering_failed" },
+      "Saved Chat input remains queued or awaiting its native delivery receipt"); })
+    .finally(() => { if (pending.get(key) === next) pending.delete(key); });
+  pending.set(key, next);
+  return next;
 }

@@ -3,7 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { EXTERNAL_API_BILLING_CODE } from "@paperclipai/shared";
 import {
-  agents, budgetEvaluationWork, budgetPolicies, companies, createDb, heartbeatRuns, issues, projects, type Db,
+  agents, budgetEvaluationWork, budgetPolicies, companies, costEvents, createDb, heartbeatRuns, issues, projects, type Db,
 } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { costService } from "../services/costs.ts";
@@ -54,6 +54,26 @@ const support = await getEmbeddedPostgresTestSupport();
   }
   const byProject = async (companyId: string) =>
     Object.fromEntries((await costService(db).byProject(companyId)).map(row => [row.projectId ?? "none", row.costCents]));
+
+  it("counts an autonomy event once, separating billed, estimated, subscription and unpriced usage", async () => {
+    const companyId = await company("Home");
+    const main = await agent(companyId);
+    const worker = await agent(companyId, "worker");
+    const projectId = await project(companyId, main);
+    const from = new Date();
+    await spend(companyId, main, 40, { projectId });
+    await spend(companyId, worker, 10, { projectId });
+    await spend(companyId, worker, 100);
+    const base = { companyId, agentId: main, provider: "codex", model: "gpt", occurredAt: new Date() };
+    await db.insert(costEvents).values([
+      { ...base, billingType: "subscription_included", biller: "openai_subscription", costStatus: "unpriced",
+        costCents: 0, inputTokens: 100, cachedInputTokens: 60, outputTokens: 12 },
+      { ...base, billingType: "metered_api", biller: "openai", costStatus: "estimated", costCents: 8 },
+    ]);
+    expect(await costService(db).autonomy(companyId, main, projectId, { from })).toEqual({
+      reportedCents: 50, estimatedCents: 8, unpricedEvents: 1, subscriptionTokens: 112,
+    });
+  });
 
   it("attributes Chat spend to the single project the conversation agent leads", async () => {
     const companyId = await company("Home");

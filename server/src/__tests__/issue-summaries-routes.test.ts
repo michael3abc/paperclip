@@ -44,6 +44,19 @@ describeEmbeddedPostgres("bounded issue summaries", () => {
   }
   const url = (companyId: string) => `/api/companies/${companyId}/issues/summaries`;
 
+  it("reads only visible TODO statuses by mixed reference, once per issue", async () => {
+    const f = await fixture(), other = await fixture();
+    const [first, second] = f.rows;
+    const endpoint = `/api/companies/${f.companyId}/issues/statuses`;
+    await ctx.db.update(issues).set({ identifier: "HOM-1612" }).where(eq(issues.id, first!.id));
+    await ctx.db.update(issues).set({ hiddenAt: new Date() }).where(eq(issues.id, second!.id));
+    const api = request(app(f.actor));
+    const response = await api.get(endpoint).query({ refs: ["HOM-1612",first!.id,second!.id,other.rows[0]!.id].join(",") }).expect(200);
+    expect(response.body).toEqual([{ id: first!.id, identifier: "HOM-1612", status: "todo" }]);
+    expect((await api.get(endpoint).query({ refs: "HOM-1612" }).expect(200)).body).toEqual(response.body);
+    for (const refs of ["", "bad", Array(13).fill(first!.id).join(",")]) await api.get(endpoint).query({ refs }).expect(400);
+  });
+
   it("reports personal participation and archive state for navigation", async () => {
     const f = await fixture();
     const user = f.actor.userId!;
