@@ -1173,6 +1173,21 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     });
   });
 
+  it.each(["bridge_worker_route_invalid", "PM_WORKER_HOST_MISMATCH", "BRIDGE_WORKER_ROUTE_CHANGED"])(
+    "records %s as a deterministic shared worker route failure before dispatch", async code => {
+      const f = await fixture();
+      await f.completion.failRunSetup(f.setup(unprocessable("Correct the selected worker route", { code })));
+      expect(await read(f.run.id)).toMatchObject({
+        status: "failed", errorCode: "bridge_worker_route_invalid",
+        resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } },
+      });
+      expect(f.deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
+      expect(f.deps.enqueueWakeup).not.toHaveBeenCalled();
+      expect(f.deps.scheduleInteractionContinuationInfrastructureRetryIfEligible).not.toHaveBeenCalled();
+      expect(f.deps.finalizeIssueCommentPolicy).not.toHaveBeenCalled();
+    },
+  );
+
   it("persists a project denial without provider work or an automatic retry", async () => {
     const f = await fixture();
     const projectId = randomUUID();

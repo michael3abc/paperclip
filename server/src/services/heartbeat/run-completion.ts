@@ -2029,16 +2029,18 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
           livenessRun,
           failedAgent,
         ).catch(() => undefined);
+        const requiresAssignmentRepair = livenessRun.errorCode === PROJECT_ACCESS_DENIED ||
+          livenessRun.errorCode === "bridge_worker_route_invalid";
         if (
           !isWorkspaceValidationFailedRun(livenessRun) &&
           !isConfigurationIncompleteFailedRun(livenessRun) &&
-          livenessRun.errorCode !== PROJECT_ACCESS_DENIED
+          !requiresAssignmentRepair
         ) {
           await finalizeIssueCommentPolicy(livenessRun, failedAgent).catch(
             () => undefined,
           );
         }
-        if (livenessRun.errorCode !== PROJECT_ACCESS_DENIED && remoteWorkspaceRestoreFailure?.retryable !== false) {
+        if (!requiresAssignmentRepair && remoteWorkspaceRestoreFailure?.retryable !== false) {
           const retry = await (async () => {
             const interactionOwnsRetry = isInteractionOwnedTransientSetupCode(livenessRun.errorCode)
               && isResolvedInteractionContinuationWakeContext(livenessRun.contextSnapshot);
