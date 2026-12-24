@@ -1437,7 +1437,7 @@ describe("managed AI connections", () => {
     ["openai", "codex_local", "responses"],
     ["anthropic", "claude_local", "messages"],
     ["openai", "opencode_local", "chat"],
-  ] as const)("prepares a no-auth %s endpoint without a vault secret", async (provider, adapterType, protocol) => {
+  ] as const)("prepares a no-auth %s endpoint for %s using %s without a vault secret", async (provider, adapterType, protocol) => {
     const account = await service.save(companyId, "alice", {
       provider, method: "api_key", ownership: "personal", name: `No-auth ${adapterType}`,
       agentIds: [], allAgents: true,

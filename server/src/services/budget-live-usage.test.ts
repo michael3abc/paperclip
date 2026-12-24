@@ -51,7 +51,7 @@ describe("live run budget pricing", () => {
     { billingType: "unknown" }, { model: "unsupported" }, { model: "constructor" }, { usage: undefined },
     { usage: { inputTokens: 1, cacheWriteTokens: 2, outputTokens: 1 } },
     { usageByModel: [{ model: "gpt-6.1-sol", usage: { inputTokens: 1, outputTokens: 1 }, costUsd: 1 }] },
-  ] as Partial<AdapterUsageCheckpoint>[])("does not invent a price for unsupported OpenAI usage: %j", override => {
+  ] as Partial<AdapterUsageCheckpoint>[])("does not invent a price for unsupported OpenAI usage (case %#) %j", override => {
     expect(liveRunUsageCostCents({ ...openai, ...override })).toBeNull();
   });
 

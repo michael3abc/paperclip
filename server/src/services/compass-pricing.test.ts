@@ -136,7 +136,7 @@ describe("Compass receipt pricing at the upstream vendor's list price", () => {
     { usage: { inputTokens: 1, outputTokens: 1, cacheWriteTokens: 2, cachedInputTokens: 0 } },
     { usage: { inputTokens: 1, outputTokens: -1, cacheWriteTokens: 0, cachedInputTokens: 0 } },
     { usage: { inputTokens: 1.5, outputTokens: 1, cacheWriteTokens: 0, cachedInputTokens: 0 } },
-  ] as Partial<AdapterUsageCheckpoint>[])("preserves incomplete, incompatible or already priced Claude receipts: %j", override => {
+  ] as Partial<AdapterUsageCheckpoint>[])("preserves incomplete, incompatible or already priced Claude receipts (case %#) %j", override => {
     const original = { ...claude, ...override };
     expect(priceCompassReceipt(original)).toBe(original);
   });

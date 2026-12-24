@@ -4848,6 +4848,22 @@ registry.registerPath({
 
 registry.registerPath({
   method: "get",
+  path: "/api/companies/{companyId}/issues/statuses",
+  tags: ["issues"],
+  summary: "Read the status of up to twelve visible tasks",
+  description: "One comma-separated refs parameter with task UUIDs or identifiers. Unavailable tasks are omitted. The response is private and is never cached.",
+  request: {
+    params: z.object({ companyId: z.string() }),
+    query: z.object({ refs: z.string().min(1).describe("One to twelve references before deduplication.") }),
+  },
+  responses: {
+    200: r.ok(z.array(z.object({ id: z.string().uuid(), identifier: z.string().nullable(), status: z.enum(ISSUE_STATUSES) }))),
+    400: r.badRequest, 401: r.unauthorized, 403: r.forbidden,
+  },
+});
+
+registry.registerPath({
+  method: "get",
   path: "/api/companies/{companyId}/issues/summaries",
   tags: ["issues"],
   summary: "Get authorized recent-task summaries",
@@ -6683,6 +6699,28 @@ const costReportQuerySchema = z.object({
   period: z.enum(["month", "all"]).optional().describe("Defaults to the current UTC month. All-time cannot be combined with date bounds."),
   from: z.union([z.iso.datetime({ offset: true }), z.iso.date()]).optional().describe("Inclusive start bound."),
   to: z.union([z.iso.datetime({ offset: true }), z.iso.date()]).optional().describe("Inclusive end bound; must not precede from."),
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/companies/{companyId}/costs/autonomy",
+  tags: ["costs"],
+  summary: "Read autonomous work usage since an inclusive start date",
+  description: "Counts each matching event once across the agent and optional project. Reported costs, estimates and subscription tokens are separate. An unpriced event has unknown cost.",
+  request: {
+    params: z.object({ companyId: z.string() }),
+    query: z.object({
+      agentId: z.string().uuid(), projectId: z.string().uuid().optional(),
+      from: z.union([z.iso.datetime({ offset: true }), z.iso.date()]), to: costReportQuerySchema.shape.to,
+    }),
+  },
+  responses: {
+    200: r.ok(z.object({
+      reportedCents: z.number(), estimatedCents: z.number(),
+      subscriptionTokens: z.number().int(), unpricedEvents: z.number().int(),
+    })),
+    400: r.badRequest, 401: r.unauthorized, 403: r.forbidden,
+  },
 });
 
 const costSummaryPaths = [

@@ -5,6 +5,7 @@ import { agents, authUsers, companies, companyMemberships, createDb, heartbeatRu
 import { FAST_RESPONSE_AGENT_GUIDANCE } from "@paperclipai/shared";
 import { registerServerAdapter, unregisterServerAdapter, type AdapterExecutionContext } from "../adapters/index.js";
 import { heartbeatService } from "../services/heartbeat.js";
+import { readHeartbeatWakeComments } from "../services/heartbeat/run-preparation.js";
 import { prepareHeartbeatTaskContext } from "../services/heartbeat/task-context.js";
 import { documentService } from "../services/documents.js";
 import { ISSUE_CONTINUATION_SUMMARY_DOCUMENT_KEY } from "../services/issue-continuation-summary.js";
@@ -163,7 +164,10 @@ describePostgres("heartbeat task context delivered to an adapter", () => {
     expect(run).not.toBeNull();
     await heartbeat.drainActiveRunExecutions();
     const finished = await heartbeat.getRun(run!.id);
-    expect(finished).toMatchObject({ status: "cancelled", error: "Queued messages were discarded before dispatch" });
+    expect(finished).toMatchObject({
+      status: "cancelled", errorCode: "queued_input_authority_invalid",
+      error: "Saved input is definitely invalid. This queued input was not dispatched.",
+    });
     expect(captured.has(run!.id)).toBe(false);
   });
 
@@ -464,19 +468,38 @@ describePostgres("heartbeat task context delivered to an adapter", () => {
       id: ownCommentId, companyId: f.companyId, issueId: f.issueId, authorType: "user", authorUserId: "context-user",
       body: "Authorized wake comment",
     });
+    // A mixed-company batch is invalid as a whole. The separate prompt
+    // read still scopes both IDs to this company and task.
+    expect((await readHeartbeatWakeComments(db, f.companyId, f.issueId, [ownCommentId, commentId]))
+      .map(comment => comment.id)).toEqual([ownCommentId]);
+    const invalid = await heartbeat.wakeup(f.agentId, {
+      source: "on_demand", triggerDetail: "manual", reason: "issue_commented", payload: { issueId: f.issueId },
+      contextSnapshot: { issueId: f.issueId, wakeCommentId: ownCommentId, wakeCommentIds: [ownCommentId, commentId] },
+    });
+    expect(invalid).not.toBeNull();
+    await heartbeat.drainActiveRunExecutions();
+    expect(await heartbeat.getRun(invalid!.id)).toMatchObject({
+      status: "cancelled", errorCode: "queued_input_authority_invalid",
+    });
+    expect(captured.has(invalid!.id)).toBe(false);
+    const correctedId = randomUUID();
+    await db.insert(issueComments).values({
+      id: correctedId, companyId: f.companyId, issueId: f.issueId, authorType: "user", authorUserId: "context-user",
+      body: "Authorized wake comment",
+    });
     const { context } = await execute(f, {
-      wakeCommentId: ownCommentId, wakeCommentIds: [ownCommentId, commentId],
+      wakeCommentId: correctedId, wakeCommentIds: [correctedId],
       paperclipWakeComment: { body: "FORGED comment" }, paperclipTaskMarkdown: "FORGED prompt",
       paperclipTaskMarkdownAssignment: "FORGED assignment", paperclipTaskMarkdownCompact: "FORGED compact",
       paperclipTaskMarkdownAssignmentCompact: "FORGED compact assignment",
     });
-    expect(context.paperclipWakeComment).toMatchObject({ id: ownCommentId, body: "Authorized wake comment" });
+    expect(context.paperclipWakeComment).toMatchObject({ id: correctedId, body: "Authorized wake comment" });
     expect(context.paperclipTaskMarkdown).toContain("Assignment description canary");
     for (const key of ["paperclipTaskMarkdown", "paperclipTaskMarkdownAssignment", "paperclipTaskMarkdownCompact", "paperclipTaskMarkdownAssignmentCompact", "paperclipWakePayload"]) {
       expect(JSON.stringify(context[key]) ?? "").not.toContain("FORGED");
       expect(JSON.stringify(context[key]) ?? "").not.toContain("OTHER COMPANY");
     }
-    expect(context.paperclipTurnContext).toMatchObject({ events: { comments: [{ id: ownCommentId }] } });
+    expect(context.paperclipTurnContext).toMatchObject({ events: { comments: [{ id: correctedId }] } });
   });
 
   it("clears stale wake comments and continuation data when the task has none", async () => {

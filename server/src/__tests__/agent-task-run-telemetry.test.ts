@@ -496,12 +496,15 @@ describeEmbeddedPostgres("emitAgentTaskRun", () => {
 });
 
 describe("agentRunFailureCause", () => {
-  it.each([
+  it.each(([
     [{ errorCode: "provider_auth_failed", providerFailureCategory: null }, "missing_access"],
     [{ errorCode: "adapter_failed", providerFailureCategory: "authentication" }, "missing_access"],
     [{ errorCode: "provider_quota", providerFailureCategory: null }, "provider_limit"],
     [{ errorCode: "adapter_failed", providerFailureCategory: "overloaded" }, "provider_limit"],
     [{ errorCode: "native_provider_model_rejected", providerFailureCategory: null }, "provider_error"],
+    [{ errorCode: "model_provider_mismatch", providerFailureCategory: null }, "waiting_for_person"],
+    [{ errorCode: "model_provider_mismatch", providerFailureCategory: "rate_limit" }, "waiting_for_person"],
+    [{ errorCode: "bridge_worker_route_invalid", providerFailureCategory: null }, "platform_error"],
     [{ errorCode: "adapter_failed", providerFailureCategory: "model_unavailable" }, "provider_error"],
     [{ errorCode: "provider_transport_failed", providerFailureCategory: "rate_limit" }, "provider_error"],
     [{ errorCode: "native_provider_usage_limit", providerFailureCategory: "authentication" }, "provider_limit"],
@@ -517,9 +520,11 @@ describe("agentRunFailureCause", () => {
     [{ errorCode: "timeout", providerFailureCategory: null }, "agent_error"],
     [{ errorCode: "some_future_code", providerFailureCategory: null }, "unknown"],
     [{ errorCode: null, providerFailureCategory: null }, "unknown"],
-  ] as const)("maps %o to %s", (input, expected) => {
-    expect(agentRunFailureCause(input)).toBe(expected);
-  });
+  ] as const).map(([input, expected]) => ({ input, expected })))(
+    "maps $input.errorCode ($input.providerFailureCategory) to $expected", ({ input, expected }) => {
+      expect(agentRunFailureCause(input)).toBe(expected);
+    },
+  );
 
   it("classifies every canonical run failure code", () => {
     const canonical = [

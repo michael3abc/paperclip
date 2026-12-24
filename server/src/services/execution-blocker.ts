@@ -170,6 +170,23 @@ function unsafeWorkspaceRestorePredicate() {
         and (${issueRecoveryActions.evidence}->>'workspaceRestoreFailure' = 'restore_unsafe_archive'
           or unsafe_source.result_json->>'workspaceRestoreFailure' = 'restore_unsafe_archive'))`,
     sql`not coalesce(${workspaceFileRecoveryReleasedCondition(runId)}, false)`,
+    // A resolved hold alone proves nothing about the archive. The recorded
+    // handoff must select a fresh directory for this exact source and keep
+    // the old files out. Native export and ownership gates remain independent.
+    sql`not coalesce((
+      ${issueRecoveryActions.status} = 'resolved' and ${issueRecoveryActions.outcome} = 'restored'
+      and ${issueRecoveryActions.ownerType} = 'system' and ${issueRecoveryActions.resolvedAt} is not null
+      and ${issueRecoveryActions.resolutionNote} = 'continued_fresh_from_last_saved'
+      and ${issueRecoveryActions.evidence}->'freshContinuation' @> jsonb_build_object(
+        'schema', 'paperclip.fresh-continuation.v1', 'isolation', 'fresh_isolated_workspace',
+        'sourceRunId', ${runId}::text)
+      and ${issueRecoveryActions.evidence}->'freshContinuationSettlement' @> jsonb_build_object(
+        'schema', 'paperclip.fresh-continuation.v1', 'actorType', 'system', 'actorId', 'fresh-continuation',
+        'decision', 'continue_in_fresh_run', 'sourceRunId', ${runId}::text, 'replay', 'none',
+        'isolation', 'fresh_isolated_workspace', 'heldFiles', 'kept_not_applied')
+      and nullif(${issueRecoveryActions.evidence}#>>'{freshContinuation,recordedAt}', '') =
+        ${issueRecoveryActions.evidence}#>>'{freshContinuationSettlement,recordedAt}'
+    ), false)`,
   );
 }
 

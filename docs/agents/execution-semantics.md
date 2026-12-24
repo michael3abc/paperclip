@@ -58,8 +58,11 @@ An unsafe archive (`restore_unsafe_archive`) is a file-integrity failure, not
 unconfirmed stop evidence. Its action/source-run pair must match company and
 task; it remains a workspace repair obligation until scoped verified repair,
 completed workspace recovery or a saved fresh-workspace readiness receipt is
-present. Resolved action history alone
-does not certify these files as safe. Board-owned unsaved native export recovery
+present. For an automatic handoff, match the resolved system action, source
+run, isolated directory decision, retained-file disposition and recording
+time on both fresh continuation receipts. Mismatches retain the hold. This
+only releases admission into the fresh workspace. It never certifies the
+old archive as safe or releases a separate retained export or ownership hold. Board-owned unsaved native export recovery
 retains its existing separate protection.
 Failed restores with a bound retained source also preserve their unsaved files.
 The predicate checks company, task, stopped run, native descriptor, lease and
@@ -187,7 +190,10 @@ recovery, stranded-issue reconciliation).
   deterministic code. Attributed system cancellation keeps its transient policy.
   Bridge model/provider mismatch is also a configuration choice in
   `continuation-cause.ts`; fresh-continuation JS and SQL reads must not treat it
-  as system-owned work to resend.
+  as system-owned work to resend. Run telemetry reports this configuration
+  mismatch as `waiting_for_person`, even with a generic provider category.
+  An invalid shared-worker selection is a separate platform setup error.
+  Telemetry does not create a wait, change assignment or authorize a retry.
 - Unknown codes: retry 3 times as transient, then treat as deterministic.
 
 An authorized Retry of a verified pre-dispatch cancellation uses that saved

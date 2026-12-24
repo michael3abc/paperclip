@@ -183,7 +183,7 @@ suite("fresh-continuation fallback", () => {
     { errorCode: "native_session_interrupted",
       error: "runner_ingress_unavailable: runnerd process failed: runner_harness_state_mismatch: resumed_unavailable" },
     { errorCode: "runner_harness_state_mismatch", error: "runner_harness_state_mismatch: resumed_unavailable" },
-  ])("continues a task whose resumed Runner harness was in the wrong state ($error)", async seed => {
+  ])("continues a task whose resumed Runner harness was in the wrong state (case %#, $error)", async seed => {
     const f = await unfinishedRun({ runtime: "native", ...seed });
     await settleUnrecoverableExecutions(db);
     await expectOneFreshSuccessor(f);
@@ -1429,6 +1429,20 @@ suite("fresh-continuation fallback", () => {
     expect(old).toMatchObject({ status: "active", cwd: "/workspaces/old-task-dir" });
     const [oldRun] = await loadAgentRunAuthentication(db, { runId: f.runId, companyId, agentId });
     expect(agentRunWritesRevoked(oldRun)).toBe(true);
+    for (const [key, replacement] of [
+      ["freshContinuation,sourceRunId", randomUUID()],
+      ["freshContinuationSettlement,sourceRunId", randomUUID()],
+      ["freshContinuationSettlement,heldFiles", "applied"],
+      ["freshContinuationSettlement,recordedAt", "different"],
+    ]) {
+      await db.update(issueRecoveryActions).set({
+        evidence: sql`jsonb_set(${issueRecoveryActions.evidence}, string_to_array(${key}, ','), to_jsonb(${replacement}::text))`,
+      }).where(eq(issueRecoveryActions.id, f.actionId!));
+      expect(await getExecutionBlocker(db, companyId, f.issueId)).toMatchObject({
+        obligationScope: "cleanup", runId: f.runId, recoveryActionId: f.actionId,
+      });
+      await db.update(issueRecoveryActions).set({ evidence: settled.evidence }).where(eq(issueRecoveryActions.id, f.actionId!));
+    }
     expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
     await occupySlot();
     await deliver();
@@ -1457,12 +1471,14 @@ suite("fresh-continuation fallback", () => {
       .toMatchObject({ kind: "exact_recovery_pending" });
   }, 60_000);
 
-  it("preserves a person's cleanup decision behind historical refused runs without an execution gate", async () => {
+  it("preserves the scoped unsafe-file hold behind historical refused runs until the person chooses", async () => {
     const f = await heldByOlderRun({ humanGate: true });
     await refusedAtDispatch(f, { wakeReason: "task_retry" });
     expect(await ensureFreshContinuation(db, { companyId, runId: f.runId, trigger: "held_recovery" }))
       .toMatchObject({ kind: "person_owned" });
-    expect(await getExecutionBlocker(db, companyId, f.issueId)).toBeNull();
+    expect(await getExecutionBlocker(db, companyId, f.issueId)).toMatchObject({
+      obligationScope: "cleanup", runId: f.runId, recoveryActionId: f.actionId, canContinue: false,
+    });
     expect(await holdRow(f.actionId!)).toMatchObject({ status: "active", ownerUserId: userId });
   }, 60_000);
 

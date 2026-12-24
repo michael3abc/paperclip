@@ -6,7 +6,10 @@ priority, native harness compaction and the single-delivery contract in
 `docs/agents/session-bridge.md`. See `docs/agents/execution-semantics.md` for
 cancellation ancestry and routine repair ownership. A missing or conflicting
 shared-worker route needs a corrected selection. Do not substitute the agent
-default or relabel that setup error as a transient retry.
+default or relabel that setup error as a transient retry. Keep telemetry for
+`model_provider_mismatch` aligned with the person-owned configuration codes.
+A resolved unsafe archive requires a matching isolation and settlement receipt
+before an automatic fresh run can proceed. Never apply files from the old root.
 
 HOM-1710 keeps Bridge main Harness, model, effort and Fast personal to a Chat.
 Only the owner with main configuration access may write the Chat revision.
