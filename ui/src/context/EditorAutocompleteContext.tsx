@@ -29,6 +29,9 @@ export interface RoutineCommandOption {
 }
 
 export interface ActionCommandOption {
+  group?: string;
+  insertText?: string;
+  openInline?: () => void;
   id: string;
   kind: "action";
   command: string;

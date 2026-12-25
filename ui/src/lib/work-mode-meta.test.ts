@@ -14,9 +14,9 @@ describe("work mode metadata", () => {
     expect(nextWorkMode("ask")).toBe("standard");
   });
 
-  it("offers native plan after Plan mode only where a composer enables it", () => {
-    expect(workModeMetaList({ nativePlan: true }).map((mode) => mode.value)).toEqual(["standard", "planning", "native_plan", "ask"]);
-    expect(nextWorkMode("planning", { nativePlan: true })).toBe("native_plan");
+  it("replaces Plan mode with native plan only where a composer enables it", () => {
+    expect(workModeMetaList({ nativePlan: true }).map((mode) => mode.value)).toEqual(["standard", "native_plan", "ask"]);
+    expect(nextWorkMode("standard", { nativePlan: true })).toBe("native_plan");
     expect(nextWorkMode("native_plan", { nativePlan: true })).toBe("ask");
     // A composer without the option leaves a saved native plan for Auto mode.
     expect(nextWorkMode("native_plan")).toBe("standard");

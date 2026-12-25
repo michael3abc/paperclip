@@ -641,3 +641,16 @@ for at most six checks per episode. They wait for outstanding reads, preserve
 the budget across visibility changes, and stop when the qualifying placeholder
 clears or the thread unmounts. Existing query error surfaces and server admission
 still apply.
+
+
+### Personal Agent Chat commands
+
+Claude and Codex main Chats use one Native plan entry via the add menu, shortcut or `/plan`.
+The signed-in Chat owner can read `GET /api/issues/{id}/chat-commands?catalog=1` to see this thread's supported commands,
+project capabilities, skills, permissions, context, reported costs, native goal and original-turn progress.
+The client keeps company skills, routines, attachments and `/new`. Unsupported commands show a reason.
+`/status` and `/goal` read without posting input. Codex goal set, pause, resume, clear and idle compaction use
+`POST /api/issues/{id}/chat-commands` with a fresh request ID and the last read revision.
+Changing Chat generation or model invalidates an old control. A missing confirmation requires a fresh read.
+An earlier turn's activity, time of last update and stale background reports are distinct from the user's next message.
+Document planning and task goal actions remain available on ordinary tasks.

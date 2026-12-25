@@ -1,4 +1,5 @@
-import { chatModelWrite, draftModelWrite, readChatModel, validateChatModel } from "../services/chat-model.js";
+import { callChatCommands, chatCommandBody, commandScope, pendingCardProgress } from "../services/chat-commands.js";
+import { chatTurnConfig, chatModelWrite, draftModelWrite, readChatModel, validateChatModel } from "../services/chat-model.js";
 import { editResendIssueCommentSchema } from "@paperclipai/shared";
 import { editResendIssueComment } from "../services/issue-comment-edit-resend.js";
 import { withCommentNonDelivery } from "../services/comment-non-delivery.js";
@@ -138,6 +139,7 @@ import {
   documents,
   executionWorkspaces,
   heartbeatRuns,
+  heartbeatRunEvents,
   issueApprovals,
   issueAccessGrants,
   issueComments,
@@ -10042,6 +10044,45 @@ export function issueRoutes(
     });
     res.json(removed);
   });
+
+  // Personal controls never enter the comment/wakeup queue. Resolve the target on every request.
+  async function nativeChatCommands(req: Request, res: Response) {
+    const write = req.method === "POST";
+    if (req.actor.type !== "board" || !req.actor.userId) throw forbidden("Chat owner required");
+    const chat = await getAccessibleResource(req, res, getIssueById(req, req.params.id as string), "Chat not found");
+    if (!chat || !await assertIssueReadAllowed(req, res, chat)) return;
+    if (!chat.conversationAgentId || chat.conversationUserId !== req.actor.userId) throw notFound("Chat not found");
+    if (!(await instanceSettings.getExperimental()).enableAgentChat) throw notFound("Agent Chat is disabled");
+    const main = await agentsSvc.getById(chat.conversationAgentId);
+    if (!main) throw notFound("Agent not found");
+    if (write) {
+      const decision = await decideIssueAccess(req, chat, "issue:mutate");
+      if (!decision.allowed) throw forbidden(decision.explanation);
+      if (!await assertBoardCommentNotPaused(req, res, chat)) return;
+      if (chat.workMode === "native_plan" || chat.workMode === "ask" || chat.workMode === "planning")
+        throw conflict("Leave read-only mode before changing the session.");
+    }
+    const saved = readChatModel(chat.assigneeAdapterOverrides);
+    const config = chatTurnConfig(main.adapterConfig, saved?.selection);
+    const scope = commandScope(chat, req.actor.userId, main, config, write);
+    const input = write ? chatCommandBody.parse(req.body) : { catalog: req.query.catalog === "1" };
+    const snapshot = await callChatCommands(findActiveServerAdapter("ccpocket_bridge"),
+      { ...scope, selectionRevision: saved?.revision ?? null, ...input });
+    const runId = chat.executionRunId ?? chat.checkoutRunId;
+    let progress = null;
+    if (runId && !write) {
+      const e = heartbeatRunEvents;
+      // These are already redacted progress snippets from the original card, never a new reply.
+      const recent = await db.select({ kind: e.eventType, text: e.message, at: e.createdAt }).from(e)
+        .where(and(eq(e.companyId, chat.companyId), eq(e.agentId, main.id), eq(e.runId, runId)))
+        .orderBy(desc(e.seq)).limit(96);
+      progress = pendingCardProgress(recent);
+    }
+    res.set("Cache-Control", "private, no-store");
+    res.json({ ...snapshot, progress });
+  }
+  router.get("/issues/:id/chat-commands", nativeChatCommands);
+  router.post("/issues/:id/chat-commands", validate(chatCommandBody), nativeChatCommands);
 
   router.get("/issues/:id/runner-goal", async (req, res) => {
     const id = req.params.id as string;

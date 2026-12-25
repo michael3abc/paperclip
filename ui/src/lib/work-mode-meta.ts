@@ -54,13 +54,13 @@ const ASK_META: WorkModeMeta = { value: "ask", label: "Ask mode", icon: MessageC
 
 export function workModeMetaList(options: WorkModeOptions = {}): WorkModeMeta[] {
   return options.nativePlan
-    ? [STANDARD_META, PLANNING_META, NATIVE_PLAN_META, ASK_META]
+    ? [STANDARD_META, NATIVE_PLAN_META, ASK_META]
     : [STANDARD_META, PLANNING_META, ASK_META];
 }
 
 export function workModeMetaFor(mode: IssueWorkMode): WorkModeMeta {
   const modes = workModeMetaList({ nativePlan: true });
-  return modes.find((meta) => meta.value === mode) ?? modes[0]!;
+  return mode === "planning" ? PLANNING_META : modes.find((meta) => meta.value === mode) ?? modes[0]!;
 }
 
 export function nextWorkMode(mode: IssueWorkMode, options: WorkModeOptions = {}): IssueWorkMode {

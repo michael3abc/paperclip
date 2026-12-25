@@ -1,3 +1,4 @@
+import { chatCommandBody } from "../services/chat-commands.js";
 import { chatModelWrite, draftModelWrite } from "../services/chat-model.js";
 import { completeIssueExternalWaitSchema, registerIssueExternalWaitSchema } from "@paperclipai/shared";
 import {
@@ -4994,6 +4995,19 @@ registry.registerPath({
   summary: "Get issue heartbeat context",
   request: { params: z.object({ id: z.string() }) },
   responses: { 200: r.ok(), 401: r.unauthorized },
+});
+
+registry.registerPath({
+  method: "get", path: "/api/issues/{id}/chat-commands", tags: ["issues"],
+  summary: "Read personal Agent Chat commands, native goal and original turn activity",
+  request: { params: z.object({ id: z.string() }), query: z.object({ catalog: z.literal("1").optional() }) },
+  responses: { 200:r.ok(), 401:r.unauthorized, 403:r.forbidden, 404:r.notFound, 409:r.conflict },
+});
+registry.registerPath({
+  method: "post", path: "/api/issues/{id}/chat-commands", tags: ["issues"],
+  summary: "Apply one revision-bound goal or compaction action to the current personal Chat",
+  request: { params: z.object({ id: z.string() }), body: jsonBody(chatCommandBody) },
+  responses: { 200:r.ok(), 400:r.badRequest, 401:r.unauthorized, 403:r.forbidden, 404:r.notFound, 409:r.conflict },
 });
 
 registry.registerPath({

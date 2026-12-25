@@ -1,3 +1,4 @@
+import { nativeOptions, useNativeChat, reviewCommand } from "./NativeChatCommands";
 import { useChatAgent, ChatModelContext } from "./chat-model";
 import type { AttachmentUploadOptions } from "@/api/issues";
 import { createUuid } from "@/lib/uuid";
@@ -119,6 +120,7 @@ export interface TaskChatComposerTakeover {
 }
 
 interface TaskChatComposerProps {
+  nativeChatId?: string;
   onAdd?: (
     body: string,
     reopen?: boolean,
@@ -356,6 +358,7 @@ function escapeMarkdownLabel(name: string): string {
 }
 
 export function TaskChatComposer({
+  nativeChatId,
   onAdd,
   creation,
   confirmedSubmissionIds,
@@ -423,7 +426,7 @@ export function TaskChatComposer({
   const [pendingModeOverride, setPendingMode] = useState<IssueWorkMode | null>(null);
   const modeChoiceGeneration = useRef(0);
   const sentModeChoice = useRef<{ attemptId: string; generation: number } | null>(null);
-  const pendingMode = creation ? workMode : pendingModeOverride ?? workMode;
+  const selectedMode = creation ? workMode : pendingModeOverride ?? workMode;
   const [pendingAssignee, setPendingAssignee] = useState<string | null>(null);
   const coordinator = useCoordinatorPresentation();
   const [localRunSettings, setLocalRunSettings] = useState<ComposerRunSettings | null>(null);
@@ -652,6 +655,16 @@ export function TaskChatComposer({
   const nativePlan = mainAgentModelAgent ? mainAgentNativePlan(mainAgentModelAgent) : undefined;
   // `/plan` selects Native plan wherever the composer offers it (main-agent chats only).
   const nativePlanCommand = Boolean(nativePlan && onWorkModeChange && !queuedEdit);
+  const pendingMode = nativePlanCommand && selectedMode === "planning" ? "native_plan" : selectedMode;
+  const commandChat = mainAgentModelAgent && !queuedEdit && /\/(codex|claude)\//.test(String(mainAgentModelAgent.adapterConfig?.model)) ? nativeChatId : undefined;
+  const native = useNativeChat(commandChat, String(mainAgentModelAgent?.adapterConfig?.model ?? ""),
+    JSON.stringify([control?.key ?? draftKey, control?.generation]), Boolean(onStop), pendingMode !== "standard" || disabled || Boolean(pause || takeover || uncertainSubmission));
+  const commands = nativeOptions(native.data).map(option => {
+    if (["goal","skills","context","permissions","cost","status"].includes(option.command))
+      return { ...option, openInline: () => native.open(option.command) };
+    if (option.command === "plan") return { ...option, openInline: () => changeMode("native_plan") };
+    return option;
+  });
   const swarmSetting = useAntigravitySwarmSetting();
   // A light hint that the message will start a swarm (the server decides on send).
   // A bare /swarm is refused on send, so it gets no hint.
@@ -886,6 +899,37 @@ export function TaskChatComposer({
     const submittedAttachments = attachmentsRef.current;
     const submittedAssignee = pendingAssigneeRef.current;
     const submittedModeGeneration = modeChoiceGeneration.current;
+    if (commandChat) {
+      const line = submittedBody.trim();
+      const match = /^\/([\p{L}\p{N}_.:@-]+)(?:\s+([\s\S]*))?$/u.exec(line);
+      const goal = parseRunnerGoalCommand(submittedBody);
+      const name = goal.matched ? "goal" : match?.[1];
+      const option = commands.find(c => c.command === name);
+      if (option?.disabled) { setActionError(option.disabledReason ?? "Command unavailable"); return; }
+      if (name === "review" && (line.length > 1008 || /[\r\n]/.test(line))) {
+        setActionError("Use a single /review line with at most 1,000 characters of instructions."); return;
+      }
+      if (name === "review" && (!reviewCommand(native.data) || pendingMode !== "standard" || submittedAttachments.length)) {
+        setActionError("Native review requires an available Claude session in Standard mode without attachments."); return;
+      }
+      if (name && ["goal","skills","permissions","status","context","compact","cost"].includes(name)) {
+        setActionError(null);
+        let ok = true;
+        if (goal.matched) {
+          if ("error" in goal) { setActionError(goal.error); return; }
+          const cmd = goal.command;
+          if (cmd.action === "focus" || cmd.action === "edit") native.open("goal");
+          else {
+            if (submittedAttachments.length) { setActionError("Use the Goal card to keep attachments in your draft."); return; }
+            ok = cmd.action === "create" ? await native.apply("set", cmd.objective) : await native.apply(cmd.action);
+          }
+        } else if (match?.[2]) { setActionError("This command takes no arguments."); return; }
+        else if (name === "compact") ok = await native.apply("compact");
+        else native.open(name);
+        if (ok && isCurrentAccount() && bodyRef.current === submittedBody) { changeBody(""); editorRef.current?.clear(); }
+        return;
+      }
+    }
     const planCommand = queuedEdit || !onWorkModeChange || (conversationMode && !nativePlanCommand)
       ? ({ kind: "none" } as const)
       : planSubmission(submittedBody, attachedRefs.length > 0);
@@ -902,6 +946,9 @@ export function TaskChatComposer({
       return;
     }
     const submissionMode: IssueWorkMode = planCommand.kind === "send" ? planMode : pendingMode;
+    if (submissionMode === "native_plan" && native.data && !native.data.nativePlan) {
+      setActionError("Native Plan is unavailable on this host. No message was sent."); return;
+    }
     // A queued edit keeps its exact text; everywhere else a leading /swarm is a request.
     const swarmCommand = queuedEdit ? null : parseSwarmCommand(submittedBody);
     if (swarmCommand && !swarmCommand.request) {
@@ -926,7 +973,7 @@ export function TaskChatComposer({
       ? ({ matched: false } as const)
       : parseRunnerGoalCommand(submittedBody);
     if (goalCommand.matched && conversationMode) {
-      setActionError("Create a separate task for work that needs an ongoing execution goal.");
+      setActionError("This conversation does not expose native goal controls.");
       return;
     }
     if (goalCommand.matched) {
@@ -1388,6 +1435,7 @@ export function TaskChatComposer({
         onPasteCapture={handlePasteCapture}
       >
         {creation?.header}
+        {native.panel}
         {uncertainSubmission ? (
           <PendingSendNotice
             className="mb-3"
@@ -1445,7 +1493,7 @@ export function TaskChatComposer({
               }
               readOnly={disabled || !!uncertainSubmission || Boolean(creation && (submitting || creation.readOnly))}
               mentions={mentions}
-              actionCommands={conversationMode ? [{
+              actionCommands={commandChat ? commands : conversationMode ? [{
                 id: "action:new", kind: "action", command: "new", name: "New session",
                 description: "Start fresh context here, preserving conversation history.", aliases: ["new"],
                 disabled,
@@ -1580,7 +1628,7 @@ export function TaskChatComposer({
               onModeChange={!queuedEdit && onWorkModeChange ? changeMode : undefined}
               nativePlan={nativePlan}
               onAttachFile={canAcceptFiles ? () => fileInputRef.current?.click() : undefined}
-              onGoal={!queuedEdit && !conversationMode && attachments.length === 0 &&
+              onGoal={commandChat && native.data?.goalKnown ? () => native.open("goal") : !queuedEdit && !conversationMode && attachments.length === 0 &&
                 runnerGoalCapability?.availability === "available" && onRunnerGoalCommand
                 ? prepareGoal : undefined}
               disabled={disabled || !!uncertainSubmission || Boolean(creation?.readOnly)}

@@ -52,7 +52,7 @@ export function ComposerAddMenu({
     ...(privacy ? [{ id: "composer-add-private", label: "Private task", detail: privacy.inherited, Icon: Lock, select: () => privacy.onChange(!privacy.private), selected: privacy.private, disabled: Boolean(privacy.inherited) }] : []),
     ...(onGoal ? [{ id: "composer-add-goal", label: "Goal", detail: "Keep pursuing", Icon: Target, select: onGoal }] : []),
     ...(onModeChange ? [
-      { id: "composer-add-plan", label: "Plan mode", detail: "Plan before acting", Icon: ClipboardList, select: () => onModeChange(mode === "planning" ? "standard" : "planning"), selected: mode === "planning" },
+      ...(!nativePlan ? [{ id: "composer-add-plan", label: "Plan mode", detail: "Plan before acting", Icon: ClipboardList, select: () => onModeChange(mode === "planning" ? "standard" : "planning"), selected: mode === "planning" }] : []),
       ...(nativePlan ? [{ id: "composer-add-native-plan", label: "Native plan", detail: "Harness plan, approve to build",
         hint: nativePlan.hint ?? undefined, Icon: ClipboardCheck,
         select: () => onModeChange(mode === "native_plan" ? "standard" : "native_plan"), selected: mode === "native_plan" }] : []),

@@ -614,7 +614,7 @@ function slashCommandLabel(option: SlashCommandOption): string {
 }
 
 function slashCommandMarkdown(option: SlashCommandOption): string {
-  if (option.kind === "action") return `/${option.command}`;
+  if (option.kind === "action") return option.insertText ?? `/${option.command}`;
   if (option.kind === "routine") {
     return `[${slashCommandLabel(option)}](${buildRoutineMentionHref(option.routineId)})`;
   }
@@ -880,13 +880,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
           if (!q) return true;
           return command.aliases.some((alias) => alias.toLowerCase().includes(q));
         })
-        .slice(0, MAX_AUTOCOMPLETE_OPTIONS);
+        .slice(0, actionCommands.some(option => option.kind === "action" && option.group) ? undefined : MAX_AUTOCOMPLETE_OPTIONS);
     }
     if (!mentions) return [];
     return mentions
       .filter((m) => m.name.toLowerCase().includes(q))
       .slice(0, MAX_AUTOCOMPLETE_OPTIONS);
-  }, [mentionState, mentions, slashCommands]);
+  }, [mentionState, mentions, slashCommands, actionCommands]);
 
   const insertMarkdown = useCallback((markdown: string) => {
     if (readOnly) return;
@@ -1256,7 +1256,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
       if (!state) return false;
       if (option.kind === "action" && option.disabled) return false;
       const current = latestValueRef.current;
-      const next = preserveTrailingMarkdownSpaces(applyMention(current, state, option));
+      const anchor = current.lastIndexOf(state.marker + state.query);
+      const inline = option.kind === "action" && option.openInline && anchor >= 0 &&
+        (current.slice(0, anchor).trim() || !["plan", "goal", "review", "compact"].includes(option.command));
+      const next = preserveTrailingMarkdownSpaces(inline
+        ? current.slice(0, anchor) + current.slice(anchor + 1 + state.query.length)
+        : applyMention(current, state, option));
+      if (inline && option.kind === "action") option.openInline?.();
       if (next !== current) {
         latestValueRef.current = next;
         echoIgnoreMarkdownRef.current = next;
@@ -1829,8 +1835,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
                   </span>
                 )}
                 {option.kind === "action" && (
-                  <span className="ml-auto max-w-28 truncate text-(length:--text-nano) text-popover-foreground/70">
-                    {option.disabled ? option.disabledReason : option.description}
+                  <span className="ml-auto max-w-[60%] truncate text-(length:--text-nano) text-popover-foreground/70">
+                    {option.group && <strong className="mr-2">{option.group}</strong>}{option.disabled ? option.disabledReason : option.description}
                   </span>
                 )}
               </button>

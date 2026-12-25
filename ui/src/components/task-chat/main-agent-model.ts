@@ -66,7 +66,7 @@ export function sameSelection(a: MainAgentModelSelection, b: MainAgentModelSelec
  * option stays enabled and says what an older Bridge does with it.
  */
 export const NATIVE_PLAN_CODEX_HINT =
-  "Codex native plan needs a CC Pocket Bridge with Codex plan support (codex_plan_client_drive_v1). On an older Bridge this message runs as Plan mode instead.";
+  "Codex native plan needs a CC Pocket Bridge with Codex plan support (codex_plan_client_drive_v1). If unavailable, no message is sent.";
 
 export interface MainAgentNativePlan {
   /** English tooltip shown with the option; null when nothing needs explaining. */

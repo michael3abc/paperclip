@@ -2974,6 +2974,31 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
     }
   });
 
+  it("keeps native goal commands out of the busy model queue and retains the draft on an uncertain response", async () => {
+    const model = "controller-host/codex/gpt-6-astra";
+    const main = { id:"current", name:"Test", adapterType:"ccpocket_bridge", adapterConfig:{model,role:"main",hostId:"controller-host",provider:"codex"} } as unknown as Agent;
+    const snapshot = { attached:true, nativePlan:true, model, provider:"codex", goalKnown:true, goal:null, revision:"b".repeat(64), builtins:["goal","plan"] };
+    const get = vi.spyOn(api,"get").mockResolvedValue(snapshot);
+    const post = vi.spyOn(api,"post").mockRejectedValue(Error("Unknown delivery"));
+    const onAdd = vi.fn();
+    const client = new QueryClient({ defaultOptions:{queries:{retry:false}} });
+    try {
+      render(<QueryClientProvider client={client}><ToastProvider>
+        <TaskChatComposer nativeChatId="chat" conversationMode companyId="company" workMode="standard"
+          onAdd={onAdd} onStop={vi.fn()} onWorkModeChange={vi.fn()} currentAssigneeValue="agent:current" modelAgents={new Map([[main.id,main]])} />
+      </ToastProvider></QueryClientProvider>);
+      await flushAsync();
+      typeText("/goal");
+      await act(async()=>sendButton().click());
+      expect(container.querySelector('[data-testid="native-chat-panel"]')?.textContent).toContain("No active goal");
+      typeText("/goal Review the clip");
+      await act(async()=>sendButton().click());
+      expect(post).toHaveBeenCalledWith("/issues/chat/chat-commands",expect.objectContaining({action:"set",objective:"Review the clip"}));
+      expect(editable().textContent).toBe("/goal Review the clip");
+      expect(onAdd).not.toHaveBeenCalled();
+    } finally { render(<></>); client.clear(); get.mockRestore(); post.mockRestore(); }
+  });
+
   it("offers Native plan in main-agent chats, with an older-Bridge tooltip for Codex", async () => {
     const boardAccess = vi.spyOn(accessApi, "getCurrentBoardAccess").mockResolvedValue({
       user: null, userId: "user-1", isInstanceAdmin: false, companyIds: ["chat-company"], source: "local_implicit", keyId: null,
@@ -3000,10 +3025,10 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
       flushSync(() => item()!.click());
       expect(chip()?.getAttribute("data-pending-work-mode")).toBe("native_plan");
       expect(chip()?.textContent).toContain("Native plan");
-      // Keyboard cycling includes it after Plan mode.
+      // Native Plan replaces document planning in this Chat.
       flushSync(() => chip()!.click());
       const cycle = () => flushSync(() => editable().dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "Period", metaKey: true, bubbles: true, cancelable: true })));
-      cycle(); cycle();
+      cycle();
       expect(chip()?.getAttribute("data-pending-work-mode")).toBe("native_plan");
 
       // The provider segment of a qualified model identifies a Claude main without an explicit provider.
@@ -3018,7 +3043,7 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
       openComposerAddMenu();
       expect(item()?.hasAttribute("data-disabled")).toBe(false);
       expect(hint()?.textContent).toContain(NATIVE_PLAN_CODEX_HINT);
-      expect(NATIVE_PLAN_CODEX_HINT).toMatch(/codex_plan_client_drive_v1\). On an older Bridge this message runs as Plan mode instead\.$/);
+      expect(NATIVE_PLAN_CODEX_HINT).toMatch(/codex_plan_client_drive_v1\). If unavailable, no message is sent\.$/);
       flushSync(() => item()!.click());
       expect(chip()?.getAttribute("data-pending-work-mode")).toBe("native_plan");
 

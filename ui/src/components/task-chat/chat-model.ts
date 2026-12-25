@@ -7,6 +7,7 @@ import { queryKeys } from "@/lib/queryKeys";
 
 export interface ChatModelControl {
   key: string;
+  generation?: number;
   selection: ChatSelection | null;
   save: (next: ChatSelection | null) => Promise<void>;
   barrier: { flush?: () => void; pending?: Promise<void> };
@@ -44,7 +45,7 @@ export function useChatModel(companyId: string | null, userId: string | null, ag
   // A queued save may advance only from this render or its own successful predecessor.
   let expectedRevision = chatModelOf(issue)?.revision ?? null;
   const control: ChatModelControl = {
-    key, selection, barrier: session.barrier,
+    key, generation: issue?.conversationSessionGeneration, selection, barrier: session.barrier,
     async save(next) {
       if (!companyId || !agentId || !isCurrentScope()) throw new Error("Missing Chat identity");
       if (!issue) {
