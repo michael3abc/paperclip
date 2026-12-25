@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import { ChevronDown, Clock3, Ellipsis, Pause, Pencil, Play, RotateCw, Target, Trash2, X, type LucideIcon } from "lucide-react";
 import { api } from "@/api/client";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Textarea } from "@/components/ui/textarea";
+import { cn, formatDurationMs, formatTokens } from "@/lib/utils";
 import { createUuid } from "@/lib/uuid";
 import type { ActionCommandOption } from "@/context/EditorAutocompleteContext";
+import { TaskChatComposerBar } from "./TaskChatComposerBar";
 
 type Goal = { objective: string; status: string; updatedAt?: number | null; tokensUsed: number | null; tokenBudget: number | null; timeUsedSeconds: number | null };
 type Catalog = { commands: string[]; skills: string[]; apps: string[]; plugins: string[] };
@@ -21,7 +27,7 @@ const help: Record<string, string> = {
   new: "Start fresh context here, preserving conversation history.",
 };
 const words = (list?: string[]) => list?.length ? list.join(" · ") : "—";
-const time = (value?: string | null) => value ? new Date(value).toLocaleTimeString() : "—";
+const time = (value?: string | null) => value ? new Date(value).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : "—";
 const amount = (value?: number | null) => value == null ? "—" : value.toLocaleString();
 
 export function nativeOptions(data?: Snapshot): ActionCommandOption[] {
@@ -67,7 +73,10 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
   const endpoint = "/issues/" + issueId + "/chat-commands";
   const [record, setRecord] = useState<{ key: string; data: Snapshot }>();
   const [pane, setPane] = useState("");
-  const [objective, setObjective] = useState("");
+  const [draft, setDraft] = useState<string | null>(null);
+  const goalToggle = useRef<HTMLButtonElement>(null);
+  const goalEditor = useRef<HTMLTextAreaElement>(null);
+  const focusEdit = useRef(false);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState("");
@@ -92,7 +101,8 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
     }
   }
   useEffect(() => {
-    setPane(""); setNotice(""); setObjective(""); setError(""); setRecord(undefined); setPending(false);
+    focusEdit.current = false;
+    setPane(""); setNotice(""); setDraft(null); setError(""); setRecord(undefined); setPending(false);
     void refresh(true);
     const focus = () => { if (!document.hidden) void refresh(true); };
     window.addEventListener("focus", focus);
@@ -112,8 +122,14 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
     try {
       const next = await api.post<Snapshot>(endpoint, { requestId:createUuid(), revision:data.revision, action, objective:text });
       if (current.current !== key) return false;
-      setRecord({ key, data:{ ...data, ...next } }); setObjective(""); setPane(action === "compact" ? "context" : "goal");
-      setNotice(action === "compact" ? "Compaction confirmed." : "Goal updated.");
+      setRecord({ key, data: { ...data, ...next } });
+      if (action === "compact") {
+        setPane("context");
+        setNotice("Compaction confirmed.");
+      } else if (action === "set" || action === "clear") {
+        setDraft(null);
+        setPane("");
+      }
       return true;
     } catch (err) {
       if (current.current === key) setNotice(err instanceof Error ? err.message : "Command not confirmed. Check status before trying again.");
@@ -123,54 +139,220 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
       if (current.current === key) void refresh(true);
     }
   }
-  function open(name: string) {
-    setPane(name); setNotice(""); setObjective(name === "goal" ? data?.goal?.objective ?? "" : "");
+  function startEdit() {
+    if (readOnly || !data?.goalKnown) return;
+    focusEdit.current = true;
+    setDraft(previous => previous ?? data.goal?.objective ?? "");
+  }
+  function cancelEdit() {
+    setDraft(null);
+    goalToggle.current?.focus();
+  }
+  function open(name: string, edit = false) {
+    setPane(name);
+    setNotice("");
+    if (edit) startEdit();
     void refresh(true);
+  }
+  function toggle(name: string) {
+    if (pane === name) setPane("");
+    else open(name);
   }
   const goal = data?.goal;
   const activity = data?.progress;
+  const expanded = pane === "goal";
+  const showStatus = pane === "status";
+  const editing = expanded && draft !== null;
+  useEffect(() => {
+    // Focus only after an explicit edit request, never on a poll or disclosure.
+    if (editing && focusEdit.current) {
+      focusEdit.current = false;
+      goalEditor.current?.focus();
+    }
+  }, [editing]);
   const disabled = pending || readOnly || !!error || !data?.goalKnown;
-  const btn = "rounded px-2 py-1 text-xs hover:bg-accent disabled:opacity-50";
+  const save = () => {
+    if (!disabled && draft?.trim()) void apply("set", draft.trim());
+  };
+  const reload = <PanelAction icon={RotateCw} label="Refresh" disabled={pending} onClick={() => void refresh(true)} />;
   const visible = !!issueId && !!(goal || pane || activity || notice || error);
   const panel = visible ? (
-    <section data-testid="native-chat-panel" className="mb-2 min-w-0 rounded-lg border border-border/60 bg-muted/25 px-3 py-2 text-xs">
-      {activity && <div className="mb-1" role="status">
-        <strong>Waiting for the preceding turn · {time(activity.at)}</strong>
-        <div className="text-muted-foreground">Your message is waiting. Latest progress from the original session</div>
-        {activity.text && <p className="max-h-24 overflow-auto whitespace-pre-wrap break-words">{time(activity.textAt)} · {activity.text}</p>}
-      </div>}
-      {goal && <button type="button" onClick={() => open("goal")} className="flex w-full min-w-0 items-center gap-2 text-left">
-        <strong className="shrink-0">Goal · {goal.status}</strong><span className="min-w-0 flex-1 truncate">{goal.objective}</span>
-        <span className="shrink-0 text-muted-foreground">{amount(goal.tokensUsed)}{goal.tokenBudget != null ? " / " + amount(goal.tokenBudget) : ""} tokens · {amount(goal.timeUsedSeconds)}s</span>
-      </button>}
-      {pane && <div className="mt-1 max-h-52 overflow-auto break-words">
-        <div className="flex items-center gap-2"><strong>/{pane}</strong><span>{data?.waiting ? "Waiting for input" : data?.status} · {time(data?.updatedAt)}</span>
-          <button type="button" className={btn + " ml-auto"} onClick={() => void refresh(true)}>Refresh</button>
-          <button type="button" className={btn} onClick={() => { setPane(""); setNotice(""); }}>Close</button></div>
-        {!data?.attached && <p>{data ? "Start this conversation to attach a live session." : "Reading session…"}</p>}
-        {pane === "status" && <div>{activity ? "Pending delivery" : data?.status} · {goal?.status ?? (data?.goalKnown ? "No goal" : "Goal unavailable")}</div>}
-        {pane === "goal" && <>
-          {goal?.updatedAt && <p>Updated · {time(new Date(goal.updatedAt < 1e12 ? goal.updatedAt * 1000 : goal.updatedAt).toISOString())}</p>}
-          <p className="whitespace-pre-wrap break-words">{data?.goalKnown ? goal?.objective ?? "No active goal" : "Native goal controls unavailable."}</p>
-          <div className="flex flex-wrap gap-1">
-            {goal && <>
-              <button type="button" className={btn} disabled={disabled} onClick={() => setObjective(goal.objective)}>Edit</button>
-              <button type="button" className={btn} disabled={disabled || !["active","paused"].includes(goal.status)} onClick={() => void apply(goal.status === "paused" ? "resume" : "pause")}>{goal.status === "paused" ? "Resume" : "Pause"}</button>
-              <button type="button" className={btn} disabled={disabled} onClick={() => void apply("clear")}>Clear</button>
+    <TaskChatComposerBar
+      data-testid="native-chat-panel"
+      className="@container -mb-2 min-w-0 divide-y divide-border/50 bg-muted/35 text-xs shadow-none"
+    >
+      {(goal || expanded) && (
+        <section aria-label="Session goal" className="px-2 py-1">
+          <div className="flex min-w-0 items-center gap-1">
+            <button
+              type="button"
+              ref={goalToggle}
+              aria-expanded={expanded}
+              onClick={() => toggle("goal")}
+              className={disclosure}
+            >
+              <Target aria-hidden className={cn("size-4 shrink-0", goal?.status === "active" && "text-(--status-agent-running)")} />
+              <span className="shrink-0 text-sm font-medium">Goal</span>
+              {goal && (
+                <span role="status" className={cn(
+                  "truncate capitalize text-muted-foreground",
+                  expanded ? "sr-only @xs:not-sr-only" : goal.status === "active" && "sr-only @sm:not-sr-only",
+                )}>
+                  {goal.status.replaceAll("_", " ")}
+                </span>
+              )}
+              <ChevronDown aria-hidden className={cn("size-3.5 shrink-0 text-muted-foreground", expanded && "rotate-180")} />
+              {!expanded && goal && <>
+                <span className="min-w-0 flex-1 truncate text-sm text-foreground/85">{goal.objective}</span>
+                <span className="hidden shrink-0 text-muted-foreground tabular-nums @lg:inline">
+                  {goalUsage(goal, true)}
+                </span>
+              </>}
+            </button>
+            {!editing && <>
+              {expanded && !goal && reload}
+              {expanded && goal && (
+                <PanelAction label="Edit goal" icon={Pencil} disabled={disabled} onClick={startEdit} />
+              )}
+              {goal?.status === "active" && <PanelAction icon={Pause} label="Pause goal" disabled={disabled} onClick={() => void apply("pause")} />}
+              {goal?.status === "paused" && <PanelAction icon={Play} label="Resume goal" disabled={disabled} onClick={() => void apply("resume")} />}
+              {expanded && goal && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button type="button" variant="ghost" size="icon-sm" aria-label="More goal actions" title="More goal actions" className={actionStyle}>
+                      <Ellipsis aria-hidden />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" side="top">
+                    <DropdownMenuItem disabled={pending} onSelect={() => void refresh(true)}>
+                      <RotateCw aria-hidden /> Refresh
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem variant="destructive" disabled={disabled} onSelect={() => void apply("clear")}>
+                      <Trash2 aria-hidden /> Clear goal
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
             </>}
-            <input aria-label="Goal objective" className="min-w-24 flex-1 rounded border px-2" value={objective} disabled={disabled} maxLength={4000}
-              placeholder="Goal objective" onChange={e => setObjective(e.target.value)} onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }} />
-            <button type="button" className={btn} disabled={disabled || !objective.trim()} onClick={() => void apply("set",objective.trim())}>Save</button>
           </div>
-        </>}
-        {pane === "skills" && (data?.catalogUnavailable ? <p>Command catalog unavailable for this workspace.</p> :
-          <div>Skills · {words(data?.catalog?.skills)}<br/>Apps · {words(data?.catalog?.apps)}<br/>Plugins · {words(data?.catalog?.plugins)}</div>)}
-        {pane === "permissions" && <p>{words(Object.entries(data?.permissions ?? {}).map(([k,v]) => k + " · " + v))}</p>}
-        {pane === "context" && <p>{amount(data?.context?.used)} / {amount(data?.context?.limit)} tokens</p>}
-        {pane === "cost" && <p>{data?.costUsd == null ? "No priced turns reported." : "Reported turns · US$" + data.costUsd.toFixed(6)}</p>}
+          {expanded && (
+            <div className="px-1.5 pt-1 pb-2">
+              {editing ? (
+                <>
+                  <Textarea
+                    ref={goalEditor} aria-label="Goal objective" placeholder="What should the agent accomplish?"
+                    value={draft} maxLength={4000} disabled={disabled}
+                    className="max-h-36 resize-none rounded-lg bg-background"
+                    onChange={event => setDraft(event.target.value)}
+                    onKeyDown={event => {
+                      event.stopPropagation();
+                      if (event.nativeEvent.isComposing) return;
+                      if (event.key === "Escape") cancelEdit();
+                      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                        event.preventDefault();
+                        save();
+                      }
+                    }}
+                  />
+                  <div className="mt-2 flex justify-end gap-2">
+                    <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={cancelEdit}>Cancel</Button>
+                    <Button type="button" variant="cta" size="sm" disabled={disabled || !draft.trim()} onClick={save}>
+                      {pending ? "Saving…" : "Save goal"}
+                    </Button>
+                  </div>
+                </>
+              ) : goal ? (
+                <>
+                  <p className={detail}>{goal.objective}</p>
+                  <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground tabular-nums">
+                    <span aria-hidden className="capitalize @xs:hidden">{goal.status.replaceAll("_", " ")}</span>
+                    <span>{goalUsage(goal, false)}</span>
+                    {goal.updatedAt != null && <span>Updated {time(new Date(goal.updatedAt < 1e12 ? goal.updatedAt * 1000 : goal.updatedAt).toISOString())}</span>}
+                  </div>
+                </>
+              ) : (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-muted-foreground">{data?.goalKnown ? "No active goal" : "Native goal controls unavailable."}</span>
+                  {data?.goalKnown && <Button type="button" variant="secondary" size="sm" disabled={disabled} onClick={startEdit}>Set goal</Button>}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+      {activity && (
+        <section aria-label="Pending delivery" className="px-2 py-0.5">
+          <div className="flex min-w-0 items-center gap-1">
+            <button type="button" aria-expanded={showStatus} onClick={() => toggle("status")} className={cn(disclosure, "text-muted-foreground")}>
+              <Clock3 aria-hidden className="size-4 shrink-0" />
+              <span className={cn("shrink-0 font-medium", showStatus && "sr-only @sm:not-sr-only")}>Queued</span>
+              <ChevronDown aria-hidden className={cn("size-3.5 shrink-0", showStatus && "rotate-180")} />
+              <span className={cn("min-w-0 flex-1", !showStatus && "truncate")}>
+                {showStatus ? "Waiting for the preceding turn" : activity.text || "Waiting for the preceding turn"}
+              </span>
+              {!showStatus && <span className="shrink-0 tabular-nums">{time(activity.textAt ?? activity.at)}</span>}
+            </button>
+            {showStatus && reload}
+          </div>
+          {showStatus && (
+            <div className="px-1.5 pt-1 pb-2">
+              {activity.text && <p className={detail}>{activity.text}</p>}
+              <div className="mt-1 flex flex-wrap gap-x-3 text-muted-foreground">
+                <span>Updated {time(activity.at)}</span>
+                {activity.textAt && <span>Last progress {time(activity.textAt)}</span>}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+      {pane && !expanded && !(showStatus && activity) && (
+        <section className="px-3 pb-2">
+          <div className="flex items-center gap-1 py-1">
+            <span className="mr-1 font-medium">/{pane}</span>
+            <span className="mr-auto truncate text-muted-foreground">{data?.waiting ? "Waiting for input" : data?.status} · {time(data?.updatedAt)}</span>
+            {reload}
+            <PanelAction icon={X} label="Close" onClick={() => { setPane(""); setNotice(""); }} />
+          </div>
+          <div className="max-h-40 overflow-auto wrap-anywhere">
+            {!data?.attached && <p>{data ? "Start this conversation to attach a live session." : "Reading session…"}</p>}
+            {showStatus && !goal && <p>{data?.goalKnown ? "No goal" : "Goal unavailable"}</p>}
+            {pane === "skills" && (data?.catalogUnavailable ? <p>Command catalog unavailable for this workspace.</p> :
+              <div>Skills · {words(data?.catalog?.skills)}<br/>Apps · {words(data?.catalog?.apps)}<br/>Plugins · {words(data?.catalog?.plugins)}</div>)}
+            {pane === "permissions" && <p>{words(Object.entries(data?.permissions ?? {}).map(([k,v]) => k + " · " + v))}</p>}
+            {pane === "context" && <p>{amount(data?.context?.used)} / {amount(data?.context?.limit)} tokens</p>}
+            {pane === "cost" && <p>{data?.costUsd == null ? "No priced turns reported." : "Reported turns · US$" + data.costUsd.toFixed(6)}</p>}
+          </div>
+        </section>
+      )}
+      {notice && <p className="px-3 py-2 wrap-anywhere" role="status">{notice}</p>}
+      {error && <div className="flex items-center justify-between gap-2 px-3 py-1 wrap-anywhere" role="alert">
+        Last known state · {error} {reload}
       </div>}
-      {notice && <p role="status">{notice}</p>}{error && <p role="alert">Last known state · {error} <button type="button" className={btn} onClick={() => void refresh(true)}>Refresh</button></p>}
-    </section>
+    </TaskChatComposerBar>
   ) : null;
   return { data, panel, apply, open, error, refresh };
+}
+
+const actionStyle = "rounded-full text-muted-foreground sm:size-7";
+const disclosure = "flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 text-left outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8";
+const detail = "max-h-36 overflow-y-auto overscroll-contain text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere";
+
+function goalUsage(goal: Goal, compact: boolean) {
+  const format = compact ? formatTokens : amount;
+  const tokens = goal.tokensUsed == null ? "—" : format(goal.tokensUsed);
+  const budget = goal.tokenBudget == null ? "" : " / " + format(goal.tokenBudget);
+  const elapsed = goal.timeUsedSeconds == null ? "" : " · " + formatDurationMs(goal.timeUsedSeconds * 1000);
+  return tokens + budget + " tokens" + elapsed;
+}
+
+function PanelAction({ icon: Icon, label, disabled, onClick }: {
+  icon: LucideIcon; label: string; disabled?: boolean; onClick: () => void;
+}) {
+  return (
+    <Button type="button" variant="ghost" size="icon-sm" title={label} aria-label={label}
+      disabled={disabled} onClick={onClick} className={actionStyle}>
+      <Icon aria-hidden className="size-3.5" />
+    </Button>
+  );
 }

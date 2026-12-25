@@ -1,5 +1,8 @@
 # Paperclip fork
 
+The Chat composer follow-up to `6f2c195fe2` puts native goal and queued delivery details above the editor.
+Publish the T1 UI overlay on `michael/main`. Keep the prior UI for rollback. See docs/agents/ui-features.md.
+
 `michael/chat-native-1225` follows `000e16a97a`. T3, no migration. Deploy the central CC Pocket adapter and the matching owner-only command routes together. Restore the previous pair on failure. Existing task approvals and older plans remain available. See docs/agents/ui-features.md.
 
 

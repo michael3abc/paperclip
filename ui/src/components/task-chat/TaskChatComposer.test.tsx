@@ -2990,7 +2990,14 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
       await flushAsync();
       typeText("/goal");
       await act(async()=>sendButton().click());
-      expect(container.querySelector('[data-testid="native-chat-panel"]')?.textContent).toContain("No active goal");
+      const panel = container.querySelector('[data-testid="native-chat-panel"]');
+      expect(panel?.textContent).toContain("No active goal");
+      expect(panel?.nextElementSibling?.hasAttribute("data-editor-autocomplete-anchor")).toBe(true);
+      expect(panel?.querySelector("textarea")).toBeNull();
+      typeText("/goal edit");
+      await act(async () => sendButton().click());
+      expect(panel?.querySelector('textarea[aria-label="Goal objective"]')).not.toBeNull();
+      expect(post).not.toHaveBeenCalled();
       typeText("/goal Review the clip");
       await act(async()=>sendButton().click());
       expect(post).toHaveBeenCalledWith("/issues/chat/chat-commands",expect.objectContaining({action:"set",objective:"Review the clip"}));

@@ -32,22 +32,93 @@ it("keeps a busy goal, original activity and command response distinct, without 
   }
   try {
     await act(async()=>root.render(<Host id="first"/>));
-    expect(view.textContent).toContain("Waiting for the preceding turn");
+    const click = async (selector: string) => {
+      const button = view.querySelector<HTMLButtonElement>(selector);
+      expect(button).not.toBeNull();
+      await act(async () => button!.click());
+    };
+    const summary = 'section[aria-label="Session goal"] button[aria-expanded]';
+    const queue = 'section[aria-label="Pending delivery"] button[aria-expanded]';
+    expect(view.querySelector(summary)?.getAttribute("aria-expanded")).toBe("false");
+    expect(view.textContent).toContain("Queued");
     expect(view.textContent).toContain("BI263 download");
-    expect(view.textContent).toContain("Review the clip");
-    expect(view.textContent).toContain("55 / 300 tokens");
+    expect(view.textContent?.match(/Review the clip/g)).toHaveLength(1);
+    expect(view.textContent).toContain("55 / 300 tokens · 1m 50s");
+    expect(view.querySelector("textarea")).toBeNull();
+    await click(queue);
+    expect(view.textContent).toContain("Waiting for the preceding turn");
+    expect(view.textContent?.match(/BI263 download/g)).toHaveLength(1);
     await act(async()=>controls.open("goal"));
-    expect(view.querySelector("input")?.value).toBe("Review the clip");
+    expect(view.querySelector(queue)?.getAttribute("aria-expanded")).toBe("false");
+    expect(view.querySelector(summary)?.getAttribute("aria-expanded")).toBe("true");
+    expect(view.textContent?.match(/Review the clip/g)).toHaveLength(1);
+    expect(view.querySelector("textarea")).toBeNull();
+    await click('button[aria-label="Edit goal"]');
+    expect(view.querySelector("textarea")?.value).toBe("Review the clip");
+    expect(view.querySelector("p")?.textContent).not.toBe("Review the clip");
+    await act(async () => {
+      view.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(view.querySelector("textarea")).toBeNull();
+    expect(view.querySelector('[aria-label="More goal actions"]')).toBeTruthy();
+    await click(summary);
+    expect(view.querySelector(summary)?.getAttribute("aria-expanded")).toBe("false");
+    expect(post).not.toHaveBeenCalled();
     await act(async()=>{await controls.apply("pause");});
     expect(view.textContent).toContain("Delivery uncertain");
     expect(post).toHaveBeenCalledTimes(1);
     expect(post).toHaveBeenCalledWith("/issues/first/chat-commands",expect.objectContaining({action:"pause",revision:snapshot.revision}));
     await act(async()=>root.render(<Host id="first" locked/>));
+    expect(view.querySelector<HTMLButtonElement>('button[aria-label="Pause goal"]')?.disabled).toBe(true);
     await act(async()=>{await controls.apply("clear");});
     expect(post).toHaveBeenCalledTimes(1);
+    await act(async()=>root.render(<Host id="first"/>));
+    await act(async()=>controls.open("goal", true));
+    expect(view.querySelector("textarea")?.value).toBe("Review the clip");
     get.mockResolvedValue({...snapshot,goal:null,attached:false});
     await act(async()=>root.render(<Host id="other"/>));
+    expect(view.querySelector("textarea")).toBeNull();
     expect(view.textContent).not.toContain("Review the clip");
     expect(get).toHaveBeenLastCalledWith("/issues/other/chat-commands?catalog=1");
   } finally {await act(async()=>root.unmount());}
+});
+
+it("saves a multiline goal once from the editor and restores the compact summary", async () => {
+  const view = document.createElement("div");
+  const root = createRoot(view);
+  const objective = "Review one clip\nThen verify timestamps";
+  const next = { ...snapshot, goal: { ...snapshot.goal!, objective, tokensUsed: 3_937_433, tokenBudget: null, timeUsedSeconds: 18_039 } };
+  const get = vi.spyOn(api, "get").mockResolvedValue(snapshot);
+  const post = vi.spyOn(api, "post").mockImplementation(async () => {
+    get.mockResolvedValue(next);
+    return next;
+  });
+  function Host() {
+    return useNativeChat("chat", snapshot.model, "owner", true, false).panel;
+  }
+  try {
+    await act(async () => root.render(<Host />));
+    const summary = () => view.querySelector<HTMLButtonElement>('button[aria-expanded]:not([aria-haspopup])')!;
+    await act(async () => summary().click());
+    await act(async () => view.querySelector<HTMLButtonElement>('[aria-label="Edit goal"]')!.click());
+    const field = view.querySelector("textarea")!;
+    const key = (ctrlKey: boolean) => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey, bubbles: true }));
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, objective);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      key(false);
+    });
+    expect(post).not.toHaveBeenCalled();
+    await act(async () => { key(true); });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith("/issues/chat/chat-commands", expect.objectContaining({ action: "set", objective }));
+    expect(summary().getAttribute("aria-expanded")).toBe("false");
+    expect(view.querySelector("textarea")).toBeNull();
+    expect(view.textContent).toContain("3.9M tokens · 5h");
+    await act(async () => summary().click());
+    expect(view.textContent).toContain((3_937_433).toLocaleString() + " tokens");
+    expect(view.textContent?.split(objective)).toHaveLength(2);
+  } finally {
+    await act(async () => root.unmount());
+  }
 });

@@ -547,4 +547,4 @@ Moved rules stay binding. Read the matching file before acting.
 - `rules/README.md` — Scoped rule loading, authoring and Greptile setup.
 - `rules/company-scope-exceptions.mdc` — Instance-wide data exceptions and membership/authority limits.
 
-- Personal CC Pocket Claude and Codex chats offer one native planning mode. Keep task document decisions and saved historical plans independent. Native command reads and controls must resolve the signed-in owner's current Chat binding on the server. Never replay an unconfirmed change or route it through ordinary chat. See docs/agents/ui-features.md.
+- Personal CC Pocket Claude and Codex chats offer one native planning mode. Keep task document decisions and saved historical plans independent. Native command reads and controls must resolve the signed-in owner's current Chat binding on the server. Keep goal and delivery summaries outside the message editor. Open the goal editor only on explicit edit or creation. Never replay an unconfirmed change or route it through ordinary chat. See docs/agents/ui-features.md.

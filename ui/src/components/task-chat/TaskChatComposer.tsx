@@ -918,7 +918,7 @@ export function TaskChatComposer({
         if (goal.matched) {
           if ("error" in goal) { setActionError(goal.error); return; }
           const cmd = goal.command;
-          if (cmd.action === "focus" || cmd.action === "edit") native.open("goal");
+          if (cmd.action === "focus" || cmd.action === "edit") native.open("goal", cmd.action === "edit");
           else {
             if (submittedAttachments.length) { setActionError("Use the Goal card to keep attachments in your draft."); return; }
             ok = cmd.action === "create" ? await native.apply("set", cmd.objective) : await native.apply(cmd.action);
@@ -1410,6 +1410,7 @@ export function TaskChatComposer({
           {creation.contextBar}
         </TaskChatComposerBar>
       ) : null}
+      {native.panel}
       <div
         data-editor-autocomplete-anchor=""
         className={taskChatComposerSurfaceClasses(mobile, streamlined)}
@@ -1435,7 +1436,6 @@ export function TaskChatComposer({
         onPasteCapture={handlePasteCapture}
       >
         {creation?.header}
-        {native.panel}
         {uncertainSubmission ? (
           <PendingSendNotice
             className="mb-3"
