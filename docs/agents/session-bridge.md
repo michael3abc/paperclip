@@ -7,7 +7,9 @@ The existing `adapter.invoke` event for `ccpocket_bridge` includes
 records per run. Each entry contains `step`, `ms` and `outcome`. The adapter
 also supplies `context.adapterPreparation` with elapsed and stage times in ms.
 Directory preparation and Bridge connection can overlap. Missing steps carry
-no observation. Neither array nor stage totals measure model time. Use the
+no observation. The server trims only the `heartbeat.prepare.` prefix. Nested
+names such as `skills.inventory` retain their namespace. Neither array nor
+stage totals measure model time. Use the
 dispatch receipt and the first text timestamp to measure that interval.
 
 The recent run read checks the company, agent, issue linkage and Chat provenance
@@ -17,6 +19,11 @@ Chat comment hydration requests only IDs outside the current run window.
 Restored data is provisional until refreshed. A stale in-flight batch cannot
 replace a completed turn with a running state. ID lookups still check company,
 direct or activity membership and the Chat's own provenance.
+
+For a comment input, inspect JSON only for comment-added and queued-steer
+actions. Require a matching provider acceptance or start event before reading
+a first-turn receipt. Keep the existing revision, owning run, company, issue
+and agent checks. An unaccepted receipt leaves the comment pending.
 
 ## Main Chat delivery and context
 

@@ -123,7 +123,7 @@ const support = externalDatabase ? { supported: true } : await getEmbeddedPostgr
     // A linked task can include an activity-only run. An unrelated Chat
     // must still exclude that same run, even with a matching activity.
     const chatId = randomUUID();
-    await db.insert(issues).values({ id: chatId, companyId, title: "Separate Chat",
+    await db.insert(issues).values({ id: chatId, companyId, title: "Separate Chat", conversationSlot: 2,
       conversationAgentId: agentId, conversationUserId: "local-board", assigneeAgentId: agentId, conversationState: "waiting" });
     const linkedId = randomUUID();
     await db.insert(issues).values({ id: linkedId, companyId, title: "Linked task" });
@@ -181,6 +181,10 @@ const support = externalDatabase ? { supported: true } : await getEmbeddedPostgr
     const commentId = randomUUID();
     const receiptIssueId = randomUUID();
     await db.insert(issues).values({ id: receiptIssueId, companyId, title: "Steering receipts" });
+    await db.insert(activityLog).values({
+      companyId, actorId: "test", entityType: "issue", entityId: receiptIssueId,
+      action: "issue.updated", details: { commentId, note: "same ID on an unrelated action" },
+    });
     await db.insert(activityLog).values([
       { companyId, actorId: "test", entityType: "issue", entityId: receiptIssueId, action: "issue.queued_comment_steered", createdAt: new Date(1), details: { commentId, targetRunId: runId } },
       { companyId, actorId: "test", entityType: "issue", entityId: receiptIssueId, action: "issue.queued_comment_steered", createdAt: new Date(2), details: { commentId, targetRunId: runId, duplicate: true } },

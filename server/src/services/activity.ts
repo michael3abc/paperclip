@@ -730,9 +730,11 @@ export function activityService(db: Db) {
           eq(activityLog.companyId, companyId),
           eq(activityLog.entityType, "issue"),
           eq(activityLog.entityId, issueId),
-          inArray(commentId, commentIds),
-          inArray(activityLog.action, ["issue.queued_comment_steered", "issue.comment_added"]),
-          sql`${activityLog.details}->>'duplicate' is distinct from 'true'`,
+          // A flat AND can expand large JSON documents for every activity.
+          // Only the two input actions can have a matching receipt.
+          sql`case when ${inArray(activityLog.action, ["issue.queued_comment_steered", "issue.comment_added"])}
+            then ${inArray(commentId, commentIds)} and ${activityLog.details}->>'duplicate' is distinct from 'true'
+            else false end`,
         ))
         .orderBy(commentId, activityLog.action, asc(activityLog.createdAt), asc(activityLog.id));
     },

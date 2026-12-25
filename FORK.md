@@ -1,5 +1,9 @@
 # Paperclip fork
 
+The server follow-up to `f468f4b6d6` filters receipt evidence before expanding
+JSON and keeps nested preparation names intact. Use T3 with the same central
+adapter commit, a new peer binding and a fresh rollback receipt. No migration.
+
 `michael/dispatch-phase2-20261225` follows `1443985840`. Pair the central
 adapter `efc7dd9a7` with the server's preparation timings and Chat history
 reads. Migration 0534 adds three concurrent read indexes. Use T4, a fresh

@@ -314,7 +314,7 @@ export function createHeartbeatRunOutput(db: Db, input: HeartbeatRunOutputInput)
         const phases = drainRunPreparationPhases(runId);
         if (phases.length) {
           meta = { ...meta, context: { ...meta.context, serverPreparation: phases.map(phase => ({
-            step: phase.name.slice("heartbeat.prepare.".length),
+            step: phase.name.replace(/^heartbeat\.prepare\./, ""),
             ms: phase.endedAtMs - phase.startedAtMs,
             outcome: phase.outcome,
           })) } };

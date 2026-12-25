@@ -22,6 +22,7 @@ import {
   startEmbeddedPostgresTestDatabase,
 } from "./helpers/embedded-postgres.js";
 import { activityService } from "../services/activity.ts";
+import { deliveredQueuedCommentIds } from "../services/queued-comment-delivery.ts";
 import { issueReadSqlCondition } from "../services/authorization.ts";
 import { issueService } from "../services/issues.ts";
 import { documentService } from "../services/documents.ts";
@@ -314,6 +315,12 @@ describeEmbeddedPostgres("activity service", () => {
     expect(ids(acceptedRunId)).toEqual(taken);
     expect(ids(unacceptedRunId)).toBeNull();
     expect(ids(retryRunId)).toBeNull();
+
+    const request = { companyId, issueId, agentId, commentIds: [...taken, editedAfterSeal] };
+    expect(await deliveredQueuedCommentIds(db, request)).toEqual(new Set(taken));
+    expect(await deliveredQueuedCommentIds(db, { ...request, excludeRunId: acceptedRunId })).toEqual(new Set());
+    expect(await deliveredQueuedCommentIds(db, { ...request, ignoreRevision: true })).toEqual(new Set(request.commentIds));
+    expect(await deliveredQueuedCommentIds(db, { ...request, agentId: randomUUID() })).toEqual(new Set());
   });
 
   it("tells the task view whether a failed /swarm needs the person before Retry, and nothing more", async () => {

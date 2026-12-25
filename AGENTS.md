@@ -4,7 +4,9 @@ For Bridge dispatch, record only step names, outcomes and durations in the
 preparation fields of the existing invocation event. Never cache secrets or
 share an issue read across viewers. Keep both historical redaction bindings
 and recheck company, Chat provenance and activity membership on selected runs.
-Limit eligible run IDs before projecting the recent window. See
+Limit eligible run IDs before projecting the recent window. Preserve nested
+scope names when recording preparation. Check action and turn acceptance
+before expanding input receipts. See
 `docs/agents/session-bridge.md` and `doc/DATABASE.md`.
 
 Main does the requested work directly by default. Delegate only for a worthwhile
