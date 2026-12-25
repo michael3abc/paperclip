@@ -273,12 +273,28 @@ const publicRoutineWebhookPath = /^\/api\/routine-triggers\/public\/[a-f0-9]{24}
 
 const publicMcpGatewayProtocolPath = /^\/mcp\/gateways\/gw_[a-f0-9]{32}\/?$/i;
 
+type VerifiedRunCredential = Readonly<{
+  companyId: string;
+  agentId: string;
+  runId: string;
+  responsibleUserId: string | null;
+  identityContextId: string | null;
+  expiresAt: number;
+}>;
+
+const verifiedRunCredentials = new WeakMap<Request, VerifiedRunCredential>();
+
+export function getVerifiedRunCredential(req: Request): VerifiedRunCredential | undefined {
+  return verifiedRunCredentials.get(req);
+}
+
 export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHandler {
   const boardAuth = boardAuthService(db);
   const localBoundary = opts.deploymentMode === "local_trusted"
     ? opts.localAgentProcessBoundary === undefined ? localAgentProcessBoundary() : opts.localAgentProcessBoundary
     : null;
   const authenticate: RequestHandler = async (req, _res, next) => {
+    verifiedRunCredentials.delete(req);
     req.actor =
       opts.deploymentMode === "local_trusted"
         ? {
@@ -544,6 +560,16 @@ export function actorMiddleware(db: Db, opts: ActorMiddlewareOptions): RequestHa
         onBehalfOfMemberships,
         source: "agent_jwt",
       };
+      if (identityRun?.status === "running") {
+        verifiedRunCredentials.set(req, Object.freeze({
+          companyId: claims.company_id,
+          agentId: claims.sub,
+          runId: claims.run_id,
+          responsibleUserId: onBehalfOfUserId,
+          identityContextId: identityRun.activeIdentityContextId ?? null,
+          expiresAt: claims.exp * 1000,
+        }));
+      }
       next();
       return;
     }

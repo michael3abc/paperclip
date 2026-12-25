@@ -20,6 +20,7 @@ import { forbidden, HttpError } from "../errors.js";
 import { accessService } from "../services/index.js";
 import { authorizationDeniedDetails } from "../services/authorization.js";
 import { listConnectionLifecycleEvents } from "../services/tool-connection-activity.js";
+import { getVerifiedRunCredential } from "../middleware/auth.js";
 import { logger } from "../middleware/logger.js";
 
 const TOOL_ACTIVITY_EVENT_TYPES = [
@@ -597,6 +598,7 @@ export function toolGatewayRoutes(db: Db, toolGateway: ToolGatewayService) {
         ? req.actor.userId ?? null
         : null;
 
+      const verifiedRun = getVerifiedRunCredential(req);
       const session = await toolGateway.createSession({
         companyId,
         agentId,
@@ -607,6 +609,10 @@ export function toolGatewayRoutes(db: Db, toolGateway: ToolGatewayService) {
         actorType: actor.actorType,
         actorId: actor.actorId,
         createdByUserId,
+        signedRun: req.actor.type === "agent" && req.actor.source === "agent_jwt"
+          && verifiedRun?.companyId === companyId && verifiedRun.agentId === agentId && verifiedRun.runId === runId
+          ? verifiedRun
+          : undefined,
       });
 
       res.status(201).json({
