@@ -1835,7 +1835,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
                   </span>
                 )}
                 {option.kind === "action" && (
-                  <span className="ml-auto max-w-[60%] truncate text-(length:--text-nano) text-popover-foreground/70">
+                  <span className="ml-auto max-w-1/2 truncate text-(length:--text-nano) text-popover-foreground/70">
                     {option.group && <strong className="mr-2">{option.group}</strong>}{option.disabled ? option.disabledReason : option.description}
                   </span>
                 )}
