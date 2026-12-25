@@ -104,6 +104,18 @@ describe("batched run secret redaction", () => {
     return { registry: createRunSecretRedactionRegistry({ select } as unknown as Db), select, where };
   }
 
+  it("keeps both issue bindings and only visits runs with a registry, including old registrations", async () => {
+    const { registry, where } = fixture([{ contextSnapshot: {
+      paperclipSecretRedactions: [{ fingerprintSha256: "historical", material: { value: secret } }],
+    } }]);
+    expect(await registry.redactForIssue("company-1", "task", { text: secret })).toEqual({ text: REDACTED_EVENT_VALUE });
+    const predicate = new PgDialect().sqlToQuery(where.mock.calls[0][0]!);
+    expect(predicate.params).toEqual(["company-1", "task", "task"]);
+    expect(predicate.sql).toContain("? 'paperclipSecretRedactions'");
+    expect(predicate.sql).toContain("->> 'issueId'");
+    expect(predicate.sql).toContain("-> 'paperclipIssue' ->> 'id'");
+  });
+
   it("reads only registry JSON once for 200 runs and resolves shared secrets once", async () => {
     const contextSnapshot = { paperclipSecretRedactions: [{ fingerprintSha256: "shared", material: { value: secret } }] };
     const rows = Array.from({ length: 200 }, (_, i) => ({ id: `run-${i}`, contextSnapshot }));

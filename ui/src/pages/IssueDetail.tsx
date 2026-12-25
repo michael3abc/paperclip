@@ -103,6 +103,8 @@ import {
   issueInputCommentIds,
   recentIssueActivityQueryKey,
   recentIssueRunWindowQueryKey,
+  mergeIssueRunReads,
+  runsMissingFromWindow,
   type RecentIssueRunWindow,
 } from "../lib/issue-chat-history-queries";
 import { readFromIssueChatBootstrap, sameIds, startIssueChatBootstrap } from "../lib/issue-chat-bootstrap";
@@ -1704,15 +1706,17 @@ const IssueDetailChatTab = memo(function IssueDetailChatTab({
     ...comments.flatMap(comment => [comment.createdByRunId, comment.derivedCreatedByRunId]),
     ...(inputFacts.data ?? []).flatMap(event => [event.runId, event.details?.targetRunId]),
   ].filter((id): id is string => typeof id === "string" && isUuidLike(id)))].sort(), [comments, inputFacts.data]);
+  const recentWindow = Array.isArray(linkedRunHistory) ? undefined : linkedRunHistory;
+  const restoredWindow = isRestoredSavedRead(queryClient, linkedRunsKey);
+  const missingRunIds = runsMissingFromWindow(observedRunIds, recentWindow, restoredWindow);
   const commentRuns = useIssueIdBatches(
-    [...queryKeys.issues.runs(issueQueryRef), "comment-window"], observedRunIds,
-    ids => activityApi.runsByIdsForIssue(issueQueryRef, ids), !!issueId && !!conversationMode && !historyExpanded,
+    [...queryKeys.issues.runs(issueQueryRef), "comment-window"], missingRunIds,
+    ids => activityApi.runsByIdsForIssue(issueQueryRef, ids), !!issueId && !!conversationMode && !historyExpanded && missingRunIds.length > 0,
   );
   const savedMessagesReadable = hasReadableSavedMessages(comments, { issueId, companyId, conversationMode });
-  const linkedRuns = useMemo(() => [...new Map([
-    ...(Array.isArray(linkedRunHistory) ? linkedRunHistory : linkedRunHistory?.runs ?? []),
-    ...(conversationMode && !historyExpanded ? commentRuns.data ?? [] : []),
-  ].map(run => [run.runId, run])).values()], [linkedRunHistory, conversationMode, historyExpanded, commentRuns.data]);
+  const linkedRuns = useMemo(() => Array.isArray(linkedRunHistory) ? linkedRunHistory : mergeIssueRunReads(
+    linkedRunHistory, conversationMode && !historyExpanded && missingRunIds.length ? commentRuns.data ?? [] : [], restoredWindow,
+  ), [linkedRunHistory, conversationMode, historyExpanded, missingRunIds.length, commentRuns.data, restoredWindow]);
   const earlierRun = Array.isArray(linkedRunHistory) ? undefined : linkedRunHistory?.earlierRun;
   const hasEarlierRuns = !Array.isArray(linkedRunHistory) && linkedRunHistory?.hasEarlierRuns === true && !(
     earlierRun?.status === "succeeded" && hasVisibleRunAnswer(comments, earlierRun.runId, earlierRun.resultJson)

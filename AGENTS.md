@@ -1,5 +1,11 @@
 # AGENTS.md
 
+For Bridge dispatch, record only step names, outcomes and durations in the
+preparation fields of the existing invocation event. Never cache secrets or
+share an issue read across viewers. Keep both historical redaction bindings
+and recheck company, Chat provenance and activity membership on selected runs.
+See `docs/agents/session-bridge.md` and `doc/DATABASE.md`.
+
 Main does the requested work directly by default. Delegate only for a worthwhile
 independent parallel deliverable or on explicit request. Preserve Owner input
 priority, native harness compaction and the single-delivery contract in

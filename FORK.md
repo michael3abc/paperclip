@@ -1,5 +1,11 @@
 # Paperclip fork
 
+`michael/dispatch-phase2-20261225` follows `1443985840`. Pair the central
+adapter `efc7dd9a7` with the server's preparation timings and Chat history
+reads. Migration 0534 adds three concurrent read indexes. Use T4, a fresh
+DB-only upgrade proof and the paired release procedure on `michael/main`.
+The previous release remains compatible with these indexes.
+
 `michael/dispatch-telemetry-20261224` follows `be169f37d7`. Register the lightweight status and autonomy reads in OpenAPI, classify model selection failures, and admit a verified fresh-workspace handoff while retaining unsafe files. Distinguish parameterized test receipts. Server only, no migration or change to retry policy.
 
 `michael/dispatch-route-20261224` follows `c8f43cc0f8`. Shared-worker routing errors stop before automatic retries and saved-work continuations. Server-only change with no migrations or adapter changes.

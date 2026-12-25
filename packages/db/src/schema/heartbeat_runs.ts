@@ -297,6 +297,16 @@ export const heartbeatRuns = pgTable(
       .on(table.companyId, sql`(${table.contextSnapshot} ->> 'executionWorkspaceId')`)
       .where(sql`${table.contextSnapshot} ? 'executionWorkspaceId'`)
       .concurrently(),
+    // Only runs with a registry can contribute redactions. Both issue bindings
+    // are independent and remain valid on old runs with no typed issue_id.
+    companyRedactionIssueIdx: index("heartbeat_runs_company_redaction_issue_idx")
+      .on(table.companyId, sql`(${table.contextSnapshot} ->> 'issueId')`)
+      .where(sql`${table.contextSnapshot} ? 'paperclipSecretRedactions'`)
+      .concurrently(),
+    companyRedactionPaperclipIssueIdx: index("heartbeat_runs_company_redaction_paperclip_issue_idx")
+      .on(table.companyId, sql`(${table.contextSnapshot} -> 'paperclipIssue' ->> 'id')`)
+      .where(sql`${table.contextSnapshot} ? 'paperclipSecretRedactions'`)
+      .concurrently(),
     companyCtxPaperclipIssueCreatedIdx: index("heartbeat_runs_company_ctx_paperclip_issue_created_idx")
       .on(table.companyId, sql`(${table.contextSnapshot} -> 'paperclipIssue' ->> 'id')`, table.createdAt.desc())
       .concurrently(),

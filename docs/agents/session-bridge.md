@@ -1,5 +1,20 @@
 # session-bridge
 
+## Measuring startup
+
+The existing `adapter.invoke` event for `ccpocket_bridge` includes
+`context.serverPreparation` for server steps of at least 50 ms, up to 200
+records per run. Each entry contains `step`, `ms` and `outcome`. The adapter
+also supplies `context.adapterPreparation` with elapsed and stage times in ms.
+Directory preparation and Bridge connection can overlap. Missing steps carry
+no observation. Neither array nor stage totals measure model time. Use the
+dispatch receipt and the first text timestamp to measure that interval.
+
+Chat comment hydration requests only IDs outside the current run window.
+Restored data is provisional until refreshed. A stale in-flight batch cannot
+replace a completed turn with a running state. ID lookups still check company,
+direct or activity membership and the Chat's own provenance.
+
 ## Main Chat delivery and context
 
 Codex and Claude compact their own sessions. Paperclip sends no compaction

@@ -164,6 +164,9 @@ export function createRunSecretRedactionRegistry(db: Db) {
       .from(heartbeatRuns)
       .where(and(
         eq(heartbeatRuns.companyId, companyId),
+        // Match both partial indexes with a literal predicate, also for generic
+        // prepared plans. The current DB snapshot still covers the entire history.
+        sql`${heartbeatRuns.contextSnapshot} ? 'paperclipSecretRedactions'`,
         or(
           sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${issueId}`,
           sql`${heartbeatRuns.contextSnapshot} -> 'paperclipIssue' ->> 'id' = ${issueId}`,

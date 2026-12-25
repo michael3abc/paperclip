@@ -1,3 +1,4 @@
+import { createRunPreparationTiming } from "../execution-preparation-timing.js";
 import { NativeSessionDiagnostics } from "../native-runtime/native-session-diagnostics.js";
 import { withS3FailureDiagnostics } from "../../storage/s3-failure.js";
 import { objectLogFixture } from "./__tests__/object-log-fixture.js";
@@ -148,6 +149,7 @@ describe("claiming the run log during a storage outage (storage chaos ST1)", () 
 });
 
 async function beginAttempt(store: ReturnType<typeof createDurableRunLogStore>, row: Partial<Run>) {
+  const appendRunEvent = vi.fn();
   const output = createHeartbeatRunOutput(createRunRowDb(row), {
     run: row as Run,
     runId: row.id!,
@@ -155,11 +157,11 @@ async function beginAttempt(store: ReturnType<typeof createDurableRunLogStore>, 
     runLogStore: store,
     identityRedactor: { chunk: (_stream, chunk) => chunk, redact: (value) => value },
     secretKeys: new Set(),
-    appendRunEvent: vi.fn(),
+    appendRunEvent,
     getCurrentUserRedactionOptions: async () => ({ enabled: false }),
   });
-  const { onLog } = await output.begin({ ...row } as Run);
-  return { output, onLog };
+  const { onLog, onAdapterMeta } = await output.begin({ ...row } as Run);
+  return { output, onLog, onAdapterMeta, appendRunEvent };
 }
 
 let baseDir: string;
@@ -249,6 +251,23 @@ describe("heartbeat run output log recovery", () => {
     expect(isNewRunLog({ logStore: null, logRef: null, logBytes: 120, lastOutputSeq: 0 })).toBe(
       false,
     );
+  });
+
+  it("records slow Bridge preparation once in the existing invocation without copying step output", async () => {
+    const { provider } = createMemoryProvider();
+    const store = createDurableRunLogStore({ basePath: baseDir, s3: { provider } });
+    const { onAdapterMeta, appendRunEvent } = await beginAttempt(store, { ...newRunRow });
+    const time = createRunPreparationTiming(newRunRow.id!);
+    await time("agent_read", async () => { await new Promise(resolve => setTimeout(resolve, 60)); return "private step output"; });
+    const meta = { adapterType: "ccpocket_bridge", command: "Bridge", context: { adapterPreparation: { connectMs: 7 } } };
+    await onAdapterMeta(meta);
+    await onAdapterMeta(meta);
+    const calls = appendRunEvent.mock.calls.map(call => call[1]).filter(event => event.eventType === "adapter.invoke");
+    expect(calls).toHaveLength(2);
+    expect(calls[0].payload.context).toEqual({ ...meta.context, serverPreparation: [
+      { step: "agent_read", ms: expect.any(Number), outcome: "ok" },
+    ] });
+    expect(calls[1].payload.context).toEqual(meta.context);
   });
 
   it("makes no remote log recovery request for a new run", async () => {

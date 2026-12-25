@@ -508,11 +508,17 @@ export function activityService(db: Db) {
             and ${issues.companyId} = ${companyId} and ${issues.conversationAgentId} is not null)
             or coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.issueId}::text,
               ${heartbeatRuns.contextSnapshot} ->> 'issueId', ${heartbeatRuns.contextSnapshot} ->> 'taskId') = ${issueId})`,
-          ...(selectedRunIds ? [inArray(heartbeatRuns.id, selectedRunIds)] : []),
-          // The task's runs: linked directly, or through the task's activity.
-          // Collect the candidate ids first, each half by its own index. An
-          // OR with a per-run EXISTS walks every run of the company instead.
-          sql`${heartbeatRuns.id} in (
+          // Comment hydration has a bounded primary-key set. Check membership
+          // only for those rows, including activity-only links. For a whole
+          // history or recent window, collect candidates by the two indexes.
+          selectedRunIds ? and(
+            inArray(heartbeatRuns.id, selectedRunIds),
+            sql`(${heartbeatRuns.issueId} = ${issueId} or exists (
+              select 1 from ${activityLog} al
+              where al.company_id = ${companyId} and al.entity_type = 'issue'
+                and al.entity_id = ${issueId} and al.run_id = ${heartbeatRuns.id}
+            ))`,
+          ) : sql`${heartbeatRuns.id} in (
             select hr.id from ${heartbeatRuns} hr
             where hr.company_id = ${companyId} and hr.issue_id = ${issueId}
             union

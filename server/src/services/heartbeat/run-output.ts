@@ -1,3 +1,4 @@
+import { drainRunPreparationPhases } from "../execution-preparation-timing.js";
 import { notifyActiveRunSilence } from "../live-run-recovery-notifications.js";
 import { retryThroughStorageOutage, storageOutageWaitFor } from "../../storage/storage-unavailable.js";
 import { eq } from "drizzle-orm";
@@ -307,6 +308,18 @@ export function createHeartbeatRunOutput(db: Db, input: HeartbeatRunOutputInput)
           getNativeExporter().then((exporter) => exporter.record(cursor, chunk)).catch(reportRecordingFailure)
       : undefined;
     const onAdapterMeta = async (meta: AdapterInvocationMeta) => {
+      // The native Runner drains its phases in runtime-execution. A Bridge
+      // launch uses the existing invocation event, without a second DB write.
+      if (meta.adapterType === "ccpocket_bridge") {
+        const phases = drainRunPreparationPhases(runId);
+        if (phases.length) {
+          meta = { ...meta, context: { ...meta.context, serverPreparation: phases.map(phase => ({
+            step: phase.name.slice("heartbeat.prepare.".length),
+            ms: phase.endedAtMs - phase.startedAtMs,
+            outcome: phase.outcome,
+          })) } };
+        }
+      }
       meta = identityRedactor.redact(meta);
       if (meta.env && secretKeys.size > 0) {
         for (const key of secretKeys) {

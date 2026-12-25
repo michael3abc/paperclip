@@ -40,6 +40,10 @@ export const activityLog = pgTable(
       table.entityId,
       table.createdAt,
     ),
+    companyIssueRunIdx: index("activity_log_company_issue_run_idx")
+      .on(table.companyId, table.entityId, table.runId)
+      .where(sql`${table.entityType} = 'issue' and ${table.runId} is not null`)
+      .concurrently(),
     companyUserIssueActorIdx: index("activity_log_company_user_issue_actor_idx")
       .on(table.companyId, table.actorId, table.entityId)
       .where(sql`${table.actorType} = 'user' AND ${table.entityType} = 'issue'`),

@@ -120,6 +120,19 @@ const support = externalDatabase ? { supported: true } : await getEmbeddedPostgr
     expect((await activity.runsForIssue(companyId, issueId, null, undefined, [runId, otherRun])).map(run => run.runId)).toEqual([runId]);
     expect(await activity.runsForIssue(randomUUID(), issueId, null, undefined, [runId])).toEqual([]);
     expect(await activity.runsForIssue(companyId, issueId, null, undefined, [])).toEqual([]);
+    // A linked task can include an activity-only run. An unrelated Chat
+    // must still exclude that same run, even with a matching activity.
+    const chatId = randomUUID();
+    await db.insert(issues).values({ id: chatId, companyId, title: "Separate Chat",
+      conversationAgentId: agentId, conversationUserId: "local-board", assigneeAgentId: agentId, conversationState: "waiting" });
+    const linkedId = randomUUID();
+    await db.insert(issues).values({ id: linkedId, companyId, title: "Linked task" });
+    await db.insert(activityLog).values([linkedId, linkedId, chatId].map(entityId => ({
+      companyId, actorId: "test", action: "issue.updated", entityType: "issue", entityId, runId: otherRun,
+    })));
+    const selected = (id: string) => activity.runsForIssue(companyId, id, null, undefined, [runId, otherRun], { skipLivenessBackfill: true });
+    expect((await selected(linkedId)).map(row => row.runId)).toEqual([otherRun]);
+    expect(await selected(chatId)).toEqual([]);
   });
   it.each(["user", null] as const)("preserves initial and latest human instructions without a description (authorType=%s)", async (authorType) => {
     const bareIssueId = randomUUID();

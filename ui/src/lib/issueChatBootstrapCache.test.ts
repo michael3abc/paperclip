@@ -5,6 +5,8 @@ import type { RunForIssue } from "@/api/activity";
 import { hasFreshIssueChatFirstFrame, seedIssueChatBootstrap, type IssueChatBootstrapEntry } from "./issueChatBootstrapCache";
 import {
   issueCommentInputFactsQueryKey,
+  mergeIssueRunReads,
+  runsMissingFromWindow,
   recentIssueActivityQueryKey,
   recentIssueRunWindowQueryKey,
 } from "./issue-chat-history-queries";
@@ -28,6 +30,18 @@ function issue(overrides: Partial<Issue> = {}) {
 const comment = (id: string) => ({ id, issueId: ID, body: id, createdAt: new Date(0) }) as unknown as IssueComment;
 const event = (id: string) => ({ id, action: "comment.created" }) as unknown as ActivityEvent;
 const run = (runId: string) => ({ runId, status: "succeeded" }) as unknown as RunForIssue;
+
+it("hydrates only missing comment runs and never replaces a settled live turn with a stale batch", () => {
+  const done = { ...run("current"), finishedAt: "2026-12-25T00:00:00Z" };
+  const running = { ...run("current"), status: "running", finishedAt: null };
+  const window = { runs: [done], hasEarlierRuns: true };
+  expect(runsMissingFromWindow(["old", "current"], window, false)).toEqual(["old"]);
+  expect(runsMissingFromWindow(["current"], window, false)).toEqual([]);
+  expect(runsMissingFromWindow(["current"], window, true)).toEqual(["current"]);
+  expect(mergeIssueRunReads(window, [running, run("old")], false)).toEqual([done, run("old")]);
+  expect(mergeIssueRunReads(window, [running], true)).toEqual([running]);
+  expect(mergeIssueRunReads({ ...window, runs: [running] }, [done], false)).toEqual([done]);
+});
 
 function item(overrides: Partial<IssueChatBootstrapEntry> = {}): IssueChatBootstrapEntry {
   return {

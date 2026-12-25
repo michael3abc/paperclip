@@ -1,5 +1,15 @@
 # Database
 
+Migration `0534_dispatch_read_indexes` runs three top-level concurrent index
+builds. Two partial indexes cover independent historical issue bindings on
+runs carrying a redaction registry. Keep the literal JSON key-existence
+predicate aligned with both indexes. An issue read must include every matching
+registration in its own database snapshot, even from an older run. The third
+index covers only issue activity with a run ID. Before rollout check validity,
+readiness, unchanged table contents and the single appended journal record on
+an isolated clone. The journal ordinal and filename suffix differ by two in
+this fork. Preserve all published entries when generating the next migration.
+
 How to run Paperclip against PostgreSQL, change the schema, and write migrations.
 
 HOM-998 retains upstream `0515_fixed_grandmaster`, `0516_exotic_spectrum`,

@@ -18,6 +18,25 @@ export interface RecentIssueRunWindow {
   earlierRun?: Pick<RunForIssue, "runId" | "status" | "resultJson"> | null;
 }
 
+/** The recent window is refreshed during execution. An older comment batch
+ * must never overwrite its current state. A restored window is only a preview.
+ */
+export function runsMissingFromWindow(ids: string[], window: RecentIssueRunWindow | undefined, restored: boolean) {
+  if (restored || !window?.runs.length) return ids;
+  const known = new Set(window.runs.map(run => run.runId));
+  return ids.filter(id => !known.has(id));
+}
+
+export function mergeIssueRunReads(window: RecentIssueRunWindow | undefined, batch: RunForIssue[], restored: boolean) {
+  const runs = new Map((window?.runs ?? []).map(run => [run.runId, run]));
+  for (const run of batch) {
+    const previous = runs.get(run.runId);
+    // A previous window can contain a watched turn which just finished.
+    if (restored || !previous || (!previous.finishedAt && run.finishedAt)) runs.set(run.runId, run);
+  }
+  return [...runs.values()];
+}
+
 export function recentIssueActivityQueryKey(issueRef: string) {
   return [...queryKeys.issues.activity(issueRef), "recent"] as const;
 }
