@@ -13542,6 +13542,8 @@ registerCurrentRoute({
   path: "/api/tool-connections/{connectionId}/grants",
   tags: ["tool-access"],
   summary: "List tool connection grants",
+  description: "Use view=inventory to read only the connection reference and visible grants, without editor capabilities or candidate members.",
+  query: z.object({ view: z.literal("inventory").optional() }),
 });
 
 registerCurrentRoute({

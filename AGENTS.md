@@ -36,6 +36,10 @@ host policy paths. Cleanup applies to the tip only, not Git history. See
 
 Guidance for human and AI contributors working in this repository.
 
+For a read-only comparison of visible connection grants, use the inventory
+view in `docs/api/tool-connections.md`. Keep its read guard and grant filter
+identical to the editor's. Never infer edit rights from an inventory.
+
 Main settings: keep the main's concurrency control on Harness / Runtime even
 when Identity is hidden. Project main Chat POSTs create or adopt only their
 configured project's conversation; Chat GETs stay read-only. Bridge main Chats

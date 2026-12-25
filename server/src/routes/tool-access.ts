@@ -2107,20 +2107,29 @@ function connectorEnrollmentPrincipal(req: Request): string {
     const connection = await getAccessibleResource(req, res, svc.getConnection(req.params.connectionId as string), "Tool connection not found");
     if (!connection) return;
     const listed = await svc.listConnectionGrants(connection.id, connection.companyId);
-    const capabilities = await describeConnectionCapabilities(req, connection);
-    const membership = toolMembershipRole(req, connection.companyId);
-    const grantContext = {
-      userId: connectionRequestUserId(req) ?? null,
-      isManager: await isToolConnectionManagerQuiet(req, connection.companyId),
-      mutationCapable: membership.unrestricted || (membership.isActive && !membership.isViewer),
-    };
+    // A read-only inventory needs neither hypothetical install checks for
+    // every agent nor the audience editor. Keep one visibility filter.
+    const capabilities = req.query.view === "inventory" ? null : await describeConnectionCapabilities(req, connection);
+    const userId = connectionRequestUserId(req) ?? null;
+    const canViewOtherPersonalIdentities = capabilities?.canViewOtherPersonalIdentities
+      ?? (req.actor.type === "board" && await isToolConnectionManagerQuiet(req, connection.companyId));
     // A regular member has no reason to browse coworkers' personal identities;
     // the manager kill switch does. Filtering here rather than in the UI keeps
     // the list itself — not just its controls — under server policy.
     const visibleGrants = listed.grants.filter((grant) =>
       grant.kind === "organization"
-      || capabilities.canViewOtherPersonalIdentities
-      || (grantContext.userId !== null && grant.subjectUserId === grantContext.userId));
+      || canViewOtherPersonalIdentities
+      || (userId !== null && grant.subjectUserId === userId));
+    if (!capabilities) {
+      res.json({ connection: listed.connection, grants: visibleGrants });
+      return;
+    }
+    const membership = toolMembershipRole(req, connection.companyId);
+    const grantContext = {
+      userId,
+      isManager: await isToolConnectionManagerQuiet(req, connection.companyId),
+      mutationCapable: membership.unrestricted || (membership.isActive && !membership.isViewer),
+    };
     res.json({
       ...listed,
       grants: visibleGrants.map((grant) => ({

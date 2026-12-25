@@ -397,6 +397,15 @@ function loadSpecRoutes() {
 }
 
 describe("openapi routes", () => {
+  it("documents the optional connection grant inventory under the existing read permission", () => {
+    const route = buildOpenApiSpec().paths["/api/tool-connections/{connectionId}/grants"].get;
+    expect(route["x-paperclip-connection-management"]).toBe("connections:read");
+    expect(route.parameters).toContainEqual(expect.objectContaining({
+      in: "query", name: "view", required: false,
+      schema: expect.objectContaining({ enum: ["inventory"] }),
+    }));
+  });
+
   it("documents delegated decision HTTP contracts as agent heartbeat only", () => {
     const spec = buildOpenApiSpec();
     for (const [path, method] of [

@@ -26,6 +26,20 @@ source check keeps work content masked when the count is missing or positive.
 The count and the connection list are separate queries, so concurrent changes
 can temporarily make them differ.
 
+## Read a Grant Inventory
+
+```
+GET /api/tool-connections/{connectionId}/grants?view=inventory
+```
+
+This read uses the same connection access and grant visibility checks as the
+default grants page. The response contains only the connection reference and
+the visible grants, including their saved members and delegations. It omits
+editor capabilities and the company member picker. This avoids checking
+possible installation changes for every agent during a backup comparison.
+Absence from this response does not prove that a private grant does not exist.
+Every change still requires its own authorization.
+
 ## Remove a Connection
 
 ```

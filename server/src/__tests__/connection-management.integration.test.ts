@@ -177,8 +177,8 @@ describe("connection management with production default agents", () => {
     await server.db.insert(connectionGrantMembers).values({ companyId: f.companyId, grantId: grants[0].id, subjectType: "user", subjectId: users.member });
     await server.db.insert(toolConnectionInstalls).values({ companyId: f.companyId, connectionId: connection.id, targetType: "agent", targetId: candidateIds[0] });
     const cookies = Object.fromEntries(await Promise.all(Object.entries(users).map(async ([name, userId]) => [name, await server.humanSession(userId)])));
-    const request = async (name: keyof typeof users, method = "GET", body?: unknown) => {
-      const response = await fetch(`${server.apiUrl}/api/tool-connections/${connection.id}/${method === "GET" ? "grants" : "installs"}`, {
+    const request = async (name: keyof typeof users, method = "GET", body?: unknown, query = "") => {
+      const response = await fetch(`${server.apiUrl}/api/tool-connections/${connection.id}/${method === "GET" ? "grants" : "installs"}${query}`, {
         method, headers: { cookie: cookies[name], origin: server.apiUrl, "Content-Type": "application/json" },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
@@ -201,6 +201,15 @@ describe("connection management with production default agents", () => {
     for (const name of Object.keys(users) as Array<keyof typeof users>) {
       actual.set(name, await request(name));
       expect(actual.get(name), name).toEqual(baseline.get(name));
+      const inventory = await request(name, "GET", undefined, "?view=inventory");
+      const { status, body } = actual.get(name)!;
+      expect(inventory.status, name).toBe(status);
+      if (status === 200) {
+        expect(inventory.body, name).toEqual({
+          connection: body.connection,
+          grants: body.grants.map(({ capabilities: _editor, ...grant }: Record<string, unknown>) => grant),
+        });
+      }
     }
     expect(actual.get("manager")).toMatchObject({ status: 200, body: { capabilities: { canConfigure: true, canViewOtherPersonalIdentities: true, editableAgentIds: expect.arrayContaining(candidateIds) } } });
     expect(actual.get("manager")!.body.grants).toHaveLength(4);
@@ -280,6 +289,41 @@ describe("connection management with production default agents", () => {
     const ordinary = await service.capability(actor, "connections:profiles", { ...poolResource, targetAgentId: candidateIds[0] });
     expect(ordinary.allowed).toBe(false);
     expect(await service.describeAgentInstallCapabilities(actor, poolResource, candidateIds.slice(0, 2))).toEqual([ordinary, ordinary]);
+  });
+
+  it("reads only visible grants without install probes for an authenticated agent inventory", async () => {
+    const f = await fixture();
+    const created = await f.request("POST", `/companies/${f.companyId}/tools/connections`, {
+      name: "Inventory", transport: "mcp_remote", authKind: "none", transportConfig: { url: "https://1.1.1.1/mcp" },
+    });
+    expect(created.status).toBe(201);
+    const other = randomUUID();
+    await server.db.insert(authUsers).values({ id: other, name: "Private", email: `${other}@fixture.invalid`,
+      emailVerified: true, createdAt: new Date(), updatedAt: new Date() });
+    const grants = await server.db.insert(connectionGrants).values([f.userId, other].map(subjectUserId => ({
+      companyId: f.companyId, connectionId: created.body.id, kind: "user" as const, subjectUserId, createdByUserId: subjectUserId,
+    }))).returning();
+    const path = `/tool-connections/${created.body.id}/grants`;
+    const full = await f.request("GET", path);
+    expect(full.status).toBe(200);
+    const visible = full.body.grants.map(({ capabilities: _editor, ...grant }: Record<string, unknown>) => grant);
+    expect(visible).toContainEqual(expect.objectContaining({ id: grants[0].id }));
+    expect(visible).not.toContainEqual(expect.objectContaining({ id: grants[1].id }));
+    const original = connectionManagementModule.connectionManagementService;
+    const probes = vi.fn(() => { throw new Error("Inventory attempted an install probe"); });
+    const spy = vi.spyOn(connectionManagementModule, "connectionManagementService").mockImplementation(db =>
+      ({ ...original(db), describeAgentInstallCapabilities: probes }));
+    try {
+      for (const auth of [f.key.token, f.jwt]) {
+        const result = await f.request("GET", path + "?view=inventory", undefined, auth);
+        expect(result).toEqual({ status: 200, body: { connection: full.body.connection, grants: visible } });
+      }
+      const unrelated = await fixture();
+      expect((await unrelated.request("GET", path + "?view=inventory")).status).toBe(404);
+      expect(probes).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("creates and configures tool connections and profiles with fresh grants and actual key/JWT authentication", async () => {

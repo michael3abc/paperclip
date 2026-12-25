@@ -7,6 +7,9 @@ adapter and retain the previous pair for rollback. No migration. Leave the
 Home Tiny11 connection unchanged until both Windows Profile paths, the
 maintenance window and the guest and host rollback steps have been verified.
 See doc/connections/GENERIC-REMOTE-MCP.md and the Tiny11 Windows cutover guide.
+Use the grants inventory view in docs/api/tool-connections.md to compare
+visible grants without computing hypothetical install permissions. The
+default editor response and all write permissions stay unchanged.
 
 `michael/chat-queued-output-1226` follows `9220b0606f`. Show pending assistant progress in the live transcript.
 Publish the T1 UI overlay on `michael/main` and retain the previous UI for rollback. See docs/agents/ui-features.md.
