@@ -445,7 +445,46 @@ export function activityService(db: Db) {
   ) {
     if (selectedRunIds && !selectedRunIds.length) return { runIds: [] as string[], build: (_execution: ReadonlyMap<string, ExecutionProjection>) => [] };
     if (!options.skipLivenessBackfill) scheduleRunLivenessBackfill(companyId, issueId);
-    const runsQuery = db
+    const agentScope = and(eq(agents.id, heartbeatRuns.agentId), eq(agents.companyId, heartbeatRuns.companyId));
+    const newestFirst = [desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)] as const;
+    const membership = and(
+      eq(heartbeatRuns.companyId, companyId),
+      sql`(not exists (select 1 from ${issues} where ${issues.id} = ${issueId}
+        and ${issues.companyId} = ${companyId} and ${issues.conversationAgentId} is not null)
+        or coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.issueId}::text,
+          ${heartbeatRuns.contextSnapshot} ->> 'issueId', ${heartbeatRuns.contextSnapshot} ->> 'taskId') = ${issueId})`,
+      // Comment hydration has a bounded primary-key set. Check membership
+      // only for those rows, including activity-only links. For a whole
+      // history or recent window, collect candidates by the two indexes.
+      selectedRunIds ? and(
+        inArray(heartbeatRuns.id, selectedRunIds),
+        sql`(${heartbeatRuns.issueId} = ${issueId} or exists (
+          select 1 from ${activityLog} al
+          where al.company_id = ${companyId} and al.entity_type = 'issue'
+            and al.entity_id = ${issueId} and al.run_id = ${heartbeatRuns.id}
+        ))`,
+      ) : sql`${heartbeatRuns.id} in (
+        select hr.id from ${heartbeatRuns} hr
+        where hr.company_id = ${companyId} and hr.issue_id = ${issueId}
+        union
+        select al.run_id from ${activityLog} al
+        where al.company_id = ${companyId}
+          and al.entity_type = 'issue'
+          and al.entity_id = ${issueId}
+          and al.run_id is not null
+      )`,
+    );
+    // Limit narrow, authorized IDs before projecting large context and result
+    // documents. A top-N sort may otherwise project every historical row.
+    // The join and provenance check must precede LIMIT, including for ties.
+    const visible = limit === undefined ? membership : inArray(heartbeatRuns.id, db
+      .select({ id: heartbeatRuns.id })
+      .from(heartbeatRuns)
+      .innerJoin(agents, agentScope)
+      .where(membership)
+      .orderBy(...newestFirst)
+      .limit(limit));
+    const runs = await db
       .select({
         runId: heartbeatRuns.id,
         runtimeMode: heartbeatRuns.runtimeMode,
@@ -494,44 +533,9 @@ export function activityService(db: Db) {
         taskRetryRequestId: sql<string | null>`${heartbeatRuns.contextSnapshot} ->> 'taskRetryRequestId'`,
       })
       .from(heartbeatRuns)
-      .innerJoin(
-        agents,
-        and(
-          eq(agents.id, heartbeatRuns.agentId),
-          eq(agents.companyId, heartbeatRuns.companyId),
-        ),
-      )
-      .where(
-        and(
-          eq(heartbeatRuns.companyId, companyId),
-          sql`(not exists (select 1 from ${issues} where ${issues.id} = ${issueId}
-            and ${issues.companyId} = ${companyId} and ${issues.conversationAgentId} is not null)
-            or coalesce(${heartbeatRuns.nativeIssueId}::text, ${heartbeatRuns.issueId}::text,
-              ${heartbeatRuns.contextSnapshot} ->> 'issueId', ${heartbeatRuns.contextSnapshot} ->> 'taskId') = ${issueId})`,
-          // Comment hydration has a bounded primary-key set. Check membership
-          // only for those rows, including activity-only links. For a whole
-          // history or recent window, collect candidates by the two indexes.
-          selectedRunIds ? and(
-            inArray(heartbeatRuns.id, selectedRunIds),
-            sql`(${heartbeatRuns.issueId} = ${issueId} or exists (
-              select 1 from ${activityLog} al
-              where al.company_id = ${companyId} and al.entity_type = 'issue'
-                and al.entity_id = ${issueId} and al.run_id = ${heartbeatRuns.id}
-            ))`,
-          ) : sql`${heartbeatRuns.id} in (
-            select hr.id from ${heartbeatRuns} hr
-            where hr.company_id = ${companyId} and hr.issue_id = ${issueId}
-            union
-            select al.run_id from ${activityLog} al
-            where al.company_id = ${companyId}
-              and al.entity_type = 'issue'
-              and al.entity_id = ${issueId}
-              and al.run_id is not null
-          )`,
-        ),
-      )
-      .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id));
-    const runs = await (limit === undefined ? runsQuery : runsQuery.limit(limit));
+      .innerJoin(agents, agentScope)
+      .where(visible)
+      .orderBy(...newestFirst);
 
     if (runs.length === 0) return { runIds: [] as string[], build: (_execution: ReadonlyMap<string, ExecutionProjection>) => [] };
     const runIds = runs.map((run) => run.runId);

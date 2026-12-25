@@ -133,6 +133,15 @@ const support = externalDatabase ? { supported: true } : await getEmbeddedPostgr
     const selected = (id: string) => activity.runsForIssue(companyId, id, null, undefined, [runId, otherRun], { skipLivenessBackfill: true });
     expect((await selected(linkedId)).map(row => row.runId)).toEqual([otherRun]);
     expect(await selected(chatId)).toEqual([]);
+    // The newer wrong-Chat activity must not consume a slot before filtering.
+    const tied = [randomUUID(), randomUUID(), randomUUID()].sort().reverse();
+    await db.insert(heartbeatRuns).values(tied.map(id => ({
+      id, companyId, agentId, issueId: chatId, status: "succeeded", createdAt: new Date(1_000),
+    })));
+    const recent = await activity.runsForIssue(companyId, chatId, null, 2, undefined, { skipLivenessBackfill: true });
+    expect(recent.map(row => row.runId)).toEqual(tied.slice(0, 2));
+    const linked = await activity.runsForIssue(companyId, linkedId, null, 2, undefined, { skipLivenessBackfill: true });
+    expect(linked.map(row => row.runId)).toEqual([otherRun]);
   });
   it.each(["user", null] as const)("preserves initial and latest human instructions without a description (authorType=%s)", async (authorType) => {
     const bareIssueId = randomUUID();

@@ -10,6 +10,9 @@ Directory preparation and Bridge connection can overlap. Missing steps carry
 no observation. Neither array nor stage totals measure model time. Use the
 dispatch receipt and the first text timestamp to measure that interval.
 
+The recent run read checks the company, agent, issue linkage and Chat provenance
+before limiting by creation time and run ID. Only those selected IDs need the
+full summary projection. Keep the full history and ID batch paths separate.
 Chat comment hydration requests only IDs outside the current run window.
 Restored data is provisional until refreshed. A stale in-flight batch cannot
 replace a completed turn with a running state. ID lookups still check company,
