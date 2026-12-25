@@ -1,5 +1,8 @@
 # Paperclip fork
 
+`michael/chat-queued-output-1226` follows `9220b0606f`. Show pending assistant progress in the live transcript.
+Publish the T1 UI overlay on `michael/main` and retain the previous UI for rollback. See docs/agents/ui-features.md.
+
 The Chat composer follow-up to `6f2c195fe2` puts native goal and queued delivery details above the editor.
 Publish the T1 UI overlay on `michael/main`. Keep the prior UI for rollback. See docs/agents/ui-features.md.
 

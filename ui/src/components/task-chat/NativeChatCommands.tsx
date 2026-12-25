@@ -68,10 +68,10 @@ export function reviewCommand(data?: Snapshot) {
   return data?.provider === "claude" && data.catalog?.commands.find(name => name === "review" || name === "code-review");
 }
 
-export function useNativeChat(issueId: string | undefined, model: string, scope: string, active: boolean, readOnly: boolean) {
+export function useNativeChat(issueId: string | undefined, model: string, scope: string, active: boolean, readOnly: boolean, runId?: string) {
   const key = JSON.stringify([issueId, model, scope]);
   const endpoint = "/issues/" + issueId + "/chat-commands";
-  const [record, setRecord] = useState<{ key: string; data: Snapshot }>();
+  const [record, setRecord] = useState<{ key: string; data: Snapshot; runId?: string }>();
   const [pane, setPane] = useState("");
   const [draft, setDraft] = useState<string | null>(null);
   const goalToggle = useRef<HTMLButtonElement>(null);
@@ -92,7 +92,7 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
       const next = await api.get<Snapshot>(endpoint + (catalog ? "?catalog=1" : ""));
       if (turn !== sequence.current || current.current !== key) return;
       if (next.model !== model) throw new Error("Chat model changed. Refresh the session.");
-      setRecord(prev => ({ key, data: catalog || prev?.key !== key || !next.attached ? next :
+      setRecord(prev => ({ key, runId, data: catalog || prev?.key !== key || !next.attached ? next :
         { ...next, catalog:prev.data.catalog, catalogUnavailable:prev.data.catalogUnavailable } }));
       setError("");
       return next;
@@ -103,16 +103,21 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
   useEffect(() => {
     focusEdit.current = false;
     setPane(""); setNotice(""); setDraft(null); setError(""); setRecord(undefined); setPending(false);
+  }, [key]);
+  // A queued input can move to the next turn without changing the goal or its draft.
+  useEffect(() => {
     void refresh(true);
     const focus = () => { if (!document.hidden) void refresh(true); };
     window.addEventListener("focus", focus);
     return () => { sequence.current++; window.removeEventListener("focus", focus); };
-  }, [key]);
+  }, [key, runId]);
+  const activity = record?.runId === runId ? data?.progress : null;
+  const progressText = activity?.text?.trim() || null;
   useEffect(() => {
-    if (!issueId || (!active && !data?.goal && !pane)) return;
+    if (!issueId || (!active && !activity && !data?.goal && !pane)) return;
     const timer = window.setInterval(() => { if (!document.hidden && lock.current !== key) void refresh(!data?.attached); }, 15000);
     return () => window.clearInterval(timer);
-  }, [key, active, !!data?.goal, data?.attached, pane]);
+  }, [key, runId, active, !!activity, !!data?.goal, data?.attached, pane]);
   async function apply(action: Operation, text?: string) {
     if (lock.current === key || !issueId || current.current !== key) return false;
     if (readOnly || !data?.revision || error) { setNotice("Refresh the native session and leave read-only mode first."); return false; }
@@ -122,7 +127,7 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
     try {
       const next = await api.post<Snapshot>(endpoint, { requestId:createUuid(), revision:data.revision, action, objective:text });
       if (current.current !== key) return false;
-      setRecord({ key, data: { ...data, ...next } });
+      setRecord({ key, runId, data: { ...data, ...next } });
       if (action === "compact") {
         setPane("context");
         setNotice("Compaction confirmed.");
@@ -159,7 +164,6 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
     else open(name);
   }
   const goal = data?.goal;
-  const activity = data?.progress;
   const expanded = pane === "goal";
   const showStatus = pane === "status";
   const editing = expanded && draft !== null;
@@ -175,7 +179,7 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
     if (!disabled && draft?.trim()) void apply("set", draft.trim());
   };
   const reload = <PanelAction icon={RotateCw} label="Refresh" disabled={pending} onClick={() => void refresh(true)} />;
-  const visible = !!issueId && !!(goal || pane || activity || notice || error);
+  const visible = !!issueId && !!(goal || pane || (activity && !progressText) || notice || error);
   const panel = visible ? (
     <TaskChatComposerBar
       data-testid="native-chat-panel"
@@ -281,27 +285,20 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
           )}
         </section>
       )}
-      {activity && (
-        <section aria-label="Pending delivery" className="px-2 py-0.5">
-          <div className="flex min-w-0 items-center gap-1">
-            <button type="button" aria-expanded={showStatus} onClick={() => toggle("status")} className={cn(disclosure, "text-muted-foreground")}>
-              <Clock3 aria-hidden className="size-4 shrink-0" />
-              <span className={cn("shrink-0 font-medium", showStatus && "sr-only @sm:not-sr-only")}>Queued</span>
-              <ChevronDown aria-hidden className={cn("size-3.5 shrink-0", showStatus && "rotate-180")} />
-              <span className={cn("min-w-0 flex-1", !showStatus && "truncate")}>
-                {showStatus ? "Waiting for the preceding turn" : activity.text || "Waiting for the preceding turn"}
-              </span>
-              {!showStatus && <span className="shrink-0 tabular-nums">{time(activity.textAt ?? activity.at)}</span>}
-            </button>
-            {showStatus && reload}
+      {activity && (showStatus || !progressText) && (
+        <section aria-label="Pending delivery" className="px-3 py-1.5 text-muted-foreground">
+          <div className="flex min-w-0 items-center gap-2">
+            <Clock3 aria-hidden className="size-4 shrink-0" />
+            <span className="min-w-0 flex-1">Queued · Waiting for the preceding turn</span>
+            {showStatus && <>
+              {reload}
+              <PanelAction icon={X} label="Close" onClick={() => setPane("")} />
+            </>}
           </div>
           {showStatus && (
-            <div className="px-1.5 pt-1 pb-2">
-              {activity.text && <p className={detail}>{activity.text}</p>}
-              <div className="mt-1 flex flex-wrap gap-x-3 text-muted-foreground">
-                <span>Updated {time(activity.at)}</span>
-                {activity.textAt && <span>Last progress {time(activity.textAt)}</span>}
-              </div>
+            <div className="flex flex-wrap gap-x-3 pb-1 tabular-nums">
+              <span>Updated {time(activity.at)}</span>
+              {activity.textAt && <span>Last progress {time(activity.textAt)}</span>}
             </div>
           )}
         </section>
@@ -331,7 +328,7 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
       </div>}
     </TaskChatComposerBar>
   ) : null;
-  return { data, panel, apply, open, error, refresh };
+  return { data, panel, progressText, apply, open, error, refresh };
 }
 
 const actionStyle = "rounded-full text-muted-foreground sm:size-7";

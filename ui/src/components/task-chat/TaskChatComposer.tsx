@@ -121,6 +121,8 @@ export interface TaskChatComposerTakeover {
 
 interface TaskChatComposerProps {
   nativeChatId?: string;
+  nativeRunId?: string;
+  onNativeProgress?: (text: string | null) => void;
   onAdd?: (
     body: string,
     reopen?: boolean,
@@ -359,6 +361,8 @@ function escapeMarkdownLabel(name: string): string {
 
 export function TaskChatComposer({
   nativeChatId,
+  nativeRunId,
+  onNativeProgress,
   onAdd,
   creation,
   confirmedSubmissionIds,
@@ -658,7 +662,12 @@ export function TaskChatComposer({
   const pendingMode = nativePlanCommand && selectedMode === "planning" ? "native_plan" : selectedMode;
   const commandChat = mainAgentModelAgent && !queuedEdit && /\/(codex|claude)\//.test(String(mainAgentModelAgent.adapterConfig?.model)) ? nativeChatId : undefined;
   const native = useNativeChat(commandChat, String(mainAgentModelAgent?.adapterConfig?.model ?? ""),
-    JSON.stringify([control?.key ?? draftKey, control?.generation]), Boolean(onStop), pendingMode !== "standard" || disabled || Boolean(pause || takeover || uncertainSubmission));
+    JSON.stringify([control?.key ?? draftKey, control?.generation]), Boolean(onStop), pendingMode !== "standard" || disabled || Boolean(pause || takeover || uncertainSubmission), nativeRunId);
+  useLayoutEffect(() => {
+    if (!onNativeProgress || !native.progressText) return;
+    onNativeProgress(native.progressText);
+    return () => onNativeProgress(null);
+  }, [onNativeProgress, native.progressText]);
   const commands = nativeOptions(native.data).map(option => {
     if (["goal","skills","context","permissions","cost","status"].includes(option.command))
       return { ...option, openInline: () => native.open(option.command) };

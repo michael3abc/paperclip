@@ -6,6 +6,7 @@
 import type { ReactElement } from "react";
 import { act, forwardRef, useImperativeHandle, type ForwardedRef } from "react";
 import { flushSync } from "react-dom";
+import { ToastProvider } from "@/context/ToastContext";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -364,6 +365,36 @@ describe("HOM-1534 A3: retained gates and behavior while the supplementary reads
     await settle(false);
     expect(container.querySelector(`[data-thread-anchor="${target.id}"]`)).toBe(row);
     expect(anchors().filter((id) => id === "decision-receipt:r-deep")).toHaveLength(1);
+  });
+
+  it("shows queued assistant progress once in the conversation without a click or a new message", async () => {
+    const model = "controller-host/codex/gpt-6-astra";
+    const agent = { id: "agent-1", name: "Assistant", adapterType: "ccpocket_bridge",
+      adapterConfig: { model, role: "main", hostId: "controller-host", provider: "codex" } };
+    const text = "我會先重新核對 C0738 和佇列交接。\n再檢查四張卡的磁碟餘量。";
+    const get = vi.mocked(api.get);
+    const other = get.getMockImplementation()!;
+    let note: string | null = text;
+    get.mockImplementation((path: string) => path.startsWith("/issues/chat-a/chat-commands")
+      ? Promise.resolve({ model, attached: true, goalKnown: true, nativePlan: true,
+        progress: note && { text: note, at: "2026-12-25T18:07:00Z", textAt: "2026-12-25T18:07:00Z" } })
+      : other(path));
+    const onAdd = vi.fn();
+    const props = { currentAssigneeValue: "agent:agent-1", agentMap: new Map([[agent.id, agent]]), onAdd };
+    render(<ToastProvider>{thread("chat-a", savedThree("chat-a"), props)}</ToastProvider>);
+    await settle();
+    const progress = () => container.querySelector('[data-testid="native-chat-progress"]');
+    expect(progress()?.textContent).toBe(text);
+    expect(progress()?.closest('[data-testid="task-chat-composer-dock"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Pending delivery"]')).toBeNull();
+    note = "核對完成";
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(progress()?.textContent).toBe(note);
+    expect(container.textContent).not.toContain("C0738");
+    note = null;
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(progress()).toBeNull();
+    expect(onAdd).not.toHaveBeenCalled();
   });
 
   it("live output: a running run whose transcript has not hydrated keeps the wait; hydrated live text shows once and survives late cards", async () => {
