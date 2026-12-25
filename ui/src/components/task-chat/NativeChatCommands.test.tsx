@@ -38,18 +38,20 @@ it("keeps a busy goal, original activity and command response distinct, without 
       await act(async () => button!.click());
     };
     const summary = 'section[aria-label="Session goal"] button[aria-expanded]';
-    const queue = 'section[aria-label="Pending delivery"] button[aria-expanded]';
+    const queue = 'section[aria-label="Pending delivery"]';
     expect(view.querySelector(summary)?.getAttribute("aria-expanded")).toBe("false");
-    expect(view.textContent).toContain("Queued");
-    expect(view.textContent).toContain("BI263 download");
+    expect(view.querySelector(queue)).toBeNull();
+    expect(controls.progressText).toBe("BI263 download");
+    expect(view.textContent).not.toContain("BI263 download");
     expect(view.textContent?.match(/Review the clip/g)).toHaveLength(1);
     expect(view.textContent).toContain("55 / 300 tokens · 1m 50s");
     expect(view.querySelector("textarea")).toBeNull();
-    await click(queue);
+    await act(async()=>controls.open("status"));
     expect(view.textContent).toContain("Waiting for the preceding turn");
-    expect(view.textContent?.match(/BI263 download/g)).toHaveLength(1);
+    expect(view.textContent).not.toContain("BI263 download");
+    expect(controls.progressText).toBe("BI263 download");
     await act(async()=>controls.open("goal"));
-    expect(view.querySelector(queue)?.getAttribute("aria-expanded")).toBe("false");
+    expect(view.querySelector(queue)).toBeNull();
     expect(view.querySelector(summary)?.getAttribute("aria-expanded")).toBe("true");
     expect(view.textContent?.match(/Review the clip/g)).toHaveLength(1);
     expect(view.querySelector("textarea")).toBeNull();
@@ -121,4 +123,35 @@ it("saves a multiline goal once from the editor and restores the compact summary
   } finally {
     await act(async () => root.unmount());
   }
+});
+
+
+it("keeps waiting without a note distinct and drops old progress on delivery or a turn change", async () => {
+  const view = document.createElement("div");
+  const root = createRoot(view);
+  const progress = { at: "2026-12-25T15:20:00Z", text: "   ", textAt: null };
+  const get = vi.spyOn(api, "get").mockResolvedValue({ ...snapshot, goal: null, progress });
+  let controls!: ReturnType<typeof useNativeChat>;
+  function Host({ run }: { run: string }) {
+    controls = useNativeChat("chat", snapshot.model, "owner", true, false, run);
+    return controls.panel;
+  }
+  try {
+    await act(async () => root.render(<Host run="old" />));
+    expect(view.textContent).toContain("Waiting for the preceding turn");
+    expect(controls.progressText).toBeNull();
+    get.mockResolvedValue({ ...snapshot, goal: null, progress: { ...progress, text: "Checking files" } });
+    await act(async () => { await controls.refresh(); });
+    expect(controls.progressText).toBe("Checking files");
+    expect(view.textContent).toBe("");
+    get.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => root.render(<Host run="new" />));
+    expect(controls.progressText).toBeNull();
+    await act(async () => { await controls.refresh(); });
+    expect(controls.progressText).toBe("Checking files");
+    get.mockResolvedValue({ ...snapshot, goal: null, progress: null });
+    await act(async () => { await controls.refresh(); });
+    expect(controls.progressText).toBeNull();
+    expect(view.textContent).toBe("");
+  } finally { await act(async () => root.unmount()); }
 });

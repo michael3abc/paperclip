@@ -653,7 +653,10 @@ The client keeps company skills, routines, attachments and `/new`. Unsupported c
 `POST /api/issues/{id}/chat-commands` with a fresh request ID and the last read revision.
 Changing Chat generation or model invalidates an old control. A missing confirmation requires a fresh read.
 An earlier turn's activity, time of last update and stale background reports are distinct from the user's next message.
-The composer shows one collapsed row per active goal or queued delivery. Expand either row to read its details.
+While a message waits, the latest assistant progress appears directly in the live transcript.
+It updates in place and disappears on delivery. It is never posted as a new comment. If no progress text is
+available, the composer shows a brief waiting hint. Use `/status` to see the reason and timestamps.
+The active goal keeps its own collapsed row. Expand it to read the full objective.
 Use the pencil or `/goal edit` to edit. Escape cancels and Ctrl/Cmd+Enter saves. Pause and resume stay on the row.
 Refresh and Clear goal are under More goal actions. Clearing still requires confirmation.
 Document planning and task goal actions remain available on ordinary tasks.

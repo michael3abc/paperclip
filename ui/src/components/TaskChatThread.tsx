@@ -3301,7 +3301,13 @@ export function TaskChatThread(props: TaskChatThreadProps) {
         }
       : null;
   const expansionState = useRef(new Map<string, boolean>());
-  const autoFollowContentKey = `${threadContentKey}:${composerTakeover?.id ?? "composer"}`;
+  // This is the preceding turn's latest progress, never an optimistic or saved reply.
+  const [nativeProgress, setNativeProgress] = useState<string | null>(null);
+  const progressText = conversationMode && showComposer && nativeProgress &&
+    !(tailRunId && !tailItems.length && liveRun?.id === tailRunId && liveRun.currentStatusMessage?.trim() === nativeProgress) &&
+    !tailItems.some(item => item.kind === "message" && item.author === "agent" && item.text.trim() === nativeProgress)
+    ? nativeProgress : null;
+  const autoFollowContentKey = `${threadContentKey}:${composerTakeover?.id ?? "composer"}:${progressText ?? ""}`;
 
   // Mobile (PAP-360): the app shell scrolls the DOCUMENT (Layout's main is
   // overflow-visible with auto height), so the desktop bounded h-dvh chain
@@ -3556,7 +3562,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
               >
                 {prepareInitialContent ? (
                   <>
-                    {items.length === 0 && !tailRunId && !optimisticRunnerStartup && !scrollingHistory?.hasMore ? (
+                    {items.length === 0 && !tailRunId && !optimisticRunnerStartup && !progressText && !scrollingHistory?.hasMore ? (
                       <div
                         className={cn("min-h-0 flex-1 overflow-y-auto", ANALYTICS_MASK_CLASS)}
                       >
@@ -3624,6 +3630,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                         tail={
                           tailRunId ||
                           optimisticRunnerStartup ||
+                          progressText ||
                           bottomBlockerLinks ? (
                             <>
                               {tailRunId || optimisticRunnerStartup ? (
@@ -3710,6 +3717,16 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                                   </TaskChatShimmerScope>
                                 </div>
                               ) : null}
+                              {progressText && (
+                                <p
+                                  role="status"
+                                  data-testid="native-chat-progress"
+                                  data-conversation-text="progress"
+                                  className="mt-2 px-1 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground/90"
+                                >
+                                  {progressText}
+                                </p>
+                              )}
                               {tailTaskCreationItems.map(item => (
                                 <div key={item.id} data-thread-anchor={item.id} data-thread-item-kind={item.kind} className="mt-4">
                                   {item.kind === "task_handoff"
@@ -3808,6 +3825,8 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                       <div className="relative z-10">
                         <TaskChatComposer
                           nativeChatId={issueId ?? undefined}
+                          nativeRunId={liveRun?.id}
+                          onNativeProgress={setNativeProgress}
                           onAdd={handleThreadAdd}
                           confirmedSubmissionIds={new Set(comments.filter((comment) =>
                             comment.authorUserId === currentUserId && comment.clientRequestId &&

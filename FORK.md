@@ -2,11 +2,14 @@
 
 `michael/tiny11-profile-integration-20261226` merges the four verified-Agent
 gateway changes from `michael/tiny11-profile-split-paperclip-20261217` onto
-`9220b0606f`. Use a T3 release from `michael/main` with the current paired
+`9220b0606f` and includes the Queued UI through `a782fd5b0b`. Use a T3 release from `michael/main` with the current paired
 adapter and retain the previous pair for rollback. No migration. Leave the
 Home Tiny11 connection unchanged until both Windows Profile paths, the
 maintenance window and the guest and host rollback steps have been verified.
 See doc/connections/GENERIC-REMOTE-MCP.md and the Tiny11 Windows cutover guide.
+
+`michael/chat-queued-output-1226` follows `9220b0606f`. Show pending assistant progress in the live transcript.
+Publish the T1 UI overlay on `michael/main` and retain the previous UI for rollback. See docs/agents/ui-features.md.
 
 The Chat composer follow-up to `6f2c195fe2` puts native goal and queued delivery details above the editor.
 Publish the T1 UI overlay on `michael/main`. Keep the prior UI for rollback. See docs/agents/ui-features.md.
