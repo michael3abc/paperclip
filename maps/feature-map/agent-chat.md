@@ -17,6 +17,7 @@ Agent access: [companion](../agent-access-map/agent-chat.md).
 - `discovery`: `agent-chat/discovery` — find an agent and reopen an accessible recent conversation.
 - `history`: `agent-chat/history` — send messages, inspect replies/files, and return to the same conversation.
 - `handoff`: `agent-chat/handoff` — create or identify a project/task from chat and follow the resulting work.
+- `groups`: `agent-chat/groups` — start a private topic with several agents, collect replies or take turns, and stop further replies.
 - `conference-room`: `agent-chat/conference-room` — use the separately gated board chat without assuming parity with agent chat.
 
 ## How to get to it (user POV)
@@ -44,6 +45,13 @@ Ask for project work in Agent Chat and follow its created project/task links. Ne
 ### `conference-room`
 
 Open `/board-chat` only when its conference-room gate is enabled.
+
+### `groups`
+
+Open **群組** next to Chat. Create a private group, choose members, and start
+a topic. Choose **輪流討論**, select A then B and send. Check that A, B, A
+appear in order and no fourth assignment starts. Stop a second discussion
+while B is waiting. Only use disposable agents for these checks.
 
 ## Driving it with Playwright and the Paperclip CLI
 

@@ -3,7 +3,7 @@ import { preferredAgentChatSlot } from "@/lib/recent-agent-chats";
 import { isAgentChatVisible } from "@/lib/agent-chat-visibility";
 import { useEffect, useMemo, useRef, useState, type ReactNode, useLayoutEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Inbox, Bell, Boxes, ChevronRight, CircleCheck, Folder, FolderOpen, History, LayoutDashboard, MessageCircle, Mic, MoreHorizontal, Network, Pin, PinOff, Plus, Repeat, Search, Settings, SquarePen, Unplug, Compass, type LucideIcon } from "lucide-react";
+import { Inbox, Bell, Boxes, ChevronRight, CircleCheck, Folder, FolderOpen, History, LayoutDashboard, MessagesSquare, MessageCircle, Mic, MoreHorizontal, Network, Pin, PinOff, Plus, Repeat, Search, Settings, SquarePen, Unplug, Compass, type LucideIcon } from "lucide-react";
 import type { Project, Agent, Issue, IssueSummary } from "@paperclipai/shared";
 import { useCoordinatorAttentionCount } from "@/hooks/useCoordinatorAttentionCount";
 import { heartbeatsApi } from "@/api/heartbeats";
@@ -264,6 +264,7 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
         <div className="design-sidebar-primary my-2">
           {responsibilitiesHome && <SidebarNavItem className="design-sidebar-item" to="/responsibilities" label="Dashboard" icon={Compass} />}
           <SidebarNavItem className="design-sidebar-item" to="/chats" label="Chat" icon={MessageCircle} badge={unreadChatCount} badgeLabel="unread chats" />
+          <SidebarNavItem className="design-sidebar-item" to="/chat-groups" label="群組" icon={MessagesSquare} />
           <div className="group/coordinator-new relative">
             <SidebarNavItem to="/issues" label="Tasks" icon={CircleCheck} className="design-sidebar-item pr-9" />
             <button type="button" aria-label="New task" title="New task" onClick={() => openNewIssue()}

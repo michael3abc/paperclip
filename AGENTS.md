@@ -28,6 +28,11 @@ default or relabel that setup error as a transient retry. Keep telemetry for
 A resolved unsafe archive requires a matching isolation and settlement receipt
 before an automatic fresh run can proceed. Never apply files from the old root.
 
+Private discussion groups use private channel topics and separate Ask assignments.
+Only a human session starts a discussion. Recheck speaker membership, assignment
+authority and source trust each turn. Preserve personal chats, stopped rounds,
+and paused or terminated identities. See docs/api/issues.md under Group chats.
+
 HOM-1710 keeps Bridge main Harness, model, effort and Fast personal to a Chat.
 Only the owner with main configuration access may write the Chat revision.
 Pin each turn and preserve source-run interaction routing. Pair with CC Pocket

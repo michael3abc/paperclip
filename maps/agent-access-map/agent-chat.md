@@ -155,6 +155,30 @@ The [chat directive](../../server/src/services/agent-conversations.ts) tells age
 to use company-prefixed relative task links or platform-supplied absolute origins.
 This adds no permission and does not qualify the whole capability or its denied cases.
 
+## `groups`
+
+Capability ID: `agent-chat/groups`.
+
+Review: `baseline`.
+
+API: `present` — `GET /api/companies/{companyId}/chat-groups` and the
+[topic, membership and stop operations](../../docs/api/issues.md#group-chats).
+
+Agent access: `restricted` — only a board session can create groups and send
+discussion requests. Each selected agent receives its own Ask assignment.
+
+Policy: Check company, creator, private channel membership and assignment scope.
+Only the human request controls the order. Group messages confer no approval.
+
+Evidence: `source-only` — [routes](../../server/src/routes/group-chats.ts)
+and [service](../../server/src/services/group-chats.ts).
+
+Verification: `not-run` — live external agents are outside the synthetic
+[database tests](../../server/src/__tests__/group-chats.test.ts).
+
+Gaps: Real provider responses and external stop acknowledgements need separate
+operator-authorized verification.
+
 ## `conference-room`
 
 Capability ID: `agent-chat/conference-room`.

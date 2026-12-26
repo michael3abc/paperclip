@@ -60,6 +60,29 @@ it. The route returns `{authorized:true}` and audits the binding. The challenge
 does not grant access on its own. This route supports Bridge MCP clients whose
 run credential is available only through the current Paperclip helper.
 
+## Group chats
+
+A signed-in board user can list and create their own private groups through
+`GET/POST /api/companies/:companyId/chat-groups` and edit a group with
+`PATCH .../:group`. Supply a name and up to twelve distinct same-company agent
+IDs. Membership gives those agents access to group content. It does not change
+their lifecycle, accounts or project configuration.
+
+`GET/POST .../:group/threads` lists or starts topics. Append `/:topic` to read
+the latest 250 messages or reply. Supply a request UUID, body, mode and ordered
+agent IDs. In `mention` mode an empty selection records a note. `everyone`
+uses the current membership once. `round` rotates through the ordered selection
+for 2–12 turns (default 3). Each speech is a separate private Ask assignment.
+Only one discussion is active per topic. New notes reach subsequent speakers.
+The next speaker receives the question plus up to 24 recent messages bounded
+to 24,000 characters. Quarantined output is withheld from that context.
+
+`POST .../:group/threads/:topic/stop/:message` fences follow-ups and requests
+cancellation of that message's outstanding assignments. Remote termination is
+not guaranteed. Removed agents lose channel access. Previously delivered text
+cannot be recalled. A speaker timeout of 30 minutes stops sequential handoff.
+An agent's reply cannot start another discussion or approve an action.
+
 ## Onboarding chat
 
 Board users open their own onboarding conversation with
