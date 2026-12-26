@@ -106,6 +106,8 @@ interface MarkdownEditorProps {
   mentions?: MentionOption[];
   /** Capability-aware action commands supplied by the owning composer. */
   actionCommands?: SlashCommandOption[];
+  /** Chat accepts the initially highlighted slash command, just like a mention. */
+  acceptSlashOnEnter?: boolean;
   /** Called on the configured submit shortcut. */
   onSubmit?: () => void;
   /** Task composers use Enter; document editors retain Cmd/Ctrl+Enter by default. */
@@ -786,6 +788,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
   bordered = true,
   mentions,
   actionCommands = [],
+  acceptSlashOnEnter = false,
   onSubmit,
   submitKey = "mod-enter",
   readOnly = false,
@@ -1568,7 +1571,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
               && shouldAcceptAutocompleteKey(
                 e.key,
                 mentionStateRef.current?.trigger ?? null,
-                skillEnterArmedRef.current,
+                acceptSlashOnEnter || skillEnterArmedRef.current,
               )
             ) {
               e.preventDefault();
@@ -1579,7 +1582,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorRef, MarkdownEditorProps>
           }
         }
 
-        // Leave an unselected slash menu's Enter with the editor.
+        // An open menu with matches always takes precedence over plain Enter to send.
         if (
           onSubmit && isSubmitShortcut(e)
           && !(mentionActive && filteredMentions.length > 0)

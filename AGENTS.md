@@ -1,5 +1,9 @@
 # AGENTS.md
 
+In Agent Chat, let Enter accept the highlighted slash command before sending.
+Keep composition, line breaks and explicit send shortcuts independent.
+See docs/agents/ui-features.md.
+
 HTML attachment and asset opens use a separate preview tab. Keep the raw
 response as a download and render only through the opaque HTML sandbox.
 Preserve explicit downloads. See docs/agents/ui-features.md.
