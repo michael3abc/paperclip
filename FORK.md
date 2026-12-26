@@ -54,7 +54,9 @@ paired T4 path on `michael/main`. Retain both prior releases and their receipts.
 
 The michael/group-chat-1226 branch adds private, threaded group chats with
 directed, parallel and bounded sequential responses. It reuses the channel
-and issue schema. Ship the UI and server together. See docs/api/issues.md.
+and issue schema. Ship the UI and server together. The subsequent English
+Group UI defaults to asking all available members. Publish that follow-up as
+a T1 UI overlay with the previous UI retained. See docs/api/issues.md.
 
 HOM-1710 keeps Bridge main Harness, model, effort and Fast personal to a Chat.
 Only the owner with main configuration access may write the Chat revision.

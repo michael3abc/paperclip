@@ -68,6 +68,16 @@ A signed-in board user can list and create their own private groups through
 IDs. Membership gives those agents access to group content. It does not change
 their lifecycle, accounts or project configuration.
 
+The English **Group** page opens in **Chat**. Sending a message requests a
+reply from each available member by default. Select members or type their
+@names to request replies only from them. This does not restrict who can read
+the thread. Unknown or ambiguous mentions block sending. If any member is
+unavailable the composer explicitly addresses the available subset. An empty
+eligible roster blocks Chat. **Note** saves without requesting replies and
+can add context during an active discussion. **Round robin** uses the selected
+order. After sending, the composer returns to Chat. Existing messages and
+discussions keep their original recipients.
+
 `GET/POST .../:group/threads` lists or starts topics. Append `/:topic` to read
 the latest 250 messages or reply. Supply a request UUID, body, mode and ordered
 agent IDs. In `mention` mode an empty selection records a note. `everyone`

@@ -401,7 +401,7 @@ describe("Coordinator pinned pages", () => {
     await renderSidebar();
     expect(Array.from(navigation().querySelectorAll("a")).map(link => link.getAttribute("href")))
       .toEqual(["/chats", "/chat-groups", "/issues", "/decisions", "/routines", "/projects"]);
-    expect(pinnedPage("/chat-groups")?.textContent).toBe("群組");
+    expect(pinnedPage("/chat-groups")?.textContent).toBe("Group");
     fixture.userId = "other-user";
     await renderSidebar();
     expect(pinnedPage("/projects")).toBeNull();

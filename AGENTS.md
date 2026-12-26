@@ -29,6 +29,9 @@ A resolved unsafe archive requires a matching isolation and settlement receipt
 before an automatic fresh run can proceed. Never apply files from the old root.
 
 Private discussion groups use private channel topics and separate Ask assignments.
+The English Group composer asks all available members by default. Restrict
+replies to explicit selections and mentions. Only Note saves without asking
+for replies, including while a discussion is active.
 Only a human session starts a discussion. Recheck speaker membership, assignment
 authority and source trust each turn. Preserve personal chats, stopped rounds,
 and paused or terminated identities. See docs/api/issues.md under Group chats.
