@@ -1,3 +1,4 @@
+import { groupInput, postInput } from "../services/group-chat-input.js";
 import { chatCommandBody } from "../services/chat-commands.js";
 import { chatModelWrite, draftModelWrite } from "../services/chat-model.js";
 import { completeIssueExternalWaitSchema, registerIssueExternalWaitSchema } from "@paperclipai/shared";
@@ -1804,7 +1805,12 @@ function operationKey(method: string, path: string) {
 
 function isVoiceSessionOperation(path: string) { return /^\/api\/companies\/\{companyId\}\/voice-(sessions|callbacks|phone|history)(?:\/|$)/.test(path); }
 
+function isChatGroupOperation(path: string) {
+  return path === chatGroupPath || path.startsWith(chatGroupPath + "/");
+}
+
 function isBoardOnlyOperation(method: string, path: string) {
+  if (isChatGroupOperation(path)) return true;
   if (isVoiceSessionOperation(path)) return true;
   const key = operationKey(method, path);
   if (BOARD_ONLY_OPERATIONS.has(key)) return true;
@@ -1952,7 +1958,7 @@ function applyDocumentFixups(document: any): any {
                 ? { actor: "board_or_agent" }
                 : { actor: "public" };
 
-      if ((path.startsWith("/api/tool-connections/") && path.endsWith("/browser-login")) || isVoiceSessionOperation(path) || path === "/api/push" || path.startsWith("/api/push/")) {
+      if ((path.startsWith("/api/tool-connections/") && path.endsWith("/browser-login")) || isVoiceSessionOperation(path) || isChatGroupOperation(path) || path === "/api/push" || path.startsWith("/api/push/")) {
         operation.security = [{[BOARD_SESSION_AUTH_SCHEME]: []}];
         operation["x-paperclip-authorization"] = {actor: "board", sessionBound: true};
       }
@@ -3773,6 +3779,30 @@ registry.registerPath({
     422: r.unprocessable,
   },
 });
+
+const chatGroupPath = "/api/companies/{companyId}/chat-groups";
+const chatGroupParams = z.object({ companyId: z.uuid() });
+const chatMemberParams = chatGroupParams.extend({ group: z.uuid() });
+const chatThreadParams = chatMemberParams.extend({ topic: z.uuid() });
+for (const [method, suffix, summary, params, body, status] of [
+  ["get", "", "List my private discussion groups", chatGroupParams, null, 200],
+  ["post", "", "Create a private discussion group", chatGroupParams, groupInput, 201],
+  ["patch", "/{group}", "Update the group name and members", chatMemberParams, groupInput, 200],
+  ["get", "/{group}/threads", "List group topics", chatMemberParams, null, 200],
+  ["post", "/{group}/threads", "Start a group topic", chatMemberParams, postInput, 201],
+  ["get", "/{group}/threads/{topic}", "Read recent group messages", chatThreadParams, null, 200],
+  ["post", "/{group}/threads/{topic}", "Post a note or request group replies", chatThreadParams, postInput, 201],
+  ["post", "/{group}/threads/{topic}/stop/{message}", "Stop a group discussion",
+    chatThreadParams.extend({ message: z.uuid() }), null, 200],
+] as const) {
+  registry.registerPath({
+    method, path: chatGroupPath + suffix, summary, tags: ["channels"],
+    description: "Personal board session only. The group belongs to its creator. Each request can dispatch at most twelve turns.",
+    request: { params, ...(body ? { body: jsonBody(body) } : {}) },
+    responses: { [status]: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden,
+      404: r.notFound, 409: r.conflict, 422: r.unprocessable },
+  });
+}
 
 registry.registerPath({
   method: "get",
