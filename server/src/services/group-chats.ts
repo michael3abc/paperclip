@@ -1,3 +1,4 @@
+import { postInput, type groupInput } from "./group-chat-input.js";
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, like, ne, sql } from "drizzle-orm";
 import { agents, channels, channelAccessMembers, issues, issueComments, heartbeatRuns, type Db } from "@paperclipai/db";
@@ -22,13 +23,6 @@ const prefix = "group-chat-";
 const TOPIC = "group_topic";
 const TURN = "group_turn";
 const TIMEOUT = 30 * 60_000;
-const memberIds = z.array(z.uuid()).max(12).refine(ids => new Set(ids).size === ids.length);
-export const groupInput = z.object({ name: z.string().trim().min(1).max(64), agentIds: memberIds }).strict();
-export const postInput = z.object({
-  requestId: z.uuid(), body: z.string().trim().min(1).max(8000),
-  mode: z.enum(["mention", "everyone", "round"]), agentIds: memberIds,
-  limit: z.number().int().min(2).max(12).default(3),
-}).strict();
 type Post = z.infer<typeof postInput>;
 const discussion = z.object({
   mode: postInput.shape.mode, localOwner: z.boolean().default(false), active: z.boolean(), stopped: z.boolean().default(false),

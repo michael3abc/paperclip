@@ -14,6 +14,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROUTES_DIR = path.resolve(__dirname, "../routes");
 
 const apiPrefixes: Record<string, string> = {
+  "group-chats.ts": "/api",
   "cases.ts": "/api",
   "case-handoffs.ts": "/api",
   "workflows.ts": "/api",
@@ -397,6 +398,19 @@ function loadSpecRoutes() {
 }
 
 describe("openapi routes", () => {
+  it("restricts all eight group operations to a personal board session", () => {
+    const { paths } = buildOpenApiSpec();
+    const prefix = "/api/companies/{companyId}/chat-groups";
+    const methods = Object.keys(paths).filter(key => key.startsWith(prefix)).flatMap(key => Object.values(paths[key]));
+    expect(methods).toHaveLength(8);
+    for (const method of methods) {
+      expect(method).toMatchObject({ "x-paperclip-authorization": { actor: "board", sessionBound: true },
+        security: [{ BoardSessionAuth: [] }] });
+    }
+    const post = paths[prefix + "/{group}/threads/{topic}"].post;
+    expect(post.requestBody.content["application/json"].schema.properties.limit).toMatchObject({ minimum: 2, maximum: 12 });
+  });
+
   it("documents the optional connection grant inventory under the existing read permission", () => {
     const route = buildOpenApiSpec().paths["/api/tool-connections/{connectionId}/grants"].get;
     expect(route["x-paperclip-connection-management"]).toBe("connections:read");

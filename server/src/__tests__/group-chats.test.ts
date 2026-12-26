@@ -1,9 +1,10 @@
+import { postInput } from "../services/group-chat-input.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { agents, companies, createDb, issueComments, issues, type Db } from "@paperclipai/db";
 import { startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
-import { groupChatService, planGroupDiscussion, postInput } from "../services/group-chats.js";
+import { groupChatService, planGroupDiscussion } from "../services/group-chats.js";
 import { buildLowTrustSourceTrust } from "../services/source-trust.js";
 import { issueService } from "../services/issues.js";
 
