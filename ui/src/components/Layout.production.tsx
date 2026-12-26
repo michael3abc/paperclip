@@ -577,7 +577,7 @@ export function Layout() {
                     : undefined
                 }
                 className={cn(
-                  "flex-1 p-4 focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 md:p-6",
+                  "flex-1 p-4 outline-none target:focus-visible:outline-2 target:focus-visible:outline-ring target:focus-visible:-outline-offset-2 md:p-6",
                   // Reserve the scrollbar gutter on desktop so pages whose height
                   // changes (e.g. switching skill-detail tabs) don't widen/shift
                   // when the vertical scrollbar appears or disappears (PAP-10907).
