@@ -45,7 +45,7 @@ export function nativeOptions(data?: Snapshot): ActionCommandOption[] {
     let reason;
     if (name === "new") continue;
     if (name === "plan") {
-      if (data && !data.nativePlan) reason = "Native Plan unavailable on this host";
+      if (data && !data.nativePlan) reason = "Plan mode unavailable on this host";
     } else if (!data?.attached) reason = data ? "Open a session first" : "Checking native session…";
     else if (name === "goal" && !data.goalKnown) reason = data.provider === "claude"
       ? "Claude does not expose thread goal controls" : "Goal state unavailable";

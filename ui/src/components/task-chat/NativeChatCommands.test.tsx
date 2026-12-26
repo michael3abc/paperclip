@@ -20,7 +20,9 @@ it("groups project commands and native references without a duplicate Goal",()=>
   const claude=nativeOptions({...snapshot,provider:"claude",goalKnown:false,catalog:{...snapshot.catalog!,commands:["code-review","goal"]}});
   expect(claude.find(x=>x.command==="review")?.disabled).toBe(false);
   expect(claude.find(x=>x.command==="goal")?.disabled).toBe(true);
-  expect(nativeOptions({...snapshot,nativePlan:false}).find(x=>x.command==="plan")?.disabled).toBe(true);
+  expect(nativeOptions({...snapshot,nativePlan:false}).find(x=>x.command==="plan")).toMatchObject({
+    disabled: true, disabledReason: "Plan mode unavailable on this host",
+  });
 });
 it("keeps a busy goal, original activity and command response distinct, without retries",async()=>{
   const view=document.createElement("div"); const root=createRoot(view);

@@ -3006,7 +3006,7 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
     } finally { render(<></>); client.clear(); get.mockRestore(); post.mockRestore(); }
   });
 
-  it("offers Native plan in main-agent chats, with an older-Bridge tooltip for Codex", async () => {
+  it("offers Plan mode in main-agent chats, with an older-Bridge tooltip for Codex", async () => {
     const boardAccess = vi.spyOn(accessApi, "getCurrentBoardAccess").mockResolvedValue({
       user: null, userId: "user-1", isInstanceAdmin: false, companyIds: ["chat-company"], source: "local_implicit", keyId: null,
     });
@@ -3026,12 +3026,13 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
       paint(main("claude", "controller-host/claude/compass-opus5.5"));
       await flushAsync();
       openComposerAddMenu();
-      expect(item()?.textContent).toContain("Native plan");
+      expect(item()?.textContent).toContain("Plan mode");
       expect(item()?.hasAttribute("data-disabled")).toBe(false);
       expect(hint()).toBeNull();
       flushSync(() => item()!.click());
       expect(chip()?.getAttribute("data-pending-work-mode")).toBe("native_plan");
-      expect(chip()?.textContent).toContain("Native plan");
+      expect(chip()?.textContent).toBe("Plan mode");
+      expect(chip()?.getAttribute("aria-label")).toBe("Remove Plan mode");
       // Native Plan replaces document planning in this Chat.
       flushSync(() => chip()!.click());
       const cycle = () => flushSync(() => editable().dispatchEvent(new KeyboardEvent("keydown", { key: ".", code: "Period", metaKey: true, bubbles: true, cancelable: true })));
@@ -3081,7 +3082,7 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
     expect(parseRunnerGoalCommand("[/go ](</goal Ship it>)")).toEqual({ matched: true, command: { action: "create", objective: "Ship it" } });
   });
 
-  it("uses /plan to switch a main-agent chat to Native plan, and /plan <text> to send a Native plan turn", async () => {
+  it("uses /plan to select Plan mode in a main-agent chat and /plan <text> to send a native plan turn", async () => {
     const boardAccess = vi.spyOn(accessApi, "getCurrentBoardAccess").mockResolvedValue({
       user: null, userId: "user-1", isInstanceAdmin: false, companyIds: ["chat-company"], source: "local_implicit", keyId: null,
     });
