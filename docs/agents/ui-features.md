@@ -663,6 +663,11 @@ still apply.
 Claude and Codex main Chats show **Plan mode** in the add menu and composer. The shortcut and `/plan` select the same native planning workflow.
 The signed-in Chat owner can read `GET /api/issues/{id}/chat-commands?catalog=1` to see this thread's supported commands,
 project capabilities, skills, permissions, context, reported costs, native goal and original-turn progress.
+In Agent Chat, Enter picks the highlighted slash command, including the first
+match after typing `/` or filtering. It uses the same action as clicking the
+option and never sends the draft. Shift+Enter inserts a line break. Enter
+during IME composition stays with the input method. Task and document editors
+still require explicit menu navigation or Tab for slash completion.
 The client keeps company skills, routines, attachments and `/new`. Unsupported commands show a reason.
 `/status` and `/goal` read without posting input. Codex goal set, pause, resume, clear and idle compaction use
 `POST /api/issues/{id}/chat-commands` with a fresh request ID and the last read revision.

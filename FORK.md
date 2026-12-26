@@ -1,5 +1,9 @@
 # Paperclip fork
 
+`michael/chat-slash-enter-1226` follows the UI of `459292a105`. Enter accepts
+the highlighted Agent Chat slash command. Publish the T1 UI overlay and keep
+the previous UI for rollback. See docs/agents/ui-features.md.
+
 `michael/chat-html-new-tab-1226` follows the UI of `49c24c3b0e`.
 HTML attachments open in a sandboxed tab. Publish as a T1 UI overlay and
 retain the previous UI for rollback. See docs/agents/ui-features.md.

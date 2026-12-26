@@ -2031,7 +2031,51 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
     expect(onAdd).toHaveBeenCalledWith(expected.trim(), undefined, undefined, undefined, expect.any(String));
   });
 
-  it("does not submit an unselected slash menu with Enter", async () => {
+  it.each([
+    ["/", false, "/goal"],
+    ["/pl", false, "/plan"],
+    ["/", true, "/plan"],
+  ] as const)("accepts the highlighted Chat command for %s (arrow=%s) on Enter without sending %s", async (query, arrow, command) => {
+    const model = "controller-host/codex/gpt-6-astra";
+    const main = { id: "current", name: "Test", adapterType: "ccpocket_bridge",
+      adapterConfig: { model, role: "main", hostId: "controller-host", provider: "codex" } } as unknown as Agent;
+    const get = vi.spyOn(api, "get").mockResolvedValue({
+      attached: true, nativePlan: true, model, provider: "codex", goalKnown: true, goal: null, builtins: ["goal", "plan"],
+    });
+    const post = vi.spyOn(api, "post").mockResolvedValue({});
+    const onAdd = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      render(<QueryClientProvider client={client}><ToastProvider>
+        <TaskChatComposer nativeChatId="chat" conversationMode companyId="company" workMode="standard"
+          onAdd={onAdd} onWorkModeChange={vi.fn()} currentAssigneeValue="agent:current" modelAgents={new Map([[main.id, main]])} />
+      </ToastProvider></QueryClientProvider>);
+      await flushAsync();
+      typeText(query);
+      await placeCaretAtEnd();
+      if (arrow) pressKey("ArrowDown");
+      expect(autocompleteOption(command).disabled).toBe(false);
+      for (const modifier of [{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+        const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...modifier });
+        flushSync(() => { editable().dispatchEvent(event); });
+        expect(event.defaultPrevented).toBe(false);
+        expect(editable().textContent).toBe(query);
+      }
+      pressKey("Enter");
+      await flushAsync();
+      expect(editable().textContent).toBe(command + " ");
+      expect(document.querySelector('[data-testid="mention-autocomplete-menu"]')).toBeNull();
+      expect(onAdd).not.toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      render(<></>);
+      client.clear();
+      get.mockRestore();
+      post.mockRestore();
+    }
+  });
+
+  it("keeps task slash completion opt-in until the user navigates the menu", async () => {
     const onAdd = vi.fn().mockResolvedValue(undefined);
     render(<TaskChatComposer onAdd={onAdd} workMode="standard" />);
     typeText("/dep");
