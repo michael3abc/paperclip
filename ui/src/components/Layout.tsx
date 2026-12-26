@@ -663,7 +663,7 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
                   : undefined
               }
               className={cn(
-                "flex-1 p-4 outline-none target:focus-visible:outline-2 target:focus-visible:outline-ring target:focus-visible:-outline-offset-2 md:p-6",
+                "flex-1 p-4 outline-none target:focus-visible:outline-solid target:focus-visible:outline-2 target:focus-visible:outline-ring target:focus-visible:-outline-offset-2 md:p-6",
                 desktopAgentChat && "min-w-0",
                 // The task thread owns its scrollable top spacing. Leaving the
                 // page shell's top padding in place creates a stationary dark
