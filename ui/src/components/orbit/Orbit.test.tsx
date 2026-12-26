@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import type { CompactIssue } from "@paperclipai/shared";
+import { PROJECT_COLORS, type CompactIssue } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OrbitTasks } from "./OrbitTasks";
 import { orbitGroups, shortSubject } from "./tasks";
@@ -137,14 +137,15 @@ describe("Orbit account and native routes", () => {
     expect(div.dataset.wallpaper).toBe("plain");
     expect(html.dataset.orbitTone).toBe("lavender");
     act(() => div.querySelector<HTMLButtonElement>('[aria-label="更換背景"]')!.click());
+    const accent = PROJECT_COLORS[0];
     const color = document.querySelector<HTMLInputElement>('.orbit-settings input[type="color"]')!;
     act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(color, "#143d65");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(color, accent);
       color.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(html.style.getPropertyValue("--orbit-custom")).toBe("#143d65");
+    expect(html.style.getPropertyValue("--orbit-custom")).toBe(accent);
     expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
-      wallpaper: "plain", shade: 41, blur: 9, accent: "#143d65",
+      wallpaper: "plain", shade: 41, blur: 9, accent,
     });
     const reset = [...document.querySelectorAll<HTMLButtonElement>(".orbit-settings button")]
       .find(button => button.textContent === "還原預設")!;
