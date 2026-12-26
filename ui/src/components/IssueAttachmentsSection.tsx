@@ -1,3 +1,4 @@
+import { htmlPreviewHref } from "@/lib/html-preview";
 import { usePdfLink } from "@/components/PdfPreviewProvider";
 import { FILE_DROP_TARGET_ATTRIBUTE } from "@/lib/file-drop-target";
 import { TextAttachmentContext } from "@/context/TextAttachmentContext";
@@ -48,6 +49,19 @@ async function fetchAttachmentText(attachment: IssueAttachment) {
   return response.text();
 }
 
+function useAttachmentLink(attachment: IssueAttachment) {
+  const href = attachmentOpenPath(attachment);
+  const filename = attachmentFilename(attachment);
+  const html = htmlPreviewHref(href, filename, attachment.contentType);
+  const openText = useContext(TextAttachmentContext);
+  const onPdfClick = usePdfLink();
+  const openInPanel = (event: React.MouseEvent) => {
+    if (onPdfClick(event, { href, filename, contentType: attachment.contentType })) return;
+    if (openText && isTextAttachment(attachment) && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); openText(attachment.id, filename); }
+  };
+  return { href: html ?? href, onClick: html ? undefined : openInPanel };
+}
+
 function AttachmentActions({
   attachment,
   onDelete,
@@ -59,12 +73,7 @@ function AttachmentActions({
   deletePending?: boolean;
   onPreview?: (attachment: IssueAttachment) => void;
 }) {
-  const openText = useContext(TextAttachmentContext);
-  const onPdfClick = usePdfLink();
-  const openInPanel = (event: React.MouseEvent) => {
-    if (onPdfClick(event, { href: attachmentOpenPath(attachment), filename: attachmentFilename(attachment), contentType: attachment.contentType })) return;
-    if (openText && isTextAttachment(attachment) && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); openText(attachment.id, attachmentFilename(attachment)); }
-  };
+  const link = useAttachmentLink(attachment);
   const filename = attachmentFilename(attachment);
   return (
     <div className="flex shrink-0 items-center gap-1">
@@ -80,7 +89,7 @@ function AttachmentActions({
         </Button>
       ) : null}
       <Button asChild variant="ghost" size="icon-sm" title="Open in new tab">
-        <a href={attachmentOpenPath(attachment)} onClick={openInPanel} target="_blank" rel="noreferrer" aria-label={`Open ${filename}`}>
+        <a {...link} target="_blank" rel="noreferrer" aria-label={`Open ${filename}`}>
           <ExternalLink className="h-4 w-4" />
         </a>
       </Button>
@@ -122,12 +131,7 @@ function MarkdownAttachmentCard({
   onDelete?: (attachmentId: string) => void;
   deletePending?: boolean;
 }) {
-  const openText = useContext(TextAttachmentContext);
-  const onPdfClick = usePdfLink();
-  const openInPanel = (event: React.MouseEvent) => {
-    if (onPdfClick(event, { href: attachmentOpenPath(attachment), filename: attachmentFilename(attachment), contentType: attachment.contentType })) return;
-    if (openText && isTextAttachment(attachment) && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); openText(attachment.id, attachmentFilename(attachment)); }
-  };
+  const link = useAttachmentLink(attachment);
   const filename = attachmentFilename(attachment);
   const { data, isLoading, error } = useQuery({
     queryKey: queryKeys.issues.attachmentPreview(attachment.id),
@@ -140,7 +144,7 @@ function MarkdownAttachmentCard({
         <div className="min-w-0">
           <div className="flex min-w-0 items-center gap-2">
             <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-            <a href={attachmentOpenPath(attachment)} onClick={openInPanel} className="truncate text-sm font-medium hover:underline" title={filename}>{filename}</a>
+            <a {...link} className="truncate text-sm font-medium hover:underline" title={filename}>{filename}</a>
           </div>
           <AttachmentMeta attachment={attachment} />
         </div>
@@ -203,19 +207,14 @@ function GenericAttachmentRow({
   onDelete?: (attachmentId: string) => void;
   deletePending?: boolean;
 }) {
-  const openText = useContext(TextAttachmentContext);
-  const onPdfClick = usePdfLink();
-  const openInPanel = (event: React.MouseEvent) => {
-    if (onPdfClick(event, { href: attachmentOpenPath(attachment), filename: attachmentFilename(attachment), contentType: attachment.contentType })) return;
-    if (openText && isTextAttachment(attachment) && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) { event.preventDefault(); openText(attachment.id, attachmentFilename(attachment)); }
-  };
+  const link = useAttachmentLink(attachment);
   const filename = attachmentFilename(attachment);
   return (
     <Card id={`attachment-${attachment.id}`} className="flex-row scroll-mt-20 items-center gap-2.5 p-2">
       <OutputFileTile contentType={attachment.contentType} />
       <div className="min-w-0 flex-1">
         <a
-          href={attachmentOpenPath(attachment)} onClick={openInPanel}
+          {...link}
           target="_blank"
           rel="noreferrer"
           className="block truncate text-sm font-medium text-foreground hover:underline"

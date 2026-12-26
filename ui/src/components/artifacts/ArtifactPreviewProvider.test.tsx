@@ -64,6 +64,15 @@ describe("the artifact preview window", () => {
 
   const dialog = () => document.querySelector('[data-testid="artifact-preview"]');
 
+  it("keeps a report tile as a native, isolated new-tab link", () => {
+    const tile = renderTile({ href: "/api/assets/deck/content", filename: "slides.html", contentType: "text/html" }, "file");
+    expect(tile.getAttribute("href")).toBe("/html-preview/assets/deck");
+    expect(tile.target).toBe("_blank");
+    expect(tile.rel).toContain("noreferrer");
+    expect(click(tile).defaultPrevented).toBe(false);
+    expect(dialog()).toBeNull();
+  });
+
   it("shows an image in a small window on the same page, with its task, new-tab and download actions", () => {
     const tile = renderTile({ href: "/api/attachments/hero/content", filename: "hero.png", contentType: "image/png",
       downloadHref: "/api/attachments/hero/content?download=1", taskHref: "/PAP/issues/PAP-1#attachment-hero", taskLabel: "PAP-1" });

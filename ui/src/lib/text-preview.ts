@@ -1,6 +1,6 @@
 export const TEXT_PREVIEW_MAX_BYTES = 512 * 1024;
 
-export async function readTextPreview(response: Response) {
+export async function readTextPreview(response: Response, maxBytes = TEXT_PREVIEW_MAX_BYTES) {
   if (!response.ok) throw Object.assign(new Error(`Could not load file (${response.status}).`), { status: response.status });
   if (!response.body) throw new Error("The file response is empty.");
   const reader = response.body.getReader();
@@ -12,7 +12,7 @@ export async function readTextPreview(response: Response) {
       const chunk = await reader.read();
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
-      if (bytes > TEXT_PREVIEW_MAX_BYTES) throw new Error("This file is too large to preview. Download it instead.");
+      if (bytes > maxBytes) throw new Error("This file is too large to preview. Download it instead.");
       text += decoder.decode(chunk.value, { stream: true });
     }
     text += decoder.decode();

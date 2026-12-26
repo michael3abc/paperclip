@@ -110,6 +110,24 @@ describe("Responsive media grids and chat bubble table containment", () => {
     expect(html).not.toContain('class="grid grid-cols-4 gap-2"');
   });
 
+  it("opens the report in a separate tab with the classic Chat attachment chip", () => {
+    vi.stubGlobal("window", { location: { origin: "https://paperclip.test" } });
+    try {
+      const html = renderToStaticMarkup(
+        <QueryClientProvider client={new QueryClient()}>
+          <ThemeProvider>
+            <TaskChatBubble item={{ kind: "message", id: "msg-html", author: "agent",
+              text: "[product-matching.html](/api/attachments/report-1/content)", timestamp: "12:00 PM" }} />
+          </ThemeProvider>
+        </QueryClientProvider>,
+      );
+      expect(html).toMatch(/<a [^>]*href="\/html-preview\/attachments\/report-1"[^>]*target="_blank"/);
+      expect(html).not.toContain("download=");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps TaskChatBubble flex containers min-w-0 max-w-full and uses responsive 2-to-4 column media grids", () => {
     const html = renderToStaticMarkup(
       <QueryClientProvider client={new QueryClient()}>

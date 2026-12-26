@@ -1,3 +1,4 @@
+import { htmlPreviewHref } from "@/lib/html-preview";
 import { usePdfLink } from "@/components/PdfPreviewProvider";
 import { useMediaLinkClick } from "@/components/artifacts/ArtifactPreviewProvider";
 import { PatchLines } from "./PatchLines";
@@ -1078,9 +1079,14 @@ function MarkdownBodyImpl({
           </Link>
         ) : <>{linkChildren}</>;
       }
+      const label = flattenText(linkChildren).trim();
+      const html = htmlPreviewHref(href, label) ?? htmlPreviewHref(href, anchorProps.title);
+      if (html) {
+        return <a href={html} target="_blank" rel="noopener noreferrer" title={anchorProps.title}
+          style={mergeWrapStyle(linkStyle as React.CSSProperties | undefined)}>{linkChildren}</a>;
+      }
       return (
-        <MarkdownUrlLink href={href}onClick={event => {
-            const label = flattenText(linkChildren).trim();
+        <MarkdownUrlLink href={href} onClick={event => {
             if (onPdfClick(event, { href: href ?? "", filename: /\.pdf$/i.test(label) ? label : String(anchorProps.title ?? "") })) return;
             onMediaLinkClick(event, { href: href ?? "", filename: label || String(anchorProps.title ?? "") });
           }} title={anchorProps.title} style={mergeWrapStyle(linkStyle as React.CSSProperties | undefined)}>

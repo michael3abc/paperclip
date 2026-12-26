@@ -1,3 +1,5 @@
+import { HtmlPreviewPage } from "./components/HtmlPreviewPage";
+import { htmlPreviewContentPath } from "./lib/html-preview";
 import { PdfPreviewProvider } from "./components/PdfPreviewProvider";
 import { ArtifactPreviewProvider } from "./components/artifacts/ArtifactPreviewProvider";
 import { hasLiveHostTerminal, retainHostTerminalsOf, subscribeHostTerminals } from "./lib/host-terminal-store";
@@ -135,8 +137,9 @@ function CompanyLinkPreviews({ children }: { children: React.ReactNode }) {
 const rootElement = document.getElementById("root");
 if (!rootElement) throw new Error("Paperclip root element is missing");
 
+const htmlPath = htmlPreviewContentPath(window.location.pathname);
 getOrCreatePaperclipReactRoot(window, rootElement).render(
-  <StrictMode>
+  htmlPath ? <HtmlPreviewPage path={htmlPath} /> : <StrictMode>
     <AppErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <SentryGate />

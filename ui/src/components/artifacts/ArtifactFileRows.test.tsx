@@ -72,6 +72,31 @@ describe.each(["Chat V1", "ArtifactFileRow"] as const)("%s file preview", (surfa
   const dialog = () => document.querySelector('[data-testid="artifact-preview"]');
   const audio = () => document.querySelector<HTMLAudioElement>('[data-testid="artifact-preview-audio"]');
 
+  it.each([["product-matching.html", ""], ["report.HTM", "application/octet-stream"], ["report", "text/html"]])(
+    "opens %s in a separate tab and keeps the original download", (filename, contentType) => {
+      const link = renderFile(filename, contentType);
+      expect(link.getAttribute("href")).toBe("/html-preview/attachments/11111111-1111-4111-8111-111111111111");
+      expect(link.target).toBe("_blank");
+      expect(link.rel).toContain("noreferrer");
+      expect(click(link).defaultPrevented).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+      if (surface === "ArtifactFileRow") {
+        expect(container.querySelector("a[download]")?.getAttribute("href")).toBe(path + "?download=1");
+      }
+    },
+  );
+
+  it("still offers the HTML link when a delayed popup is blocked", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    fetchMock.mockResolvedValue(new Response(null, { headers: {
+      "content-type": "application/octet-stream", "content-disposition": 'attachment; filename="report.html"',
+    } }));
+    click(renderFile("Cross-task file"));
+    await act(async () => undefined);
+    expect(dialog()?.querySelector('a[href^="/html-preview/"][target="_blank"]')).not.toBeNull();
+    expect(dialog()?.querySelector('a[download]')?.getAttribute("href")).toContain(path);
+  });
+
   it.each([
     ["song.mp3", ""], ["song.mp3", "application/octet-stream"],
     ["song.mp3", "binary/octet-stream"], ["song.bin", "audio/mpeg"], ["song.bin", "Audio/MPEG; codecs=mp3"],

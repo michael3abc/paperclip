@@ -1,3 +1,4 @@
+import { htmlPreviewHref } from "@/lib/html-preview";
 import { usePdfLink } from "@/components/PdfPreviewProvider";
 import { Download, ExternalLink, Maximize2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -109,7 +110,7 @@ export function OutputPrimaryCard({ item, creatorName, onMediaClick }: OutputPri
             ) : null}
             {!isMedia || !onMediaClick || isVideo ? (
               <Button asChild variant="outline" size="sm" className="max-md:flex-1">
-                <a href={meta.openPath} onClick={event => onPdfClick(event, { href: meta.openPath, filename, contentType: meta.contentType })} target="_blank" rel="noreferrer">
+                <a href={htmlPreviewHref(meta.openPath, filename, meta.contentType) ?? meta.openPath} onClick={event => onPdfClick(event, { href: meta.openPath, filename, contentType: meta.contentType })} target="_blank" rel="noreferrer">
                   <ExternalLink className="h-4 w-4" />
                   Open
                 </a>

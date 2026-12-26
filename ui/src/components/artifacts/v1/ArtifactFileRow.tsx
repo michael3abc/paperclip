@@ -1,3 +1,4 @@
+import { htmlPreviewHref } from "@/lib/html-preview";
 import { usePdfPreview } from "@/components/PdfPreviewProvider";
 import { useArtifactFileRowPreview } from "@/components/artifacts/ArtifactPreviewProvider";
 import { pdfPreviewSource } from "@/lib/pdf-preview";
@@ -49,6 +50,7 @@ export function ArtifactFileRow({
   const openGallery = useContext(IssueGalleryContext);
   const openPdf = usePdfPreview();
   const previewFile = useArtifactFileRowPreview();
+  const html = htmlPreviewHref(openPath || contentPath, filename, contentType);
   const onPreview = previewFile({ href: openPath || contentPath, filename, contentType, downloadHref: downloadPath });
   const pdf = pdfPreviewSource({ href: openPath || contentPath, filename, contentType });
   const openTextAttachment = useContext(TextAttachmentContext);
@@ -76,7 +78,7 @@ export function ArtifactFileRow({
         </Button>
       ) : null}
       {openPath ? (
-        <a href={openPath} target="_blank" rel="noreferrer" aria-label={`Open raw ${filename}`} title="Open raw" className={ROW_ACTION_CLASS}>
+        <a href={html ?? openPath} target="_blank" rel="noreferrer" aria-label={(html ? "Open preview " : "Open raw ") + filename} title={html ? "Open preview" : "Open raw"} className={ROW_ACTION_CLASS}>
           <ExternalLink className="h-3 w-3" aria-hidden />
         </a>
       ) : null}
@@ -88,7 +90,9 @@ export function ArtifactFileRow({
     </>
   );
 
-  const row = picture ? (
+  const row = html ? (
+    <ArtifactRow subject={subject} href={html} external trailing={trailing} now={now} testId={testId} />
+  ) : picture ? (
     <ArtifactRow subject={subject} onClick={() => { if (!openGallery?.(contentPath)) setGalleryOpen(true); }} trailing={trailing} now={now} testId={testId} />
   ) : pdf && openPdf ? (
     <ArtifactRow subject={subject} href={openPath || contentPath} external onClick={() => openPdf(pdf)} trailing={trailing} now={now} testId={testId} />

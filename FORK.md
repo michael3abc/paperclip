@@ -1,5 +1,9 @@
 # Paperclip fork
 
+`michael/chat-html-new-tab-1226` follows the UI of `49c24c3b0e`.
+HTML attachments open in a sandboxed tab. Publish as a T1 UI overlay and
+retain the previous UI for rollback. See docs/agents/ui-features.md.
+
 `michael/tiny11-profile-integration-20261226` merges the four verified-Agent
 gateway changes from `michael/tiny11-profile-split-paperclip-20261217` onto
 `9220b0606f` and includes the Queued UI through `a782fd5b0b`. Use a T3 release from `michael/main` with the current paired
