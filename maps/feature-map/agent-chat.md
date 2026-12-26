@@ -48,8 +48,10 @@ Open `/board-chat` only when its conference-room gate is enabled.
 
 ### `groups`
 
-Open **群組** next to Chat. Create a private group, choose members, and start
-a topic. Choose **輪流討論**, select A then B and send. Check that A, B, A
+Open **Group** next to Chat. Create a private group and start a topic.
+In **Chat**, send without mentions to ask all available members for a reply.
+Once they finish, @mention A to ask only A. Choose **Round robin**, select
+A then B and send. Check that A, B, A
 appear in order and no fourth assignment starts. Stop a second discussion
 while B is waiting. Only use disposable agents for these checks.
 
