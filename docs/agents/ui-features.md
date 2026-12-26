@@ -28,6 +28,10 @@ Empty conversations show the current agent's avatar. A ring around the live
 agent's avatar indicates thinking before the first output or while reasoning
 streams. Keep the image still. Stop the ring for tools, replies, pending
 decisions and finished turns. Reduced motion disables rotation and panel motion.
+The Orbit background and its picker thumbnail share one image embedded in the
+built stylesheet. The external entry can refuse a separate JPEG request. When
+verifying a release, check the stylesheet served by the external entry and
+switch agents and tabs with standalone wallpaper requests blocked.
 The Orbit artwork comes from the supplied Midnight Lavender Orbit theme.
 Its attribution and license are in the workspace stylesheet.
 

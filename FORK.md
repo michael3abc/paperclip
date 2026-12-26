@@ -1,5 +1,8 @@
 # Paperclip fork
 
+`michael/orbit-wallpaper-1226` packages the default Orbit image with the UI
+stylesheet for the external entry. Use a T1 UI overlay and retain the prior UI.
+
 `michael/orbit-single-panel-1226` follows the Orbit UI of `d98eefdd57`.
 Recent tasks follow the chat agent in the resizable Tasks tab. The avatar
 shows thinking activity. The owner authorized a T1 UI
