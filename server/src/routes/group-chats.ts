@@ -11,7 +11,8 @@ export function groupChatRoutes(service: ReturnType<typeof groupChatService>) {
     assertBoard(req);
     const company = z.uuid().parse(req.params.companyId);
     assertCompanyAccess(req, company);
-    if (!req.actor.userId || req.actor.type !== "board" || req.actor.source === "board_key") {
+    if (req.actor.type !== "board" || !req.actor.userId ||
+      !["session", "cloud_tenant", "local_implicit"].includes(req.actor.source ?? "")) {
       throw forbidden("請使用個人登入工作階段。");
     }
     return [company, { ...req.actor, userId: req.actor.userId }] as const;
