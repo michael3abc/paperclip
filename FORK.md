@@ -1,5 +1,8 @@
 # Paperclip fork
 
+`michael/orbit-surfaces-1226` extends Orbit glass to workspace dropdowns and
+agent detail tiles. Publish as a T1 UI overlay and retain the previous UI.
+
 `michael/orbit-wallpaper-1226` packages the default Orbit image with the UI
 stylesheet for the external entry. Use a T1 UI overlay and retain the prior UI.
 

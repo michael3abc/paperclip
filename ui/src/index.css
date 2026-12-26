@@ -6210,28 +6210,49 @@ SOFTWARE.
 
 */
 
-/* Orbit tokens and layout for the dark workspace. Keep the light theme and portal surfaces independent. */
-.dark .paperclip-app-shell[data-orbit] {
+/* Dropdowns render in a portal next to the workspace. Share only the palette
+   and glass tokens while the dark Orbit shell is mounted. */
+.dark .paperclip-app-shell[data-orbit],
+html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"]) {
   --background: #0b0e1b;
   --foreground: #edf0ff;
+  --border: #bbc7ff29;
+  --muted-foreground: #acb1cc;
+  --accent: #292d43;
+  --accent-foreground: var(--foreground);
+  --orbit-line: #b5b9e61f;
+  --orbit-lavender: #d1baff;
+  --orbit-sheen: linear-gradient(138deg, #fff1, #f2eaff03 37%, #bab3ea08);
+  --orbit-glass: var(--orbit-sheen), #0c0f1fb3;
+  --orbit-blur: 14px;
+  --orbit-edge: 1px solid #d9d2ff32;
+  --orbit-shadow: 0 15px 50px -12px #03020c77, inset 0 1px #ffffff0f, inset 0 -1px #ffffff08;
+}
+html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"]) {
+  --popover-foreground: var(--foreground);
+  --flyout-foreground: var(--foreground);
+  --flyout-item-foreground: #c6cadf;
+  --flyout-border: var(--border);
+  --flyout-highlight: #b9a0ff29;
+  background: var(--orbit-sheen), #101428db;
+  border: var(--orbit-edge);
+  box-shadow: var(--orbit-shadow);
+  backdrop-filter: blur(var(--orbit-blur)) saturate(130%);
+}
+.dark .paperclip-app-shell[data-orbit] {
   --card: #171b2d;
   --card-foreground: var(--foreground);
   --sidebar: #111527;
   --sidebar-accent: #b9a0ff24;
   --sidebar-accent-foreground: #e2d5ff;
-  --border: #bbc7ff29;
   --muted: #20253a;
-  --muted-foreground: #acb1cc;
-  --accent: #292d43;
-  --accent-foreground: var(--foreground);
   --streamlined-task-detail-bg: transparent;
   --side-panel-bg: var(--card);
-  --orbit-line: #b5b9e61f;
-  --orbit-lavender: #d1baff;
-  --orbit-glass: linear-gradient(138deg, #fff1, #f2eaff03 37%, #bab3ea08), #0c0f1fb3;
-  --orbit-blur: 14px;
-  --orbit-edge: 1px solid #d9d2ff32;
-  --orbit-shadow: 0 15px 50px -12px #03020c77, inset 0 1px #ffffff0f, inset 0 -1px #ffffff08;
+  --agent-detail-tile: #171d359c;
+  --agent-detail-tile-hover: #303556c9;
+  --agent-detail-tile-chip: #b9aaff24;
+  --agent-identity-chip-hover: #b9aaff40;
+  --agent-detail-tile-input: #0c10218c;
   --orbit-radius: 1.25rem;
   --orbit-gap: clamp(0.75rem, 1.4vw, 1.25rem);
   --orbit-size: max(100vw, 295.1vh) auto;
@@ -6239,6 +6260,18 @@ SOFTWARE.
   position: relative;
   z-index: 0;
   background-color: #060917;
+}
+/* Metric links, panels and both task lists use the same background utility.
+   Keep the color layer under Tailwind's hover and focus rules. Apply the
+   filter once per tile, never to its individual rows or chips. */
+.dark [data-orbit] [class~="bg-(--agent-detail-tile)"] {
+  --muted-foreground: #c2c8e1;
+  background-image: var(--orbit-sheen);
+  backdrop-filter: blur(var(--orbit-blur)) saturate(130%);
+}
+/* Preserve borders that convey selection, including the trust preset. */
+.dark [data-orbit] [class~="bg-(--agent-detail-tile)"]:not(.border) {
+  border: var(--orbit-edge);
 }
 /* Ship one copy with the stylesheet. The external entry can deny the standalone JPEG.
    Keep the data URL on the surfaces that paint it, outside the inherited workspace tokens. */

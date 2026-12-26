@@ -4,6 +4,10 @@
 
 Orbit uses the user’s existing dark theme in both workspace layouts. It leaves
 the design sandbox and light theme intact. The sidebar remains resizable.
+Workspace dropdowns, including the organization switcher, share the Orbit
+palette even when rendered outside the shell. Agent metrics, profile, skills
+and both recent task list states use one glass layer per tile. Keep hover
+and keyboard focus visible without filtering each row.
 The top bar opens one inspector. On desktop it resizes the main content as it
 slides in, keeps its width when reopened and stays open across chat switches.
 On phones it slides in from the right at full width. The same tabs retain
