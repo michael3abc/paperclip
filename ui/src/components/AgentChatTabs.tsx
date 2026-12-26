@@ -99,7 +99,7 @@ function MainChatTabs({ agent, currentSlot, currentIssue }: { agent: Agent; curr
             onPointerDown={() => { if (chat) void prefetchIssueDetailForNavigation(client, chat.id, { issue: chat, history: true }); }}
             title={chat?.title ?? `Chat ${slot}`} className="flex items-center gap-1 rounded-md px-2 py-1 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             {busy && <Loader2 aria-label="執行中" className="size-3 animate-spin motion-reduce:animate-none" />}
-            <span className="whitespace-nowrap">Chat {slot}</span>
+            <span className="whitespace-nowrap"><span className="orbit-chat-prefix">Chat </span>{slot}</span>
             {chat?.isUnreadForMe && <span aria-label="未讀訊息" className="size-1.5 rounded-full bg-primary" />}
           </Link>
           {slot > 1 && <Tooltip><TooltipTrigger asChild><span title={reason ?? undefined} tabIndex={reason ? 0 : undefined}>

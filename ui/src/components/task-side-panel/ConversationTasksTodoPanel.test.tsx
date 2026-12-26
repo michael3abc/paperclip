@@ -10,10 +10,13 @@ import { ConversationTasksTodoPanel } from "./ConversationTasksTodoPanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const fixture = vi.hoisted(() => ({
-  getDocument: vi.fn(), get: vi.fn(), addComment: vi.fn(),
+  getDocument: vi.fn(), get: vi.fn(), addComment: vi.fn(), list: vi.fn(), orbit: false,
   handoffs: [] as ConversationTaskHandoff[], active: false, progress: false, hasNextPage: false, fetchNextPage: vi.fn(),
 }));
-vi.mock("@/api/issues", () => ({ issuesApi: { getDocument: fixture.getDocument, get: fixture.get, addComment: fixture.addComment } }));
+vi.mock("../orbit/OrbitWorkspace", () => ({ useOrbitCompany: () => fixture.orbit ? "company" : null }));
+vi.mock("@/api/companies-query", () => ({ useAccountIdentity: () => ({ current: true, userId: "viewer" }) }));
+vi.mock("@/context/DialogContext", () => ({ useDialogActions: () => ({ openNewIssue: vi.fn() }) }));
+vi.mock("@/api/issues", () => ({ issuesApi: { listCompact: fixture.list, getDocument: fixture.getDocument, get: fixture.get, addComment: fixture.addComment } }));
 vi.mock("@/lib/router", () => ({ Link: ({ to, children, ...props }: { to: string; children: ReactNode }) => <a href={to} {...props}>{children}</a> }));
 vi.mock("@/components/MarkdownBody", () => ({ MarkdownBody: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 vi.mock("@/components/coordinator/CoordinatorChatTaskHandoffs", () => ({ useCoordinatorChatTaskHandoffs: () => ({ handoffs: fixture.handoffs, isPending: false, isError: false, hasNextPage: fixture.hasNextPage, fetchNextPage: fixture.fetchNextPage }) }));
@@ -55,7 +58,7 @@ const working = () => host.querySelector('[aria-label="Working"]')!;
 const finished = () => host.querySelector('[aria-label="Recently finished"]')!;
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(now);
-  fixture.active = false; fixture.progress = false; fixture.hasNextPage = false; fixture.fetchNextPage.mockReset();
+  fixture.orbit = false; fixture.active = false; fixture.progress = false; fixture.hasNextPage = false; fixture.fetchNextPage.mockReset();
   fixture.handoffs = [handoff(1, "blocked"), handoff(2, "in_progress"), handoff(3, "done"), handoff(4, "todo")];
   fixture.getDocument.mockResolvedValue({ id: "doc", body: body(), updatedAt: now.toISOString() });
   fixture.get.mockImplementation(async (ref: string) => ref === "HOM-3" ? { ...handoff(3, "done"), id: "task-3" } : { ...handoff(1, "blocked"), id: "task-1" });
@@ -66,6 +69,24 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); client.clear(); vi.clearAllMocks(); vi.useRealTimers(); });
 
 describe("ConversationTasksTodoPanel", () => {
+  it("integrates only this agent’s recent rows with the live conversation and its actions", async () => {
+    fixture.orbit = true;
+    fixture.active = true;
+    fixture.progress = true;
+    fixture.list.mockResolvedValue([1, 2, 7].map(id => ({
+      ...handoff(id, "in_progress"), companyId: "company", id: "task-" + id, scope: "board",
+    })));
+    await render();
+    expect(fixture.list).toHaveBeenCalledWith("company", expect.objectContaining({ participantAgentId: "agent" }), expect.anything());
+    expect(host.querySelectorAll("[data-orbit-tasks]")).toHaveLength(1);
+    expect(host.querySelectorAll("aside")).toHaveLength(0);
+    expect(host.querySelector(".orbit-list")?.textContent).toContain("HOM-7");
+    expect(host.querySelectorAll(".orbit-item")).toHaveLength(1);
+    expect(host.querySelectorAll('[data-testid="conversation-working-task"]')).toHaveLength(2);
+    expect(host.querySelector('[data-testid="todo-owner"]')).toBeTruthy();
+    expect(host.querySelector('[data-testid="todo-open-2"] button')).toBeTruthy();
+    expect(host.querySelector('[data-testid="progress-panel"]')).toBeTruthy();
+  });
   it("puts Progress first, omits the goal, deduplicates both working sources and preserves each TODO cancel control", async () => {
     fixture.active = true; fixture.progress = true;
     await render();

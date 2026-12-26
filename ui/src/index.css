@@ -6231,7 +6231,6 @@ SOFTWARE.
   --orbit-glass: linear-gradient(138deg, #fff1, #f2eaff03 37%, #bab3ea08), #0c0f1fb3;
   --orbit-blur: 14px;
   --orbit-edge: 1px solid #d9d2ff32;
-  --orbit-rail-width: clamp(16rem, 20.4vw, 20rem);
   --orbit-shadow: 0 15px 50px -12px #03020c77, inset 0 1px #ffffff0f, inset 0 -1px #ffffff08;
   --orbit-radius: 1.25rem;
   --orbit-gap: clamp(0.75rem, 1.4vw, 1.25rem);
@@ -6271,7 +6270,7 @@ SOFTWARE.
   padding: var(--orbit-gap);
   gap: var(--orbit-gap);
 }
-.paperclip-app-shell[data-orbit] :is(.sidebar-shell-panel, .orbit-rail, .paperclip-task-chat-composer) {
+.paperclip-app-shell[data-orbit] :is(.sidebar-shell-panel, .paperclip-task-chat-composer) {
   background: var(--orbit-glass);
   border: var(--orbit-edge);
   border-radius: var(--orbit-radius);
@@ -6314,22 +6313,18 @@ SOFTWARE.
   background: var(--orbit-lavender);
   color: var(--background);
 }
-.orbit-rail,
+.orbit-tasks,
 .orbit-welcome,
 .orbit-shortcuts,
 .orbit-settings {
   font-family: Inter, "PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC", var(--font-sans);
 }
-.orbit-rail {
-  display: grid;
-  max-height: 100%;
+.orbit-tasks {
   min-width: 0;
-  overflow: hidden;
   color: #e1e3f1;
   font-size: var(--text-sm);
 }
-.orbit-rail :is(a, button),
-.orbit-controls button,
+.orbit-tasks :is(a, button),
 .orbit-shortcuts a,
 .orbit-welcome > a {
   display: flex;
@@ -6339,13 +6334,12 @@ SOFTWARE.
   border-radius: 0.6rem;
   cursor: pointer;
 }
-.orbit-rail :is(a, button):hover,
-.orbit-controls button:hover,
+.orbit-tasks :is(a, button):hover,
 .orbit-shortcuts a:hover {
   color: white;
   background-color: #c3b2ff18;
 }
-.orbit-rail :is(a, button):focus-visible {
+.orbit-tasks :is(a, button):focus-visible {
   outline: 2px solid var(--orbit-lavender);
   outline-offset: -2px;
 }
@@ -6375,11 +6369,6 @@ SOFTWARE.
 .orbit-tools button:first-of-type {
   margin-left: auto;
 }
-.orbit-list {
-  min-height: 0;
-  overflow: auto;
-  scrollbar-width: thin;
-}
 .orbit-list > :is(span, button) {
   display: block;
   padding: 0.85rem 0.5rem;
@@ -6403,141 +6392,83 @@ SOFTWARE.
   font: 0.7rem var(--font-mono);
   color: #a3aac8;
 }
-.orbit-rail .orbit-all {
+.orbit-tasks .orbit-all {
   border-radius: 0;
   justify-content: space-between;
   color: #c2c8e1;
   font-size: var(--text-sm);
 }
 
-/* A bottom strip is the default. Use the full rail only when there
-   is room alongside the chat and no inspector occupying the right edge. */
-.orbit-rail {
-  flex: none;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-rows: auto;
-  gap: 0.5rem;
-  align-items: center;
-  margin-top: 0.5rem;
-  padding: 0.35rem 0.65rem;
-  z-index: 10;
+/* The dock owns the only width transition and the resize handle. Its
+   fixed-width inner frame slides with the left edge as the thread reflows. */
+[data-orbit] .app-content-row > aside:has([data-orbit-tasks]) {
+  background: transparent;
 }
-.orbit-tools,
-.orbit-rail .orbit-all {
-  min-height: 2rem;
-  gap: 0.3rem;
-  border: none;
-  padding: 0;
+[data-orbit] .app-content-row > aside:has([data-orbit-tasks]) > div > .border-l {
+  border-inline-start: 0;
 }
-.orbit-tools strong {
-  font-size: var(--text-sm);
+[data-orbit] [data-presentation="docked"]:has([data-orbit-tasks]) {
+  background: var(--orbit-glass);
+  backdrop-filter: blur(var(--orbit-blur)) saturate(130%);
+  border: var(--orbit-edge);
+  border-radius: var(--orbit-radius);
+  box-shadow: var(--orbit-shadow);
 }
-.orbit-list,
-.orbit-list section {
-  display: flex;
-  align-items: center;
+[data-orbit] [data-presentation="docked"][data-maximized="true"]:has([data-orbit-tasks]) {
+  background-color: var(--background);
 }
-.orbit-list {
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-  overscroll-behavior-x: contain;
+[data-orbit] [data-presentation="docked"]:has([data-orbit-tasks]) > header {
+  border-bottom: 1px solid var(--orbit-line);
+}
+[data-orbit-tasks] {
+  max-width: 46rem;
+  margin-inline: auto;
+}
+.orbit-tools {
+  min-height: 2.25rem;
 }
 .orbit-list section {
-  padding: 0;
-  flex: none;
+  padding-block: 0.56rem;
 }
-.orbit-list section + section {
-  border: none;
-}
-.orbit-list h3,
-.orbit-list small {
-  display: none;
+.orbit-list section + section,
+.orbit-tasks .orbit-all {
+  border-top: 1px solid var(--orbit-line, var(--border));
 }
 .orbit-item {
-  padding: 0 0.7rem;
-  min-height: 2rem;
-  font-size: var(--text-sm);
-  max-width: 16rem;
+  min-height: 2.38rem;
+  padding-inline: 0.55rem;
 }
-.orbit-item + .orbit-item,
-.orbit-list section + section .orbit-item:first-of-type {
-  border-inline-start: 1px solid var(--border);
-  border-radius: 0;
+.orbit-tasks .orbit-all {
+  min-height: 2.9rem;
 }
-.orbit-list > :is(span, button) {
-  padding: 0.25rem 0.4rem;
-  white-space: nowrap;
+.dark .mobile-task-side-panel:has([data-orbit-tasks]) {
+  --orbit-line: var(--border);
+  --orbit-lavender: #d1baff;
+  background: linear-gradient(135deg, #171b2ded, #0b0e1bf5);
+  backdrop-filter: blur(18px);
 }
-@media (min-width: 1140px) {
-  .paperclip-app-shell[data-orbit]:not([data-mobile])
-    .app-content-column:has(> .orbit-rail):not(:has(.app-content-row > aside[aria-hidden="false"])) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) var(--orbit-rail-width);
-    grid-template-rows: auto minmax(0, 1fr);
-    column-gap: var(--orbit-gap);
-    & > .app-breadcrumb {
-      grid-area: 1 / 1;
-    }
-    & > .app-content-row {
-      grid-area: 2 / 1;
-    }
-    & > .orbit-rail {
-      grid-area: 1 / 2 / 3 / 3;
-      align-self: start;
-      grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: auto minmax(0, 1fr) auto;
-      align-items: stretch;
-      gap: 0;
-      margin: 0;
-      padding: 0 0.75rem;
-      z-index: auto;
-      .orbit-tools,
-      .orbit-all {
-        gap: 0.5rem;
-        padding-inline: 0.55rem;
-      }
-      .orbit-tools {
-        min-height: 3.56rem;
-        border-bottom: 1px solid var(--orbit-line);
-      }
-      .orbit-tools strong {
-        font-size: var(--text-base);
-      }
-      .orbit-all {
-        min-height: 2.9rem;
-        border-top: 1px solid var(--orbit-line);
-      }
-      .orbit-list,
-      .orbit-list section {
-        display: block;
-      }
-      .orbit-list {
-        overflow: auto;
-        scrollbar-width: thin;
-      }
-      .orbit-list section {
-        padding: 0.56rem 0;
-      }
-      .orbit-list section + section {
-        border-top: 1px solid var(--orbit-line);
-      }
-      .orbit-list h3,
-      .orbit-list small {
-        display: block;
-      }
-      .orbit-item {
-        max-width: none;
-        min-height: 2.38rem;
-        padding: 0 0.55rem;
-        border: 0;
-        border-radius: 0.6rem;
-      }
-      .orbit-list > :is(span, button) {
-        padding: 0.85rem 0.5rem;
-        white-space: normal;
-      }
-    }
+@media (pointer: coarse) {
+  .orbit-item, .orbit-tools button { min-height: 2.75rem; }
+}
+/* The portal sits outside the app shell. The sheet owns motion across tab changes. */
+@keyframes orbit-sheet-in { from { transform: translateX(100%); } to { transform: translateX(0); } }
+@keyframes orbit-sheet-out { to { transform: translateX(100%); } }
+.mobile-task-side-panel[data-orbit-sheet] {
+  transition: none;
+  animation: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mobile-task-side-panel[data-orbit-sheet][data-state="open"] {
+    animation: orbit-sheet-in var(--motion-pane-reveal) var(--motion-ease-pane-reveal);
+  }
+  .mobile-task-side-panel[data-orbit-sheet][data-state="closed"] {
+    animation: orbit-sheet-out var(--motion-duration-fast) var(--motion-ease-standard) forwards;
+  }
+}
+@media (max-width: 430px) {
+  [data-orbit][data-mobile] .orbit-chat-prefix {
+    position: absolute;
+    clip-path: inset(50%);
   }
 }
 .paperclip-app-shell[data-orbit][data-mobile] {
@@ -6545,22 +6476,6 @@ SOFTWARE.
   --orbit-size: auto 127%;
   --orbit-gap: 0.75rem;
   --orbit-radius: 1rem;
-}
-[data-orbit][data-mobile] .orbit-rail {
-  position: sticky;
-  bottom: var(--tc-composer-visible-nav-offset);
-  margin: 0.35rem 0.75rem var(--tc-composer-visible-nav-offset);
-  background-color: #111426d6;
-}
-[data-orbit][data-mobile] .app-content-column:has(#main-content[data-mobile-nav="hidden"]) .orbit-rail,
-[data-orbit][data-mobile][data-keyboard-open="true"] .orbit-rail {
-  margin-bottom: var(--sz-safe-bottom);
-  bottom: var(--sz-safe-bottom);
-}
-.paperclip-app-shell[data-orbit][data-mobile]
-  .app-content-column:has(.orbit-rail)
-  #main-content:has([data-task-chat-shell]) {
-  padding-bottom: 0;
 }
 [data-orbit][data-mobile] .app-breadcrumb {
   background-color: #101423b5;
@@ -6574,54 +6489,10 @@ SOFTWARE.
 [data-orbit][data-mobile] .app-main-row {
   max-width: 100%;
 }
-@media (max-width: 700px) {
-  [data-orbit][data-mobile] .orbit-rail {
-    grid-template-columns: 1fr auto;
-    grid-template-rows: auto auto;
-    gap: 0.1rem;
-    padding: 0.25rem 0.65rem;
-  }
-  [data-orbit][data-mobile] .orbit-list {
-    grid-area: 2 / 1 / 3 / 3;
-    margin-inline: -0.5rem;
-  }
-  [data-orbit][data-mobile] .orbit-tools button:first-of-type {
-    margin-left: 0.15rem;
-  }
-  [data-orbit][data-mobile] .orbit-rail .orbit-all {
-    font-size: var(--text-xs);
-  }
-}
 @media (max-height: 560px) {
   .paperclip-app-shell[data-orbit] {
     --orbit-position: center;
     --orbit-size: cover;
-  }
-}
-@media (max-height: 560px) and (max-width: 700px) {
-  [data-orbit][data-mobile] .orbit-rail {
-    grid-template-columns: auto minmax(0, 1fr);
-    grid-template-rows: auto;
-    margin-top: 0;
-    padding-block: 0;
-  }
-  [data-orbit][data-mobile] .orbit-list {
-    grid-area: 1 / 2 / 2 / 3;
-    margin: 0;
-  }
-  [data-orbit][data-mobile] .orbit-tools :is(span, strong) {
-    display: none;
-  }
-  [data-orbit][data-mobile] .orbit-rail .orbit-all {
-    grid-area: 1 / 3 / 2 / 4;
-    width: 2rem;
-    overflow: hidden;
-    white-space: nowrap;
-    font-size: 0;
-  }
-  [data-orbit][data-mobile] .orbit-all svg {
-    flex: none;
-    margin-left: auto;
   }
 }
 
@@ -6671,71 +6542,37 @@ SOFTWARE.
 .orbit-welcome > a:hover {
   color: white;
 }
-.orbit-visual {
+.orbit-welcome .orbit-agent {
+  width: min(8rem, 40cqh);
+  height: min(8rem, 40cqh);
+  filter: drop-shadow(0 0.65rem 1.25rem #08082080);
+}
+/* The image and identity link stay still. Only the edge rotates. */
+[data-orbit] .orbit-thinking {
+  display: inline-flex;
   position: relative;
-  isolation: isolate;
-  width: min(78cqw, calc(100cqh - 7rem), 46dvh, 35rem);
-  min-width: 6rem;
-  aspect-ratio: 1;
-  flex: none;
-  background: radial-gradient(ellipse at center, #0c1026 9%, #11142bd4 23%, transparent 65%);
+  border-radius: 50%;
 }
-.orbit-visual canvas {
-  position: absolute;
-  width: 123%;
-  height: 106%;
-  top: -3%;
-  left: -11.5%;
-  cursor: grab;
-  touch-action: pan-y;
-  mask-image: radial-gradient(ellipse at center, #000 52%, transparent 72%);
-  filter: brightness(1.46) saturate(108%);
-}
-.orbit-visual canvas:active {
-  cursor: grabbing;
-}
-.orbit-visual.orbit-mini {
-  width: 2.55rem;
-  min-width: 0;
-}
-.orbit-mini canvas {
+[data-orbit] .orbit-thinking::after {
+  content: "";
   pointer-events: none;
-  filter: brightness(1.65);
-}
-.orbit-controls {
-  display: flex;
   position: absolute;
-  bottom: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  opacity: 0;
-  padding: 0.16rem;
-  border-radius: 2rem;
-  border: var(--orbit-edge);
-  background: #10142be6;
-  color: #b0b6d4;
+  inset: -0.2rem;
+  border-radius: inherit;
+  border: 2px solid color-mix(in srgb, var(--orbit-lavender) 25%, transparent);
+  border-top-color: var(--orbit-lavender);
+  border-right-color: var(--orbit-lavender);
 }
-.orbit-visual:is(:hover, :focus-within) .orbit-controls,
-.orbit-controls[data-paused="true"] {
-  opacity: 1;
-}
-.orbit-controls button {
-  width: 2.3rem;
-  height: 1.95rem;
-  justify-content: center;
-  border-radius: 2rem;
-}
-.orbit-controls [aria-pressed="true"] {
-  background: #c4c2ee2e;
-  color: white;
-}
-@media (hover: none) {
-  .orbit-controls {
-    opacity: 1;
+@media (prefers-reduced-motion: no-preference) {
+  [data-orbit] .orbit-thinking::after {
+    animation: orbit-thinking 1.1s linear infinite;
   }
 }
+@keyframes orbit-thinking { to { transform: rotate(1turn); } }
 .orbit-shortcuts {
+  container: orbit-shortcuts / inline-size;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 0.55rem;
@@ -6743,6 +6580,7 @@ SOFTWARE.
   flex: none;
 }
 .orbit-shortcuts a {
+  flex: none;
   border: 1px solid var(--border);
   background: #14192c8c;
   border-radius: 2rem;
@@ -6766,6 +6604,16 @@ SOFTWARE.
     padding: 0.4rem 0.7rem;
   }
 }
+/* The open inspector can make a desktop thread narrower than a phone. */
+@container orbit-shortcuts (width < 24rem) {
+  .orbit-shortcuts a {
+    gap: 0.3rem;
+    padding-inline: 0.45rem;
+  }
+}
+@container orbit-shortcuts (width < 19rem) {
+  .orbit-shortcuts a svg { display: none; }
+}
 @media (max-height: 700px) {
   .orbit-shortcuts {
     padding-block: 0.4rem;
@@ -6778,22 +6626,6 @@ SOFTWARE.
 }
 [data-orbit][data-keyboard-open="true"] .orbit-shortcuts {
   display: none;
-}
-[data-orbit][data-mobile][data-keyboard-open="true"] .orbit-rail {
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-rows: auto;
-  margin-top: 0;
-  padding-block: 0;
-  .orbit-tools :is(span, strong) {
-    display: none;
-  }
-  .orbit-list {
-    grid-area: 1 / 2 / 2 / 3;
-    margin: 0;
-  }
-  .orbit-all {
-    grid-area: 1 / 3 / 2 / 4;
-  }
 }
 @container (height < 13rem) {
   .orbit-welcome {

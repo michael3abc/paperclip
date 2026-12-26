@@ -1,5 +1,4 @@
-import { OrbitRail } from "./orbit/OrbitRail";
-import { OrbitContext } from "./orbit/OrbitWelcome";
+import { OrbitWorkspace } from "./orbit/OrbitWorkspace";
 import { useResolvedTheme } from "@/context/ThemeContext";
 import { PushAccountBinding } from "./PushAccountBinding";
 import { CoordinatorPresentation } from "./coordinator/CoordinatorPresentation";
@@ -133,12 +132,17 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
   const isCompanySettingsRoute = shellRoute.builtInContextualSurface === "settings";
   const companyPathSegments = shellRoute.companySegments;
   const isTaskDetailRoute = shellRoute.isTaskDetail;
-  useLayoutEffect(() => {
-    if (coordinatorWorkspaceEnabled) setPanelVisible(false);
-  }, [coordinatorWorkspaceEnabled, location.pathname, setPanelVisible]);
   const { enabled: agentChatEnabled } = useAgentChatEnabled();
   const isAgentChatRoute = agentChatEnabled && companyPathSegments[0]?.toLowerCase() === "chats";
   const desktopAgentChat = !isMobile && isAgentChatRoute;
+  // Keep an open inspector open between conversations in this workspace.
+  // The issue owns its tabs and data. Only visibility survives the switch.
+  const panelScope = orbit && desktopAgentChat && companyPathSegments[1]
+    ? companyPrefix + "/chats"
+    : location.pathname;
+  useLayoutEffect(() => {
+    if (coordinatorWorkspaceEnabled) setPanelVisible(false);
+  }, [coordinatorWorkspaceEnabled, panelScope, setPanelVisible]);
   const measureChatSpace = desktopAgentChat && !coordinatorWorkspaceEnabled && panelVisible && panelContent != null && panelShowsArtifact;
   const chatAreaRef = useRef<HTMLDivElement>(null);
   const [chatListTooWide, setChatListTooWide] = useState(false);
@@ -593,7 +597,7 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
           </SecondarySidebar>
         ) : null}
 
-        <OrbitContext.Provider value={orbit}>
+        <OrbitWorkspace companyId={orbit && matchedCompany?.id === selectedCompanyId ? selectedCompanyId : null}>
         <div className={cn("app-content-column flex min-w-0 flex-col", isMobile ? "w-full" : "h-full flex-1")}>
           <div
             className={cn(
@@ -694,11 +698,8 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
             </div>
             <PropertiesPanel taskDetailLayout={!isMobile && (useStreamlinedTaskDetailShell || (coordinatorWorkspaceEnabled && companyPathSegments[0]?.toLowerCase() === "decisions"))} />
           </div>
-          {orbit && matchedCompany && matchedCompany.id === selectedCompanyId && (
-            <OrbitRail key={matchedCompany.id} companyId={matchedCompany.id} />
-          )}
         </div>
-        </OrbitContext.Provider>
+        </OrbitWorkspace>
       </div>
       {isMobile && <MobileBottomNav visible={mobileNavVisible && !sidebarOpen} />}
       {isMobile && sidebarOpen && (

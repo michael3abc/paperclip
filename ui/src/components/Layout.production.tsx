@@ -1,5 +1,4 @@
-import { OrbitRail } from "./orbit/OrbitRail";
-import { OrbitContext } from "./orbit/OrbitWelcome";
+import { OrbitWorkspace } from "./orbit/OrbitWorkspace";
 import { useResolvedTheme } from "@/context/ThemeContext";
 import { useDesignSandbox } from "@/context/DesignSandboxContext";
 import { DesignSandboxSidebar } from "./DesignSandboxSidebar";
@@ -528,7 +527,7 @@ export function Layout() {
             <SecondarySidebar>{secondarySidebar}</SecondarySidebar>
           ) : null}
 
-          <OrbitContext.Provider value={orbit}>
+          <OrbitWorkspace companyId={orbit && matchedCompany?.id === selectedCompanyId ? selectedCompanyId : null}>
           <div
             className={cn(
               "app-content-column flex min-w-0 flex-col",
@@ -603,11 +602,8 @@ export function Layout() {
               </main>
               <PropertiesPanel />
             </div>
-            {orbit && matchedCompany && matchedCompany.id === selectedCompanyId && (
-              <OrbitRail key={matchedCompany.id} companyId={matchedCompany.id} />
-            )}
           </div>
-          </OrbitContext.Provider>
+          </OrbitWorkspace>
         </div>
         {isMobile && <MobileBottomNav visible={mobileNavVisible} />}
         <CommandPalette />

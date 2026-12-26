@@ -21,6 +21,20 @@ export function taskChatShimmerOwner(items: readonly TaskChatItem[]): string | n
   return "working";
 }
 
+/** Only the live identity can think. A trailing usage frame does not
+ * supersede a tool, an answer or an explicit reasoning segment. */
+export function isAgentThinking(items: readonly TaskChatItem[], run?: {
+  status: string;
+  execution?: { phase: string } | null;
+  startupStage?: string | null;
+  currentStatusMessage?: string | null;
+} | null) {
+  if (run?.status !== "running" || (run.execution && run.execution.phase !== "working")) return false;
+  const latest = items.findLast(item => item.kind !== "usage" && item.kind !== "status");
+  if (latest) return latest.kind === "thinking" && latest.streaming === true;
+  return !run.startupStage && !run.currentStatusMessage?.trim();
+}
+
 export function TaskChatShimmerScope({ items, children }: { items: readonly TaskChatItem[]; children: ReactNode }) {
   return <ShimmerOwner.Provider value={taskChatShimmerOwner(items)}>{children}</ShimmerOwner.Provider>;
 }

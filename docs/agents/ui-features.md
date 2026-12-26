@@ -4,23 +4,30 @@
 
 Orbit uses the user’s existing dark theme in both workspace layouts. It leaves
 the design sandbox and light theme intact. The sidebar remains resizable.
-The Tasks rail uses the board’s permission-filtered issue rows. It shows up to
-two recent items per group from the latest 48 open rows. The count is the number
-shown. A short subject never replaces the title stored on an issue. Use the
-full task link or the existing new-task dialog for changes. On phones, smaller
-windows and while the inspector is open, the same links form a horizontal strip.
-The native properties panel still owns its tabs, documents and browser controls.
+The top bar opens one inspector. On desktop it resizes the main content as it
+slides in, keeps its width when reopened and stays open across chat switches.
+On phones it slides in from the right at full width. The same tabs retain
+documents, browser controls, progress, decisions and conversation TODO actions.
 
-The picture button controls the Orbit, mist and plain backgrounds, dimming
-and glass blur. Browser preferences are scoped to the signed-in user. A custom
-raster image stays in memory for this workspace session. It is never uploaded.
-Changing account invalidates the displayed task list and removes custom images.
+The Tasks tab gets recent rows from the board's permission-filtered participant
+list for the active chat agent. This includes assignments, tasks the agent created
+and tasks with participation such as comments. Cache by account, company and
+agent. On a switch, show only rows for the new scope, including while loading.
+Keep progress and TODO tied to the specific chat. Omit recent rows already
+represented by linked open TODOs or conversation handoffs. Show up to two items
+per group from the latest 48 open rows. The count reflects the displayed items.
+Short subjects leave stored titles intact. The full list uses the same agent
+filter. The new-task dialog starts with the active agent selected.
 
-Empty agent conversations use the supplied Yoyo Glass V3 renderer. Select
-a sphere, wave or infinity loop, drag to rotate, or pause the animation.
-Reduced motion starts paused. The renderer stops offscreen and on hidden
-pages. A small sphere can accompany a running agent before its first output.
-Existing message history, approval cards and composer controls stay in place.
+The picture button on the top bar controls the Orbit, mist and plain backgrounds,
+dimming and glass blur. Browser preferences are scoped to the signed-in user.
+A custom raster image stays in memory for this workspace session. Changing
+accounts invalidates the displayed task list and removes custom images.
+
+Empty conversations show the current agent's avatar. A ring around the live
+agent's avatar indicates thinking before the first output or while reasoning
+streams. Keep the image still. Stop the ring for tools, replies, pending
+decisions and finished turns. Reduced motion disables rotation and panel motion.
 The Orbit artwork comes from the supplied Midnight Lavender Orbit theme.
 Its attribution and license are in the workspace stylesheet.
 

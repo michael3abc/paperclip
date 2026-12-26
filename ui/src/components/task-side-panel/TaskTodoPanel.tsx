@@ -1,3 +1,4 @@
+import { useOrbitCompany } from "../orbit/OrbitWorkspace";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
 import { Hand } from "lucide-react";
@@ -50,17 +51,18 @@ const ROW_MARKDOWN = "[&_.paperclip-markdown-issue-ref>svg]:hidden";
  * Item text is the agent's markdown: links open, task identifiers such as HOM-389 link to their task, code and
  * emphasis render as elsewhere in the app. Long text is held to two lines (2 × leading-5) until "more" is clicked.
  */
-function ItemText({ value, className, compact = false }: { value: string; className?: string; compact?: boolean }) {
+function ItemText({ value, className, compact = false, decision = false }: { value: string; className?: string; compact?: boolean; decision?: boolean }) {
   const [open, setOpen] = useState(false);
-  const long = todoDisplayText(value).length > 96;
+  const condensed = !!useOrbitCompany() && !decision;
+  const long = todoDisplayText(value).length > (condensed ? 30 : 96);
   return (
     <div className={cn("min-w-0", ROW_MARKDOWN, className)}>
-      <div className={cn(long && !open && "max-h-10 overflow-hidden")}>
+      <div className={cn(long && !open && (condensed ? "max-h-5 overflow-hidden" : "max-h-10 overflow-hidden"))}>
         <MarkdownBody className={compact ? "text-xs! leading-5!" : "text-sm! leading-5!"} softBreaks={false} linkIssueReferences>{todoMarkdownText(value)}</MarkdownBody>
       </div>
       {long && (
-        <button type="button" className="text-xs text-muted-foreground underline-offset-2 hover:underline" onClick={() => setOpen(!open)}>
-          {open ? "less" : "more"}
+        <button type="button" aria-expanded={open} className="text-xs text-muted-foreground underline-offset-2 hover:underline" onClick={() => setOpen(!open)}>
+          {condensed ? (open ? "收起" : "展開") : (open ? "less" : "more")}
         </button>
       )}
     </div>
@@ -115,6 +117,7 @@ function FinishedRow({ item }: { item: TodoItem }) {
 }
 
 export interface TodoPanelSections {
+  represented?: readonly string[];
   needsYou: ReactNode;
   todo: ReactNode;
   finished: ReactNode;
@@ -128,6 +131,7 @@ export function TaskTodoPanel({ issue, renderSections }: {
   renderSections: (sections: TodoPanelSections) => ReactNode;
 }) {
   const queryClient = useQueryClient();
+  const orbit = Boolean(useOrbitCompany());
   const todoQuery = useIssueTodoDocument(issue.id);
   const document = todoQuery.data ?? null;
   const parsed = useMemo(() => (document ? parseTodoDocument(document.body) : null), [document]);
@@ -147,12 +151,13 @@ export function TaskTodoPanel({ issue, renderSections }: {
     const reference = linkedTask(item);
     return reference && !todoDisplayText(item.text).includes(reference) ? reference : null;
   };
-  const references = useMemo(() => {
+  const linkedReferences = useMemo(() => {
     const all = [...(view?.open ?? []), ...(view?.owner ?? [])]
       .map((item) => { const own = todoOwnTask(item); return own && own !== issue.identifier ? own : null; })
       .filter((task): task is string => Boolean(task));
-    return [...new Set(all)].slice(0, LINKED_TASK_LIMIT);
+    return [...new Set(all)];
   }, [view, issue.identifier]);
+  const references = linkedReferences.slice(0, LINKED_TASK_LIMIT);
   const taskQueries = useQueries({
     queries: references.map((reference) => ({
       queryKey: queryKeys.issues.detail(reference),
@@ -299,7 +304,7 @@ export function TaskTodoPanel({ issue, renderSections }: {
                 <div className="flex items-start gap-2.5">
                   <OpenGlyph task={linkedTask(item) ? tasks.get(item.task!) : undefined} />
                   <div className="min-w-0 flex-1">
-                    <ItemText value={item.text} />
+                    <ItemText value={item.text} decision />
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                       <span className="font-mono">#{item.id}</span>
                       {chipFor(item) && <TaskChip reference={item.task!} task={tasks.get(item.task!)} />}
@@ -416,7 +421,8 @@ export function TaskTodoPanel({ issue, renderSections }: {
     ? <ul className="divide-y rounded-xl border bg-card" data-testid="todo-recent">{view.recent.map((item) => <FinishedRow key={item.id} item={item} />)}</ul>
     : null;
   return renderSections({
-    needsYou, todo, finished, notice: null,
+    needsYou, todo: orbit && !pendingRows.length ? null : todo, finished, notice: null,
+    represented: linkedReferences,
     workingItems: waitingRows.map(({ item }) => {
       const task = tasks.get(linkedTask(item)!)!;
       return { item, task, details: <div key={item.id} className="px-3 pb-2.5" data-testid={`todo-working-${item.id}`}>

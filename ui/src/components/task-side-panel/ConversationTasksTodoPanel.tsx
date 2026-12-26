@@ -1,3 +1,5 @@
+import { useOrbitCompany } from "../orbit/OrbitWorkspace";
+import { OrbitTasks } from "../orbit/OrbitTasks";
 import type { ReactNode } from "react";
 import type { ConversationTaskHandoff, Issue } from "@paperclipai/shared";
 import { MainAgentLiveWorkPanel } from "@/components/chat/MainAgentLiveWorkPanel";
@@ -48,13 +50,21 @@ function ConversationSections({ issue, agentId, sections, tasks }: {
 }) {
   const cards = workingCards(sections.workingItems, tasks.handoffs);
   const progress = useActiveIssueProgress(issue.id);
+  const orbit = useOrbitCompany() === issue.companyId;
+  const represented = new Set<string>(sections.represented);
+  for (const { task } of cards) {
+    represented.add(task.issueId);
+    if (task.identifier) represented.add(task.identifier);
+  }
+  const hasTaskActivity = cards.length > 0 || tasks.isError || tasks.hasNextPage ||
+    (tasks.isPending && tasks.fetchStatus !== "idle");
   return <MainAgentLiveWorkPanel companyId={issue.companyId} agentId={agentId} renderSlots={({ working, finished }) => (
-    <div className="space-y-4" data-testid="conversation-tasks-todo">
+    <div className="space-y-4" data-orbit-tasks={orbit || undefined} data-testid="conversation-tasks-todo">
       <TaskProgressPanel issueRef={issue.id} hideEmpty />
       {sections.notice}
       {sections.needsYou}
-      <section aria-label="Working" className="space-y-3">
-        <SectionTitle>Working</SectionTitle>
+      {(!orbit || working || hasTaskActivity) && <section aria-label="Working" className="space-y-3">
+        <SectionTitle>{orbit ? "對話進度" : "Working"}</SectionTitle>
         {working}
         {cards.map(({ task, details }) => <div key={task.issueId} className="overflow-hidden rounded-xl border border-border bg-card" data-testid="conversation-working-task">
           <CoordinatorCreatedTaskLink task={task} working />
@@ -67,16 +77,17 @@ function ConversationSections({ issue, agentId, sections, tasks }: {
         {tasks.hasNextPage && <Button size="xs" variant="ghost" disabled={tasks.isFetchingNextPage} onClick={() => void tasks.fetchNextPage()}>
           {tasks.isFetchingNextPage ? "Loading…" : "Load more conversation tasks"}
         </Button>}
-        {!working && cards.length === 0 && !progress.pending && !progress.active && !tasks.isError && !tasks.isPending && !tasks.hasNextPage
+        {!orbit && !working && cards.length === 0 && !progress.pending && !progress.active && !tasks.isError && !tasks.isPending && !tasks.hasNextPage
           && <p className="text-sm text-muted-foreground">Nothing running right now.</p>}
-      </section>
+      </section>}
+      {orbit && <OrbitTasks companyId={issue.companyId} agentId={agentId} represented={represented} />}
       {sections.todo}
-      <section aria-label="Recently finished" className="space-y-3">
-        <SectionTitle>Recently finished</SectionTitle>
+      {(!orbit || finished || sections.finished) && <section aria-label="Recently finished" className="space-y-3">
+        <SectionTitle>{orbit ? "最近完成" : "Recently finished"}</SectionTitle>
         {finished}
         {sections.finished}
         {!finished && !sections.finished && <p className="text-sm text-muted-foreground">Nothing finished recently.</p>}
-      </section>
+      </section>}
     </div>
   )} />;
 }

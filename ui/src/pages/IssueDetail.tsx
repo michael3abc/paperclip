@@ -1,3 +1,4 @@
+import { useOrbitCompany } from "@/components/orbit/OrbitWorkspace";
 import type { EditResendIssueComment } from "@paperclipai/shared";
 import { recordAgentChatVisit } from "@/lib/recent-agent-chats";
 import { AgentChatHeader } from "@/components/AgentChatTabs";
@@ -6247,6 +6248,8 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     },
   });
 
+  const orbitCompanyId = useOrbitCompany();
+  const orbitChatSheet = Boolean(taskChatShellEnabled && issue?.conversationAgentId && issue.companyId === orbitCompanyId);
   const conversationAgent = conversation?.agent ?? agents?.find(agent => agent.id === issue?.conversationAgentId);
   useEffect(() => {
     if (issue?.conversationAgentId && issue.conversationUserId === (currentUserId ?? "local-board")) {
@@ -9368,17 +9371,12 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
           {/* Mobile properties drawer */}
           <Sheet open={mobilePropsOpen} onOpenChange={setMobilePropsOpen}>
             <SheetContent
-              side={
-                taskChatShellEnabled
-                  ? "bottom"
-                  : documentDeepLink?.documentKey === "plan"
-                    ? "right"
-                    : "bottom"
-              }
+              side={orbitChatSheet || (!taskChatShellEnabled && documentDeepLink?.documentKey === "plan") ? "right" : "bottom"}
+              data-orbit-sheet={orbitChatSheet || undefined}
               showCloseButton={!taskChatShellEnabled}
               className={cn(
                 taskChatShellEnabled
-                  ? "mobile-task-side-panel inset-0 h-dvh max-h-dvh w-full max-w-none gap-0 border-0 p-0 pt-(--sz-safe-top) pb-(--sz-safe-bottom)"
+                  ? "mobile-task-side-panel inset-0 sm:max-w-none h-dvh max-h-dvh w-full max-w-none gap-0 border-0 p-0 pt-(--sz-safe-top) pb-(--sz-safe-bottom)"
                   : documentDeepLink?.documentKey === "plan"
                     ? "inset-0 h-dvh w-screen max-w-none gap-0 border-0 p-0 sm:max-w-none"
                     : "max-h-(--sz-85dvh) pb-(--sz-safe-bottom)",

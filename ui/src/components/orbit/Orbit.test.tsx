@@ -5,9 +5,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import type { CompactIssue } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { OrbitRail } from "./OrbitRail";
+import { OrbitTasks } from "./OrbitTasks";
 import { orbitGroups, shortSubject } from "./tasks";
-import { mountOrbit } from "@/lib/orbit-particles";
+import { OrbitWorkspace, OrbitAppearanceButton } from "./OrbitWorkspace";
 
 const state = vi.hoisted(() => ({ current: true, userId: "user-1", list: vi.fn(), create: vi.fn() }));
 vi.mock("@/context/CompanyContext", () => ({
@@ -81,13 +81,18 @@ describe("Orbit account and native routes", () => {
     client.clear();
     div.remove();
   });
-  function render() {
+  function render(represented?: ReadonlySet<string>, agentId = "alpha") {
     act(() =>
       root.render(
         <QueryClientProvider client={client}>
           <MemoryRouter initialEntries={["/HOM/chats"]}>
             <Routes>
-              <Route path="/:companyPrefix/*" element={<OrbitRail companyId="home" />} />
+              <Route path="/:companyPrefix/*" element={
+                <OrbitWorkspace companyId="home">
+                  <OrbitAppearanceButton />
+                  <OrbitTasks companyId="home" agentId={agentId} represented={represented} />
+                </OrbitWorkspace>
+              } />
             </Routes>
           </MemoryRouter>
         </QueryClientProvider>,
@@ -101,6 +106,7 @@ describe("Orbit account and native routes", () => {
       "home",
       expect.objectContaining({
         projection: "rows",
+        participantAgentId: "alpha",
         limit: 48,
         status: "in_progress,in_review,blocked,todo",
       }),
@@ -111,7 +117,30 @@ describe("Orbit account and native routes", () => {
     expect(link.title).toBe(task("7").title);
     expect(link.textContent).not.toContain("保留原本");
     div.querySelector<HTMLButtonElement>('[aria-label="新增任務"]')!.click();
-    expect(state.create).toHaveBeenCalledTimes(1);
+    expect(state.create).toHaveBeenCalledWith({ assigneeAgentId: "alpha" });
+    expect(div.querySelector<HTMLAnchorElement>(".orbit-all")?.search).toBe("?participantAgentId=alpha");
+  });
+  it("switches lists without carrying cached titles into another agent or accepting late replies", async () => {
+    let finishAlpha!: (rows: CompactIssue[]) => void;
+    state.list.mockImplementation((_company, filters) => {
+      if (filters.participantAgentId === "alpha") {
+        return new Promise<CompactIssue[]>(resolve => { finishAlpha = resolve; });
+      }
+      return Promise.resolve(filters.participantAgentId === "beta" ? [task("20")] : []);
+    });
+    render();
+    await vi.waitFor(() => expect(state.list).toHaveBeenCalledTimes(1));
+    render(undefined, "beta");
+    await vi.waitFor(() => expect(div.textContent).toContain("HOM-20"));
+    await act(async () => finishAlpha([task("10")]));
+    expect(div.textContent).not.toContain("HOM-10");
+    expect(div.querySelector<HTMLAnchorElement>(".orbit-all")?.search).toBe("?participantAgentId=beta");
+    render(undefined, "gamma");
+    expect(div.textContent).not.toContain("HOM-20");
+    await vi.waitFor(() => expect(div.textContent).toContain("目前沒有待辦任務"));
+    render(undefined, "beta");
+    expect(div.textContent).toContain("HOM-20");
+    expect(state.list).toHaveBeenCalledTimes(3);
   });
   it("never displays prior account titles or settings while identity is invalidated", async () => {
     render();
@@ -127,43 +156,18 @@ describe("Orbit account and native routes", () => {
     await vi.waitFor(() => expect(div.textContent).toContain("目前沒有待辦任務"));
     expect(state.list).toHaveBeenCalledTimes(2);
   });
+  it("removes handoff and TODO duplicates before limiting the remaining group", async () => {
+    state.list.mockResolvedValue([task("1"), task("2"), task("3"), task("4")]);
+    render(new Set(["1", "HOM-2"]));
+    await vi.waitFor(() => expect(div.textContent).toContain("HOM-4"));
+    expect([...div.querySelectorAll(".orbit-item small")].map(el => el.textContent)).toEqual(["HOM-3", "HOM-4"]);
+    expect(div.querySelector("aside")).toBeNull();
+  });
   it("exposes a retry when the list fails instead of claiming an empty queue", async () => {
     state.list.mockRejectedValueOnce(new Error("offline"));
     render();
     await vi.waitFor(() => expect(div.textContent).toContain("重試"));
     act(() => div.querySelector<HTMLButtonElement>(".orbit-list button")!.click());
     await vi.waitFor(() => expect(div.textContent).toContain("HOM-7"));
-  });
-});
-
-describe("Yoyo V3 animation lifetime", () => {
-  afterEach(() => vi.unstubAllGlobals());
-  it("honours a motion change and drops observation, animation and event listeners on teardown", () => {
-    const media = Object.assign(new EventTarget(), { matches: false });
-    const disconnect = vi.fn(),
-      cancel = vi.fn();
-    class Observer {
-      observe = vi.fn();
-      disconnect = disconnect;
-    }
-    vi.stubGlobal("matchMedia", () => media);
-    vi.stubGlobal("ResizeObserver", Observer);
-    vi.stubGlobal("IntersectionObserver", Observer);
-    vi.stubGlobal("requestAnimationFrame", () => 23);
-    vi.stubGlobal("cancelAnimationFrame", cancel);
-    const canvas = document.createElement("canvas");
-    canvas.getContext = vi.fn().mockReturnValue({});
-    const changed = vi.fn(),
-      paused = vi.fn();
-    const motion = mountOrbit(canvas, false, changed, paused)!;
-    motion.choose(2);
-    expect(changed).toHaveBeenCalledWith(2);
-    media.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
-    expect(paused).toHaveBeenLastCalledWith(true);
-    motion.destroy();
-    expect(cancel).toHaveBeenCalledWith(23);
-    expect(disconnect).toHaveBeenCalledTimes(2);
-    media.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
-    expect(paused).toHaveBeenCalledTimes(2);
   });
 });

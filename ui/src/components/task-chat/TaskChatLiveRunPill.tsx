@@ -48,12 +48,14 @@ export function toolCountSummaryFromEntries(entries: readonly TranscriptEntry[])
  * via `.shimmer-text` (reduced-motion aware) exactly as the default view does.
  */
 export function TaskChatLiveRunPill({
+  avatarThinking = false,
   status,
   execution,
   startedAtMs,
   finishedAtMs,
   toolSummary,
 }: {
+  avatarThinking?: boolean;
   status: string;
   execution?: ExecutionProjection | null;
   /** Run start (startedAt, falling back to createdAt) in ms, or null if unknown. */
@@ -100,7 +102,7 @@ export function TaskChatLiveRunPill({
           <span className="flex size-5 shrink-0 items-center justify-center">
             <Hourglass className="size-3.5 text-muted-foreground" aria-hidden="true" />
           </span>
-        ) : active ? (
+        ) : active && avatarThinking ? null : active ? (
           <span className="flex size-5 shrink-0 items-center justify-center">
             <Loader2 className="size-4 animate-spin text-muted-foreground" />
           </span>
@@ -109,7 +111,7 @@ export function TaskChatLiveRunPill({
             <span className={cn("h-1.5 w-1.5 rounded-full", (failed || active) ? "bg-muted-foreground/40" : "bg-emerald-500/70")} />
           </span>
         )}
-        {active && !waitingToStart ? <span className={cn(shimmer && "shimmer-text")}>{verb}</span> : verb}
+        {active && !waitingToStart ? <span className={cn(shimmer && !avatarThinking && "shimmer-text")}>{verb}</span> : verb}
       </span>
       {suffix ? <span className="text-xs text-muted-foreground/60">{suffix}</span> : null}
       {toolSummary ? <span className="text-xs text-muted-foreground/40">· {toolSummary}</span> : null}

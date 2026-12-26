@@ -1,3 +1,4 @@
+import { OrbitAppearanceButton } from "./orbit/OrbitWorkspace";
 import { Link } from "@/lib/router";
 import { Menu } from "lucide-react";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
@@ -52,7 +53,7 @@ export function BreadcrumbBar() {
     [selectedCompanyId, selectedCompany?.issuePrefix],
   );
 
-  const globalToolbarSlots = <GlobalToolbar context={globalToolbarSlotContext} />;
+  const globalToolbarSlots = <><GlobalToolbar context={globalToolbarSlotContext} /><OrbitAppearanceButton /></>;
 
   if (isMobile && mobileToolbar) {
     return (

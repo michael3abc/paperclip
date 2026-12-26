@@ -1,3 +1,5 @@
+import { useOrbitCompany } from "../orbit/OrbitWorkspace";
+import { OrbitTasks } from "../orbit/OrbitTasks";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpDown, File, FileText, Image, Search, Video } from "lucide-react";
@@ -350,6 +352,9 @@ export function AgentChatDraftTasksPanel({
   agentId: string;
   conversationScoped: boolean;
 }) {
+  if (useOrbitCompany() === companyId) {
+    return <div data-orbit-tasks><OrbitTasks companyId={companyId} agentId={agentId} /></div>;
+  }
   return (
     <div className="flex flex-col gap-3">
       <h2 className="text-sm font-medium">Tasks</h2>

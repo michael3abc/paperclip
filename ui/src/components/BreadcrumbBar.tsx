@@ -1,3 +1,4 @@
+import { OrbitAppearanceButton } from "./orbit/OrbitWorkspace";
 import { Link } from "@/lib/router";
 import { Menu, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { useBreadcrumbs } from "../context/BreadcrumbContext";
@@ -85,6 +86,7 @@ export function BreadcrumbBar({ taskDetailLayout = false, showPropertiesToggle =
       size="icon-sm"
       className="ml-1 size-9 shrink-0 text-muted-foreground md:ml-5"
       onClick={toggleTaskPanel}
+      aria-expanded={taskPanelOpen}
       aria-label={taskPanelOpen ? "Hide properties" : "Show properties"}
       title={taskPanelOpen ? "Hide properties" : "Show properties"}
     >
@@ -107,10 +109,13 @@ export function BreadcrumbBar({ taskDetailLayout = false, showPropertiesToggle =
   ) : null;
 
   const globalToolbarSlots = (
-    <GlobalToolbar
-      context={globalToolbarSlotContext}
-      pageToolbar={isMobile ? null : <>{breadcrumbToolbar}{toolbarAction}</>}
-    />
+    <>
+      <GlobalToolbar
+        context={globalToolbarSlotContext}
+        pageToolbar={isMobile ? null : <>{breadcrumbToolbar}{toolbarAction}</>}
+      />
+      <OrbitAppearanceButton />
+    </>
   );
 
   if (isMobile && mobileToolbar) {

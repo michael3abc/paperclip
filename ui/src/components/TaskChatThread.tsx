@@ -1,4 +1,5 @@
-import { OrbitParticles, OrbitShortcuts, OrbitWelcome, useOrbit } from "./orbit/OrbitWelcome";
+import { OrbitShortcuts, OrbitWelcome } from "./orbit/OrbitWelcome";
+import { useOrbitCompany } from "./orbit/OrbitWorkspace";
 import { TaskChatEditContext } from "./task-chat/TaskChatMessageEditor";
 import { PROGRESS_DOCUMENT_KEY } from "@paperclipai/shared";
 import { TaskProgressDock } from "./task-progress/TaskProgressDock";
@@ -13,7 +14,7 @@ import { preparationReceiptIds, runFileCardAttachments } from "./task-chat/image
 import { RunFileCardsContext } from "./task-chat/RunFileCardsContext";
 import type { ScrollingHistory } from "@/components/task-chat/TaskMessageScroller";
 import { DelegatedRuntimeInteractions } from "@/components/DelegatedDecisionStatus";
-import { TaskChatShimmerScope } from "@/components/task-chat/TaskChatShimmer";
+import { TaskChatShimmerScope, isAgentThinking } from "@/components/task-chat/TaskChatShimmer";
 import { useRunnerSubmission } from "@/hooks/useRunnerSubmission";
 import { useStaleWorkingRecheck } from "@/components/task-chat/useStaleWorkingRecheck";
 import { TaskChatLoadingShell } from "@/components/task-chat/TaskChatLoadingShell";
@@ -3501,7 +3502,10 @@ export function TaskChatThread(props: TaskChatThreadProps) {
     if (!historyRevealed || !issueId) return;
     scheduleIssueDetailPaintMeasure(ISSUE_DETAIL_CONTENT_PAINT_MARK, ISSUE_DETAIL_CONTENT_MEASURE);
   }, [historyRevealed, issueId]);
-  const orbit = useOrbit();
+  const orbit = useOrbitCompany() === companyId;
+  const agentThinking = Boolean(orbit && conversationMode && visibleTailAgentName &&
+    !optimisticRunnerStartup && !composerTakeover && !pendingRuntimeRequest && !tailActivityUnavailable &&
+    liveRun?.id === tailRunId && isAgentThinking(tailItems, liveRun));
   const orbitWelcome = orbit && conversationMode && showComposer && historyRevealed && !historyPending && !historyError &&
     items.length === 0 && !tailRunId && !optimisticRunnerStartup && !progressText && !scrollingHistory?.hasMore &&
     !blockerLinks && !liveWorkLinks && !bottomBlockerLinks && !pendingQuestions.isError && !decisionReceipts.isError &&
@@ -3586,7 +3590,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                             <CoordinatorChatHandoffStatus query={taskHandoffs} scroll={!!scrollingHistory} />
                           </div>
                         ) : null}
-                        {orbitWelcome ? <OrbitWelcome /> : (
+                        {orbitWelcome ? <OrbitWelcome agent={issueAssigneeAgentId ? agentMap?.get(issueAssigneeAgentId) ?? { id: issueAssigneeAgentId } : undefined} /> : (
                           <div role={historyPending ? "status" : undefined} className="px-3 py-10 text-center text-sm text-muted-foreground">
                             {historyPending ? "Loading task history…" : emptyMessage}
                           </div>
@@ -3645,8 +3649,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                                 <div data-testid="task-chat-live-transcript">
                                   <TaskChatShimmerScope items={tailItems}>
                                   <TaskChatRunnerHeader
-                                    leading={orbit && conversationMode && tailStatus === "running" && !optimisticRunnerStartup &&
-                                      !composerTakeover && !pendingRuntimeRequest && !tailItems.length ? <OrbitParticles small /> : undefined}
+                                    thinking={agentThinking}
                                     runId={tailRunId}
                                     agentName={visibleTailAgentName}
                                     agentIcon={visibleTailAgentIcon}
@@ -3658,7 +3661,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                                     finishedAtMs={tailFinishedAtMs}
                                     continuedAfterSteering={paperclipRunnerTail && tailTimelineAnchors.length > 0}
                                     statusContent={tailRunSource?.adapterType !== "paperclip_runner" && !optimisticRunnerStartup ? (
-                                      <TaskChatLiveRunPill status={tailStatus} execution={liveRun?.id === tailRunId ? liveRun.execution : null}
+                                      <TaskChatLiveRunPill avatarThinking={agentThinking} status={tailStatus} execution={liveRun?.id === tailRunId ? liveRun.execution : null}
                                         startedAtMs={tailStartedAtMs} finishedAtMs={tailFinishedAtMs} toolSummary={tailToolSummary} />
                                     ) : undefined}
                                   />

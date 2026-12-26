@@ -99,10 +99,12 @@ function initialsForName(name: string) {
 export const TaskTranscriptAgents = createContext<ReadonlyMap<string, Agent> | null>(null);
 
 export function TaskChatAgentIdentity({
+  thinking,
   agentName,
   agentIcon,
   agent,
 }: {
+  thinking?: boolean;
   agentName: string;
   agentIcon?: string | null;
   agent?: AvatarAgent;
@@ -110,7 +112,9 @@ export function TaskChatAgentIdentity({
   const taskAgents = useContext(TaskTranscriptAgents);
   const identity = (
     <>
-      <span data-testid="task-chat-agent-avatar"><AgentAvatar agent={agent} name={agentName} size={24} /></span>
+      <span data-testid="task-chat-agent-avatar" className={thinking ? "orbit-thinking" : undefined}>
+        <AgentAvatar agent={agent} name={agentName} size={24} />
+      </span>
       <span className="text-sm font-semibold text-foreground">{agentName}</span>
     </>
   );

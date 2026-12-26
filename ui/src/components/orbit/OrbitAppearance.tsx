@@ -1,12 +1,10 @@
-import { useEffect, useRef, useState } from "react";
-import { Image as Picture } from "lucide-react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 
@@ -35,12 +33,17 @@ function readPaper(key: string): Paper {
   return initial;
 }
 
-export function OrbitAppearance({ userId }: { userId: string }) {
+export function OrbitAppearance({ userId, open, onOpenChange, trigger }: {
+  userId: string;
+  open: boolean;
+  trigger: RefObject<HTMLButtonElement | null>;
+  onOpenChange: (open: boolean) => void;
+}) {
   const key = "paperclip.orbit.v1." + userId;
   const [paper, setPaper] = useState(() => readPaper(key));
   const [custom, setCustom] = useState<File>();
   const [error, setError] = useState("");
-  const trigger = useRef<HTMLButtonElement>(null);
+  const anchor = useRef<HTMLSpanElement>(null);
   const selection = useRef(0);
   useEffect(
     () => () => {
@@ -49,7 +52,7 @@ export function OrbitAppearance({ userId }: { userId: string }) {
     [],
   );
   useEffect(() => {
-    const shell = trigger.current?.closest<HTMLElement>("[data-orbit]");
+    const shell = anchor.current?.closest<HTMLElement>("[data-orbit]");
     if (!shell) return;
     const url = custom && paper.wallpaper === "custom" ? URL.createObjectURL(custom) : null;
     shell.dataset.wallpaper = paper.wallpaper;
@@ -102,11 +105,13 @@ export function OrbitAppearance({ userId }: { userId: string }) {
     }
   }
   return (
-    <Dialog>
-      <DialogTrigger ref={trigger} aria-label="更換背景" title="更換背景">
-        <Picture size={16} />
-      </DialogTrigger>
-      <DialogContent className="orbit-settings">
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <span ref={anchor} hidden />
+      <DialogContent className="orbit-settings" onCloseAutoFocus={event => {
+        if (!trigger.current?.isConnected) return;
+        event.preventDefault();
+        trigger.current.focus();
+      }}>
         <DialogHeader>
           <DialogTitle>更換背景</DialogTitle>
           <DialogDescription>
