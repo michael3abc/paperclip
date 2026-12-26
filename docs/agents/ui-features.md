@@ -359,11 +359,15 @@ expose adapter configs, credentials or transcripts, fetch each card separately, 
 In-progress tasks stay above the rest of that list in every sort order (Owner 2026-11-30, HOM-411).
 
 Project main-agent chats (`ccpocket_bridge` with `adapterConfig.role === "main"`) show a quiet
-`Effort · Model` pill on the right of the composer (`MainAgentModelPicker`). The Harness row opens the saved host’s
-Codex or Claude catalog. Back cancels browsing. Choosing a model saves the qualified ID,
+`Effort · Model` pill on the right of the composer (`MainAgentModelPicker`). The picker uses the Chat’s effective
+Harness on desktop and mobile (HOM-411). Opening the model list keeps the current
+billing selection. Subscription-first models appear before subscription-only models.
+Claude models with a catalog-confirmed Compass fallback also show it in their name.
+Back cancels browsing. Choosing a model saves the qualified ID,
 effort and tier together for this Chat’s next new turn. The Plan mode hint follows the
 effective provider. Revert restores the selection or inheritance from panel open.
-Use main defaults restores dynamic inheritance. A draft stays local until the first
+Use main defaults restores dynamic inheritance only when the main uses the same
+Harness. Hide it otherwise. A draft stays local until the first
 send or upload. Sends drain the slider debounce and wait for pending writes.
 The viewer needs configuration access and ownership of the Chat. The server enforces
 `agent_config:update` and the Chat revision. See `docs/api/issues.md` (HOM-1710).
