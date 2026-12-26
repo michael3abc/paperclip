@@ -1,5 +1,29 @@
 # ui-features
 
+## Orbit dark workspace
+
+Orbit uses the user’s existing dark theme in both workspace layouts. It leaves
+the design sandbox and light theme intact. The sidebar remains resizable.
+The Tasks rail uses the board’s permission-filtered issue rows. It shows up to
+two recent items per group from the latest 48 open rows. The count is the number
+shown. A short subject never replaces the title stored on an issue. Use the
+full task link or the existing new-task dialog for changes. On phones, smaller
+windows and while the inspector is open, the same links form a horizontal strip.
+The native properties panel still owns its tabs, documents and browser controls.
+
+The picture button controls the Orbit, mist and plain backgrounds, dimming
+and glass blur. Browser preferences are scoped to the signed-in user. A custom
+raster image stays in memory for this workspace session. It is never uploaded.
+Changing account invalidates the displayed task list and removes custom images.
+
+Empty agent conversations use the supplied Yoyo Glass V3 renderer. Select
+a sphere, wave or infinity loop, drag to rotate, or pause the animation.
+Reduced motion starts paused. The renderer stops offscreen and on hidden
+pages. A small sphere can accompany a running agent before its first output.
+Existing message history, approval cards and composer controls stay in place.
+The Orbit artwork comes from the supplied Midnight Lavender Orbit theme.
+Its attribution and license are in the workspace stylesheet.
+
 ## Final replies containing unexecuted tool text (HOM-1125)
 
 Only server-materialized final run replies are inspected for a contiguous trailing

@@ -1,3 +1,6 @@
+import { OrbitRail } from "./orbit/OrbitRail";
+import { OrbitContext } from "./orbit/OrbitWelcome";
+import { useResolvedTheme } from "@/context/ThemeContext";
 import { useDesignSandbox } from "@/context/DesignSandboxContext";
 import { DesignSandboxSidebar } from "./DesignSandboxSidebar";
 import { BoardDialogs } from "./BoardDialogs";
@@ -108,6 +111,7 @@ const RESERVED_APP_SUBPATHS = new Set([
 
 export function Layout() {
   const designSandbox = useDesignSandbox();
+  const orbit = useResolvedTheme() === "dark" && !designSandbox;
   const {
     sidebarOpen,
     setSidebarOpen,
@@ -456,6 +460,7 @@ export function Layout() {
       <div
         ref={mobileViewportRef}
         data-mobile={isMobile ? "true" : undefined}
+        data-orbit={orbit ? "" : undefined}
         className={cn(
           "paperclip-app-shell bg-background text-foreground pt-(--sz-safe-top)",
           // overflow-x-clip on mobile keeps a stray wide descendant from making the
@@ -523,6 +528,7 @@ export function Layout() {
             <SecondarySidebar>{secondarySidebar}</SecondarySidebar>
           ) : null}
 
+          <OrbitContext.Provider value={orbit}>
           <div
             className={cn(
               "app-content-column flex min-w-0 flex-col",
@@ -571,7 +577,7 @@ export function Layout() {
                     : undefined
                 }
                 className={cn(
-                  "flex-1 p-4 outline-none md:p-6",
+                  "flex-1 p-4 focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 md:p-6",
                   // Reserve the scrollbar gutter on desktop so pages whose height
                   // changes (e.g. switching skill-detail tabs) don't widen/shift
                   // when the vertical scrollbar appears or disappears (PAP-10907).
@@ -597,7 +603,11 @@ export function Layout() {
               </main>
               <PropertiesPanel />
             </div>
+            {orbit && matchedCompany && matchedCompany.id === selectedCompanyId && (
+              <OrbitRail key={matchedCompany.id} companyId={matchedCompany.id} />
+            )}
           </div>
+          </OrbitContext.Provider>
         </div>
         {isMobile && <MobileBottomNav visible={mobileNavVisible} />}
         <CommandPalette />

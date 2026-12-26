@@ -1,5 +1,9 @@
 # AGENTS.md
 
+Keep Orbit in the dark workspace and leave the user's theme choice intact.
+Keep the task rail scoped to the current company and account. Use the native
+editor, links and task dialog. See docs/agents/ui-features.md.
+
 In Agent Chat, let Enter accept the highlighted slash command before sending.
 Keep composition, line breaks and explicit send shortcuts independent.
 See docs/agents/ui-features.md.

@@ -1,0 +1,169 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import type { CompactIssue } from "@paperclipai/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { OrbitRail } from "./OrbitRail";
+import { orbitGroups, shortSubject } from "./tasks";
+import { mountOrbit } from "@/lib/orbit-particles";
+
+const state = vi.hoisted(() => ({ current: true, userId: "user-1", list: vi.fn(), create: vi.fn() }));
+vi.mock("@/context/CompanyContext", () => ({
+  useCompany: () => ({ selectedCompany: { id: "home", issuePrefix: "HOM" } }),
+}));
+vi.mock("@/api/companies-query", () => ({ useAccountIdentity: () => state }));
+vi.mock("@/api/issues", () => ({ issuesApi: { listCompact: state.list } }));
+vi.mock("@/context/DialogContext", () => ({ useDialogActions: () => ({ openNewIssue: state.create }) }));
+
+function task(id: string, status = "todo", companyId = "home", scope = "board") {
+  return {
+    id,
+    companyId,
+    identifier: "HOM-" + id,
+    status,
+    scope,
+    title: "調整對話佈局，保留原本鍵盤操作",
+  } as CompactIssue;
+}
+
+describe("Orbit recent tasks", () => {
+  it("limits each status group independently without sorting the shared response", () => {
+    const items = [
+      task("1", "in_review"),
+      task("2", "blocked"),
+      task("3", "todo"),
+      task("4", "in_progress"),
+      task("5", "in_review"),
+      task("6", "done"),
+    ];
+    expect(orbitGroups("home", items).map((g) => g.items.map((t) => t.id))).toEqual([
+      ["4"],
+      ["1", "2"],
+      ["3"],
+    ]);
+    expect(items.map((t) => t.id)).toEqual(["1", "2", "3", "4", "5", "6"]);
+  });
+  it("excludes chats, channels and another company's rows", () => {
+    expect(
+      orbitGroups("home", [
+        task("1", "todo", "other"),
+        task("2", "todo", "home", "chat"),
+        task("3", "in_progress", "home", "channel"),
+      ]),
+    ).toEqual([]);
+  });
+  it("keeps short prefixes and never cuts an emoji surrogate pair", () => {
+    expect(shortSubject("部署，先備份")).toBe("部署，先備份");
+    expect(shortSubject("修復側邊任務欄，維持其他操作")).toBe("修復側邊任務欄");
+    expect(shortSubject("📋".repeat(38))).toBe("📋".repeat(27) + "…");
+    expect(shortSubject("Fix  UI\nregression — details")).toBe("Fix UI regression");
+  });
+});
+
+describe("Orbit account and native routes", () => {
+  let div: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+  let client: QueryClient;
+  beforeEach(() => {
+    state.current = true;
+    state.userId = "user-1";
+    state.list.mockReset().mockResolvedValue([task("7")]);
+    div = document.createElement("div");
+    div.setAttribute("data-orbit", "");
+    document.body.appendChild(div);
+    root = createRoot(div);
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  });
+  afterEach(() => {
+    act(() => root.unmount());
+    client.clear();
+    div.remove();
+  });
+  function render() {
+    act(() =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={["/HOM/chats"]}>
+            <Routes>
+              <Route path="/:companyPrefix/*" element={<OrbitRail companyId="home" />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      ),
+    );
+  }
+  it("requests only scoped rows, keeps the full subject and uses the existing new-task dialog", async () => {
+    render();
+    await vi.waitFor(() => expect(div.querySelector(".orbit-item")).not.toBeNull());
+    expect(state.list).toHaveBeenCalledWith(
+      "home",
+      expect.objectContaining({
+        projection: "rows",
+        limit: 48,
+        status: "in_progress,in_review,blocked,todo",
+      }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    const link = div.querySelector<HTMLAnchorElement>(".orbit-item")!;
+    expect(link.pathname).toBe("/HOM/issues/HOM-7");
+    expect(link.title).toBe(task("7").title);
+    expect(link.textContent).not.toContain("保留原本");
+    div.querySelector<HTMLButtonElement>('[aria-label="新增任務"]')!.click();
+    expect(state.create).toHaveBeenCalledTimes(1);
+  });
+  it("never displays prior account titles or settings while identity is invalidated", async () => {
+    render();
+    await vi.waitFor(() => expect(div.textContent).toContain("HOM-7"));
+    state.current = false;
+    render();
+    expect(div.textContent).not.toContain("HOM-7");
+    expect(div.querySelector('[aria-label="更換背景"]')).toBeNull();
+    state.userId = "user-2";
+    state.current = true;
+    state.list.mockResolvedValue([]);
+    render();
+    await vi.waitFor(() => expect(div.textContent).toContain("目前沒有待辦任務"));
+    expect(state.list).toHaveBeenCalledTimes(2);
+  });
+  it("exposes a retry when the list fails instead of claiming an empty queue", async () => {
+    state.list.mockRejectedValueOnce(new Error("offline"));
+    render();
+    await vi.waitFor(() => expect(div.textContent).toContain("重試"));
+    act(() => div.querySelector<HTMLButtonElement>(".orbit-list button")!.click());
+    await vi.waitFor(() => expect(div.textContent).toContain("HOM-7"));
+  });
+});
+
+describe("Yoyo V3 animation lifetime", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("honours a motion change and drops observation, animation and event listeners on teardown", () => {
+    const media = Object.assign(new EventTarget(), { matches: false });
+    const disconnect = vi.fn(),
+      cancel = vi.fn();
+    class Observer {
+      observe = vi.fn();
+      disconnect = disconnect;
+    }
+    vi.stubGlobal("matchMedia", () => media);
+    vi.stubGlobal("ResizeObserver", Observer);
+    vi.stubGlobal("IntersectionObserver", Observer);
+    vi.stubGlobal("requestAnimationFrame", () => 23);
+    vi.stubGlobal("cancelAnimationFrame", cancel);
+    const canvas = document.createElement("canvas");
+    canvas.getContext = vi.fn().mockReturnValue({});
+    const changed = vi.fn(),
+      paused = vi.fn();
+    const motion = mountOrbit(canvas, false, changed, paused)!;
+    motion.choose(2);
+    expect(changed).toHaveBeenCalledWith(2);
+    media.dispatchEvent(Object.assign(new Event("change"), { matches: true }));
+    expect(paused).toHaveBeenLastCalledWith(true);
+    motion.destroy();
+    expect(cancel).toHaveBeenCalledWith(23);
+    expect(disconnect).toHaveBeenCalledTimes(2);
+    media.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
+    expect(paused).toHaveBeenCalledTimes(2);
+  });
+});

@@ -1,3 +1,4 @@
+import { OrbitParticles, OrbitShortcuts, OrbitWelcome, useOrbit } from "./orbit/OrbitWelcome";
 import { TaskChatEditContext } from "./task-chat/TaskChatMessageEditor";
 import { PROGRESS_DOCUMENT_KEY } from "@paperclipai/shared";
 import { TaskProgressDock } from "./task-progress/TaskProgressDock";
@@ -3500,6 +3501,11 @@ export function TaskChatThread(props: TaskChatThreadProps) {
     if (!historyRevealed || !issueId) return;
     scheduleIssueDetailPaintMeasure(ISSUE_DETAIL_CONTENT_PAINT_MARK, ISSUE_DETAIL_CONTENT_MEASURE);
   }, [historyRevealed, issueId]);
+  const orbit = useOrbit();
+  const orbitWelcome = orbit && conversationMode && showComposer && historyRevealed && !historyPending && !historyError &&
+    items.length === 0 && !tailRunId && !optimisticRunnerStartup && !progressText && !scrollingHistory?.hasMore &&
+    !blockerLinks && !liveWorkLinks && !bottomBlockerLinks && !pendingQuestions.isError && !decisionReceipts.isError &&
+    !decisionReceipts.hasNextPage && !taskHandoffs.isError && !taskHandoffs.hasNextPage && !composerTakeover && !pendingRuntimeRequest;
   const retryHistory = () => {
     onRetryInitialHistory?.();
     retryLogs?.();
@@ -3580,9 +3586,11 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                             <CoordinatorChatHandoffStatus query={taskHandoffs} scroll={!!scrollingHistory} />
                           </div>
                         ) : null}
-                        <div role={historyPending ? "status" : undefined} className="px-3 py-10 text-center text-sm text-muted-foreground">
-                          {historyPending ? "Loading task history…" : emptyMessage}
-                        </div>
+                        {orbitWelcome ? <OrbitWelcome /> : (
+                          <div role={historyPending ? "status" : undefined} className="px-3 py-10 text-center text-sm text-muted-foreground">
+                            {historyPending ? "Loading task history…" : emptyMessage}
+                          </div>
+                        )}
                         {bottomBlockerLinks ? (
                           <div
                             className={cn(
@@ -3637,6 +3645,8 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                                 <div data-testid="task-chat-live-transcript">
                                   <TaskChatShimmerScope items={tailItems}>
                                   <TaskChatRunnerHeader
+                                    leading={orbit && conversationMode && tailStatus === "running" && !optimisticRunnerStartup &&
+                                      !composerTakeover && !pendingRuntimeRequest && !tailItems.length ? <OrbitParticles small /> : undefined}
                                     runId={tailRunId}
                                     agentName={visibleTailAgentName}
                                     agentIcon={visibleTailAgentIcon}
@@ -3886,6 +3896,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                 ) : null}
               </TaskChatComposerDock>
             ) : null}
+            {orbitWelcome && prepareInitialContent && <OrbitShortcuts coordinator={coordinatorEnabled} />}
           </div>
         </TaskChatPresentationProvider>
       </TaskChatScrollReady.Provider>

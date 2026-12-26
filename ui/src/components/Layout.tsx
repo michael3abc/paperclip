@@ -1,3 +1,6 @@
+import { OrbitRail } from "./orbit/OrbitRail";
+import { OrbitContext } from "./orbit/OrbitWelcome";
+import { useResolvedTheme } from "@/context/ThemeContext";
 import { PushAccountBinding } from "./PushAccountBinding";
 import { CoordinatorPresentation } from "./coordinator/CoordinatorPresentation";
 import { CoordinatorChatReferencesProvider } from "./coordinator/CoordinatorChatReferences";
@@ -91,6 +94,7 @@ const RESERVED_APP_SUBPATHS = new Set([
 
 export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
   const designSandbox = useDesignSandbox();
+  const orbit = useResolvedTheme() === "dark" && !designSandbox;
   const {
     sidebarOpen,
     setSidebarOpen,
@@ -155,7 +159,7 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
 
   // Chat keeps its header beside the agent sidebar, including before an agent is selected.
   const useStreamlinedTaskDetailShell = streamlinedUiEnabled && (isTaskDetailRoute || isAgentChatRoute);
-  // Classic chat shows the full-width header above its contacts column (#19685). Coordinator chat has no contacts
+  // Classic chat shows the full-width header above its contacts column (upstream PR 19685). Coordinator chat has no contacts
   // column, so it keeps the inset header beside the side panel, as before the upstream sync (HOM-411).
   const useInsetTaskDetailHeader = useStreamlinedTaskDetailShell && (!isAgentChatRoute || coordinatorWorkspaceEnabled);
   const isToolsRoute = companyPathSegments[0]?.toLowerCase() === "tools";
@@ -539,6 +543,7 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
       <div
       ref={mobileViewportRef}
       data-mobile={isMobile ? "true" : undefined}
+      data-orbit={orbit ? "" : undefined}
       className={cn(
         "paperclip-app-shell bg-background text-foreground pt-(--sz-safe-top)",
         coordinatorWorkspaceEnabled && "coordinator-workspace",
@@ -588,6 +593,7 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
           </SecondarySidebar>
         ) : null}
 
+        <OrbitContext.Provider value={orbit}>
         <div className={cn("app-content-column flex min-w-0 flex-col", isMobile ? "w-full" : "h-full flex-1")}>
           <div
             className={cn(
@@ -657,7 +663,7 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
                   : undefined
               }
               className={cn(
-                "flex-1 p-4 outline-none md:p-6",
+                "flex-1 p-4 focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2 md:p-6",
                 desktopAgentChat && "min-w-0",
                 // The task thread owns its scrollable top spacing. Leaving the
                 // page shell's top padding in place creates a stationary dark
@@ -688,7 +694,11 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
             </div>
             <PropertiesPanel taskDetailLayout={!isMobile && (useStreamlinedTaskDetailShell || (coordinatorWorkspaceEnabled && companyPathSegments[0]?.toLowerCase() === "decisions"))} />
           </div>
+          {orbit && matchedCompany && matchedCompany.id === selectedCompanyId && (
+            <OrbitRail key={matchedCompany.id} companyId={matchedCompany.id} />
+          )}
         </div>
+        </OrbitContext.Provider>
       </div>
       {isMobile && <MobileBottomNav visible={mobileNavVisible && !sidebarOpen} />}
       {isMobile && sidebarOpen && (

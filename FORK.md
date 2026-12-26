@@ -1,5 +1,9 @@
 # Paperclip fork
 
+The Orbit workspace on `michael/orbit-production-1226` follows UI `a866edad3a`.
+Publish the dark shell, recent task rail and Yoyo V3 chat animation together as
+a T1 UI overlay. Retain the previous UI for rollback. See docs/agents/ui-features.md.
+
 `michael/chat-slash-enter-1226` follows the UI of `459292a105`. Enter accepts
 the highlighted Agent Chat slash command. Publish the T1 UI overlay and keep
 the previous UI for rollback. See docs/agents/ui-features.md.
