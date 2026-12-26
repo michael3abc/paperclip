@@ -1,3 +1,7 @@
+import express from "express";
+import request from "supertest";
+import { errorHandler } from "../middleware/error-handler.js";
+import { groupChatRoutes } from "../routes/group-chats.js";
 import { postInput } from "../services/group-chat-input.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -41,6 +45,24 @@ describe("private group discussions", () => {
       postInput.parse({ requestId: randomUUID(), body: "聊聊", mode, agentIds });
     return { id, svc, group, a: a!, b: b!, c: c!, wakeup, post, tasks, reply, run };
   }
+
+  it("accepts personal sessions but refuses delegated and API credentials for the same owner", async () => {
+    const f = await fixture();
+    for (const source of ["session", "cloud_tenant", "board_key", "mcp_oauth"] as const) {
+      const app = express();
+      app.use((req, _res, next) => {
+        req.actor = { type: "board", source, userId: owner.userId, companyIds: [f.id] };
+        next();
+      });
+      app.use("/api", groupChatRoutes(f.svc));
+      app.use(errorHandler);
+      const res = await request(app).get(`/api/companies/${f.id}/chat-groups`);
+      if (source === "session" || source === "cloud_tenant") {
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject([{ id: f.group.id }]);
+      } else expect(res.status).toBe(403);
+    }
+  });
 
   it("isolates private membership and notes without a wake", async () => {
     const f = await fixture();

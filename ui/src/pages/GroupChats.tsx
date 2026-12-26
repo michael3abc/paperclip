@@ -41,7 +41,7 @@ function Workspace({ company, person, agents }: { company: string; person: strin
   const topics = useQuery({ queryKey: [...key, groupId], queryFn: () => api.topics(groupId!), enabled: !!group });
   const topic = topics.data?.find(t => t.id === topicId);
   const refresh = () => client.invalidateQueries({ queryKey: key });
-  return <div className="flex h-[calc(100dvh-9.5rem)] min-h-80 min-w-0 flex-1 md:h-full overflow-hidden rounded-lg border border-border bg-background">
+  return <div className="flex h-(--sz-calc-38) min-h-80 min-w-0 flex-1 md:h-full overflow-hidden rounded-lg border border-border bg-background">
     <aside className={cn("flex w-full flex-col gap-1 overflow-y-auto border-r border-border bg-muted/20 p-3 md:w-60 md:shrink-0", group && "hidden md:flex")}>
       <div className="flex items-center justify-between px-2 py-1">
         <h1 className="font-semibold">群組</h1>
@@ -109,7 +109,7 @@ function EditGroup({ value, agents, close, save }: {
       className="block w-full rounded-md border border-border bg-background px-3 py-2" placeholder="例：產品討論" /></label>
     <div className="flex items-center justify-between text-sm"><span>選擇成員</span><span>{ids.length} / 12</span></div>
     <input aria-label="搜尋成員" placeholder="搜尋 Agent" value={query} onChange={e => setQuery(e.target.value)} className="rounded-md border bg-background px-3 py-2 text-sm" />
-    <div className="max-h-[36dvh] overflow-y-auto">
+    <div className="max-h-(--sz-turn-plan-list-max-h) overflow-y-auto">
       {candidates.map(a => <label key={a.id} className="flex cursor-pointer items-center gap-3 rounded-md p-2 text-sm hover:bg-muted">
         <input type="checkbox" checked={ids.includes(a.id)} disabled={!ids.includes(a.id) && ids.length >= 12} onChange={() => setIds(toggle(ids, a.id))} />
         <AgentAvatar agent={a} size={24} /><span className="truncate">{a.name}</span>
