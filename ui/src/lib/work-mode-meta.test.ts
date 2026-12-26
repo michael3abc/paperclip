@@ -14,13 +14,13 @@ describe("work mode metadata", () => {
     expect(nextWorkMode("ask")).toBe("standard");
   });
 
-  it("replaces Plan mode with native plan only where a composer enables it", () => {
+  it("keeps the Plan mode label when the composer uses the native workflow", () => {
     expect(workModeMetaList({ nativePlan: true }).map((mode) => mode.value)).toEqual(["standard", "native_plan", "ask"]);
     expect(nextWorkMode("standard", { nativePlan: true })).toBe("native_plan");
     expect(nextWorkMode("native_plan", { nativePlan: true })).toBe("ask");
     // A composer without the option leaves a saved native plan for Auto mode.
     expect(nextWorkMode("native_plan")).toBe("standard");
-    expect(workModeMetaFor("native_plan")).toMatchObject({ value: "native_plan", label: "Native plan", tone: "planning" });
+    expect(workModeMetaFor("native_plan")).toMatchObject({ value: "native_plan", label: "Plan mode", tone: "planning" });
     expect(isIssueWorkMode("native_plan")).toBe(true);
     expect(isIssueWorkMode("native")).toBe(false);
   });
@@ -28,6 +28,6 @@ describe("work mode metadata", () => {
   it("uses graduated tooltip copy", () => {
     expect(titleForPendingWorkMode("standard")).toBe("Auto mode for this submission. Click to change.");
     expect(titleForPendingWorkMode("planning")).toBe("Plan mode is on for this submission. Click to change.");
-    expect(titleForPendingWorkMode("native_plan")).toMatch(/^Native plan is on for this submission\. Click to change\./);
+    expect(titleForPendingWorkMode("native_plan")).toMatch(/^Plan mode is on for this submission\. Click to change\./);
   });
 });

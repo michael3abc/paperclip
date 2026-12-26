@@ -70,7 +70,7 @@ import {
   MarkdownEditor,
   type MarkdownEditorRef,
 } from "@/components/MarkdownEditor";
-import { nextWorkMode } from "@/lib/work-mode-meta";
+import { nextWorkMode, workModeMetaFor } from "@/lib/work-mode-meta";
 import { trackRecentAssigneeSelection } from "@/lib/recent-assignees";
 import {
   InlineEntitySelector,
@@ -288,7 +288,7 @@ function AssigneeIdentityAvatar({
 function modePlaceholder(mode: IssueWorkMode, agentName: string, mobile: boolean): string {
   if (mobile) {
     if (mode === "planning") return `Plan with ${agentName}…`;
-    if (mode === "native_plan") return `Native plan with ${agentName}…`;
+    if (mode === "native_plan") return `Plan mode with ${agentName}…`;
     if (mode === "ask") return `Ask ${agentName}…`;
     return `Work with ${agentName}`;
   }
@@ -296,7 +296,7 @@ function modePlaceholder(mode: IssueWorkMode, agentName: string, mobile: boolean
     case "planning":
       return `Plan with ${agentName} — shapes the plan doc, no code changes…`;
     case "native_plan":
-      return `Native plan with ${agentName} — its harness plans first; approve the plan here to let it build…`;
+      return `Plan mode with ${agentName} — approve the plan here before work starts…`;
     case "ask":
       return `Ask ${agentName} a question — read-only, nothing runs…`;
     default:
@@ -650,14 +650,14 @@ export function TaskChatComposer({
   );
   const assigneeValue = creation || conversationMode ? currentAssigneeValue : pendingAssignee ?? suggestedAssigneeValue ?? currentAssigneeValue;
   const showConversationModel = coordinator && conversationMode && supportsComposerModel(modelAgents?.get(assigneeValue.slice(6)));
-  // Use the same Chat selection for the model pill and Native plan guidance.
+  // Use the same Chat selection for the model pill and Plan mode guidance.
   const conversationAgent = conversationMode && !creation ? modelAgents?.get(assigneeValue.slice(6)) : undefined;
   const control = useContext(ChatModelContext);
   const effectiveAgent = useChatAgent(conversationAgent);
   const mainAgentModelAgent = isBridgeMainAgent(effectiveAgent) ? effectiveAgent : undefined;
   // Main-agent chats also offer the harness's own plan mode (Codex: with a tooltip about older Bridges).
   const nativePlan = mainAgentModelAgent ? mainAgentNativePlan(mainAgentModelAgent) : undefined;
-  // `/plan` selects Native plan wherever the composer offers it (main-agent chats only).
+  // `/plan` selects Plan mode wherever the composer offers it (main-agent chats only).
   const nativePlanCommand = Boolean(nativePlan && onWorkModeChange && !queuedEdit);
   const pendingMode = nativePlanCommand && selectedMode === "planning" ? "native_plan" : selectedMode;
   const commandChat = mainAgentModelAgent && !queuedEdit && /\/(codex|claude)\//.test(String(mainAgentModelAgent.adapterConfig?.model)) ? nativeChatId : undefined;
@@ -956,7 +956,7 @@ export function TaskChatComposer({
     }
     const submissionMode: IssueWorkMode = planCommand.kind === "send" ? planMode : pendingMode;
     if (submissionMode === "native_plan" && native.data && !native.data.nativePlan) {
-      setActionError("Native Plan is unavailable on this host. No message was sent."); return;
+      setActionError("Plan mode is unavailable on this host. No message was sent."); return;
     }
     // A queued edit keeps its exact text; everywhere else a leading /swarm is a request.
     const swarmCommand = queuedEdit ? null : parseSwarmCommand(submittedBody);
@@ -1507,8 +1507,8 @@ export function TaskChatComposer({
                 description: "Start fresh context here, preserving conversation history.", aliases: ["new"],
                 disabled,
               }, ...(nativePlanCommand ? [{
-                id: "action:plan", kind: "action" as const, command: "plan", name: "Native plan",
-                description: "Plan in the agent's own harness first; approve the plan here.", aliases: ["plan", "native plan"],
+                id: "action:plan", kind: "action" as const, command: "plan", name: workModeMetaFor("native_plan").label,
+                description: "Plan in the agent's own harness first; approve the plan here.", aliases: ["plan", "plan mode"],
                 disabled,
               }] : [])] : creation ? (onWorkModeChange ? [planCommandOption] : [])
                 : onWorkModeChange && !queuedEdit ? [planCommandOption, goalCommandOption] : [goalCommandOption]}

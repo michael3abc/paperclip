@@ -41,7 +41,7 @@ export function isIssueWorkMode(value: unknown): value is IssueWorkMode {
   return value === "standard" || value === "ask" || value === "planning" || value === "native_plan";
 }
 
-/** Which optional modes a composer offers. Native plan exists only in a CC Pocket Claude main agent's Agent Chat. */
+/** Which optional modes a composer offers. Supported main-agent chats use the harness for Plan mode. */
 export interface WorkModeOptions {
   nativePlan?: boolean;
 }
@@ -49,7 +49,7 @@ export interface WorkModeOptions {
 const STANDARD_META: WorkModeMeta = { value: "standard", label: "Auto mode", icon: Hammer, tone: "neutral", classes: STANDARD_CLASSES };
 const PLANNING_META: WorkModeMeta = { value: "planning", label: "Plan mode", icon: ClipboardList, tone: "planning", classes: PLANNING_CLASSES };
 /** The harness's own plan mode; its plan proposal is approved in Agent Chat. */
-const NATIVE_PLAN_META: WorkModeMeta = { value: "native_plan", label: "Native plan", icon: ClipboardCheck, tone: "planning", classes: PLANNING_CLASSES };
+const NATIVE_PLAN_META: WorkModeMeta = { ...PLANNING_META, value: "native_plan", icon: ClipboardCheck };
 const ASK_META: WorkModeMeta = { value: "ask", label: "Ask mode", icon: MessageCircleQuestion, tone: "ask", classes: ASK_CLASSES };
 
 export function workModeMetaList(options: WorkModeOptions = {}): WorkModeMeta[] {
@@ -77,7 +77,7 @@ export function titleForPendingWorkMode(mode: IssueWorkMode): string {
     return "Plan mode is on for this submission. Click to change.";
   }
   if (mode === "native_plan") {
-    return "Native plan is on for this submission. Click to change. The agent's harness plans first; approve its plan in this chat to let it implement.";
+    return "Plan mode is on for this submission. Click to change. Approve the plan in this chat to start implementation.";
   }
   return "Auto mode for this submission. Click to change.";
 }

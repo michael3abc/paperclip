@@ -317,7 +317,7 @@ In-progress tasks stay above the rest of that list in every sort order (Owner 20
 Project main-agent chats (`ccpocket_bridge` with `adapterConfig.role === "main"`) show a quiet
 `Effort · Model` pill on the right of the composer (`MainAgentModelPicker`). The Harness row opens the saved host’s
 Codex or Claude catalog. Back cancels browsing. Choosing a model saves the qualified ID,
-effort and tier together for this Chat’s next new turn. The Native plan hint follows the
+effort and tier together for this Chat’s next new turn. The Plan mode hint follows the
 effective provider. Revert restores the selection or inheritance from panel open.
 Use main defaults restores dynamic inheritance. A draft stays local until the first
 send or upload. Sends drain the slider debounce and wait for pending writes.
@@ -439,7 +439,7 @@ related relay/provenance tests and token gates. Desktop/mobile-size browser
 fixtures and a bounded real-gateway test are separate evidence; neither proves
 physical-device microphone quality. Do not report unexecuted checks as passed.
 
-Main Chat `/plan` keeps Native plan semantics. Ordinary task and creation composers
+Main Chat `/plan` uses the agent’s own planning workflow. Ordinary task and creation composers
 map their leading `/plan` to planning; queued edits keep literal text. Both use
 the shared leading-user-command parser and editor-autolink normalization.
 
@@ -645,7 +645,7 @@ still apply.
 
 ### Personal Agent Chat commands
 
-Claude and Codex main Chats use one Native plan entry via the add menu, shortcut or `/plan`.
+Claude and Codex main Chats show **Plan mode** in the add menu and composer. The shortcut and `/plan` select the same native planning workflow.
 The signed-in Chat owner can read `GET /api/issues/{id}/chat-commands?catalog=1` to see this thread's supported commands,
 project capabilities, skills, permissions, context, reported costs, native goal and original-turn progress.
 The client keeps company skills, routines, attachments and `/new`. Unsupported commands show a reason.

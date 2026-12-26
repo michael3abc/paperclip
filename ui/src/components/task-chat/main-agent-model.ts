@@ -62,11 +62,11 @@ export function sameSelection(a: MainAgentModelSelection, b: MainAgentModelSelec
 }
 
 /**
- * Tooltip for Native plan on a Codex main agent. The browser cannot see the host Bridge's protocol capabilities, so the
+ * Tooltip for Plan mode on a Codex main agent. The browser cannot see the host Bridge's protocol capabilities, so the
  * option stays enabled and says what an older Bridge does with it.
  */
 export const NATIVE_PLAN_CODEX_HINT =
-  "Codex native plan needs a CC Pocket Bridge with Codex plan support (codex_plan_client_drive_v1). If unavailable, no message is sent.";
+  "Plan mode in Codex needs a CC Pocket Bridge with Codex plan support (codex_plan_client_drive_v1). If unavailable, no message is sent.";
 
 export interface MainAgentNativePlan {
   /** English tooltip shown with the option; null when nothing needs explaining. */

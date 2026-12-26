@@ -23,7 +23,7 @@ interface ComposerAddMenuProps {
   attachDisabled?: boolean;
   onGoal?: () => void;
   privacy?: { private: boolean; inherited?: string; onChange: (value: boolean) => void };
-  /** Offers Native plan (a main agent's own harness plan mode); `hint` is shown as the option's tooltip. */
+  /** Offers Plan mode through the main agent's harness; `hint` is shown as the option's tooltip. */
   nativePlan?: { hint?: string | null };
   disabled?: boolean;
   mobile?: boolean;
@@ -52,8 +52,8 @@ export function ComposerAddMenu({
     ...(privacy ? [{ id: "composer-add-private", label: "Private task", detail: privacy.inherited, Icon: Lock, select: () => privacy.onChange(!privacy.private), selected: privacy.private, disabled: Boolean(privacy.inherited) }] : []),
     ...(onGoal ? [{ id: "composer-add-goal", label: "Goal", detail: "Keep pursuing", Icon: Target, select: onGoal }] : []),
     ...(onModeChange ? [
-      ...(!nativePlan ? [{ id: "composer-add-plan", label: "Plan mode", detail: "Plan before acting", Icon: ClipboardList, select: () => onModeChange(mode === "planning" ? "standard" : "planning"), selected: mode === "planning" }] : []),
-      ...(nativePlan ? [{ id: "composer-add-native-plan", label: "Native plan", detail: "Harness plan, approve to build",
+      ...(!nativePlan ? [{ id: "composer-add-plan", label: workModeMetaFor("planning").label, detail: "Plan before acting", Icon: ClipboardList, select: () => onModeChange(mode === "planning" ? "standard" : "planning"), selected: mode === "planning" }] : []),
+      ...(nativePlan ? [{ id: "composer-add-native-plan", label: workModeMetaFor("native_plan").label, detail: "Harness plan, approve to build",
         hint: nativePlan.hint ?? undefined, Icon: ClipboardCheck,
         select: () => onModeChange(mode === "native_plan" ? "standard" : "native_plan"), selected: mode === "native_plan" }] : []),
       { id: "composer-add-ask", label: "Ask mode", detail: "Answer without changes", Icon: MessageCircleQuestion, select: () => onModeChange(mode === "ask" ? "standard" : "ask"), selected: mode === "ask" },
