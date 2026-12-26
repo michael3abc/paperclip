@@ -309,7 +309,7 @@ describe("Coordinator pinned pages", () => {
     const saved = ["agent-chat:company:cto", "agent-chat:another-company:hidden", "/artifacts", "/dashboard"];
     localStorage.setItem("paperclip.coordinator.pinned-nav.v1:reviewer", JSON.stringify(saved));
     await renderSidebar();
-    const links = [...navigation().querySelectorAll<HTMLAnchorElement>("a")].slice(3);
+    const links = [...navigation().querySelectorAll<HTMLAnchorElement>(".design-sidebar-pinned-row a")];
     expect(links.map(link => link.textContent)).toEqual(["CTO", "Artifacts", "Dashboard"]);
     const more = navigation().querySelector('button[aria-label="More workspace pages"]')!;
     expect(links.at(-1)!.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
@@ -400,7 +400,8 @@ describe("Coordinator pinned pages", () => {
     localStorage.setItem("paperclip.coordinator.pinned-nav.v1:reviewer", JSON.stringify(["/routines", "/projects", "/unknown", "https://example.com"]));
     await renderSidebar();
     expect(Array.from(navigation().querySelectorAll("a")).map(link => link.getAttribute("href")))
-      .toEqual(["/chats", "/issues", "/decisions", "/routines", "/projects"]);
+      .toEqual(["/chats", "/chat-groups", "/issues", "/decisions", "/routines", "/projects"]);
+    expect(pinnedPage("/chat-groups")?.textContent).toBe("群組");
     fixture.userId = "other-user";
     await renderSidebar();
     expect(pinnedPage("/projects")).toBeNull();
@@ -979,7 +980,7 @@ describe("Coordinator with Responsibilities", () => {
   it("leads Chat, Tasks and Inbox with the Responsibilities home, named Dashboard, and leaves the classic dashboard out of More", async () => {
     fixture.enableResponsibilities = true;
     await renderSidebar();
-    expect(primaryLinks()).toEqual(["/responsibilities", "/chats", "/issues", "/decisions"]);
+    expect(primaryLinks()).toEqual(["/responsibilities", "/chats", "/chat-groups", "/issues", "/decisions"]);
     expect(container.querySelector('a[href="/responsibilities"] svg')?.classList.contains("lucide-compass")).toBe(true);
     expect(container.querySelector('a[href="/responsibilities"]')?.textContent).toBe("Dashboard");
     expect(container.querySelector('a[href="/dashboard"]')).toBeNull();
@@ -989,7 +990,7 @@ describe("Coordinator with Responsibilities", () => {
   });
   it("keeps Chat first with no Responsibilities row while the flag is off", async () => {
     await renderSidebar();
-    expect(primaryLinks()).toEqual(["/chats", "/issues", "/decisions"]);
+    expect(primaryLinks()).toEqual(["/chats", "/chat-groups", "/issues", "/decisions"]);
     expect(container.querySelector('a[href="/responsibilities"]')).toBeNull();
   });
 });
