@@ -38,7 +38,6 @@ const NO_FAST_TIER = "This model has no fast tier";
 
 export function MainAgentModelPicker({ agent, companyId, defaults, mobile = false }: Props) {
   const control = useContext(ChatModelContext);
-  const [target, setTarget] = useState<string | null>(null);
   const { pushToast } = useToastActions();
   const idBase = useId();
   const [open, setOpen] = useState(false);
@@ -52,10 +51,12 @@ export function MainAgentModelPicker({ agent, companyId, defaults, mobile = fals
   /** The setting when the picker opened; reset returns to it. */
   const [baseline, setBaseline] = useState<MainAgentModelSelection | null>(null);
   const saved = { ...readMainAgentModelScope(agent.adapterConfig), inherit: !control?.selection };
-  const provider = target ?? (optimistic?.model.split("/")[1] || saved.provider);
-  const scope = { hostId: saved.hostId, provider };
+  const { provider } = saved;
+  const mainDefaults = defaults && readMainAgentModelScope(defaults);
+  const canInherit = mainDefaults?.provider === provider;
 
   const savedRef = useRef(saved);
+  const defaultsRef = useRef(mainDefaults);
   const serverRef = useRef<MainAgentModelSelection>({ ...saved });
   const draftRef = useRef<MainAgentModelSelection | null>(null);
   const queuedRef = useRef<MainAgentModelSelection | null>(null);
@@ -76,18 +77,19 @@ export function MainAgentModelPicker({ agent, companyId, defaults, mobile = fals
     queryKey: queryKeys.agents.adapterModels(companyId, BRIDGE_ADAPTER_TYPE, agent.defaultEnvironmentId ?? null,
       JSON.stringify([saved.hostId, provider, agent.id])),
     queryFn: () => agentsApi.adapterModels(companyId, BRIDGE_ADAPTER_TYPE, {
-      environmentId: agent.defaultEnvironmentId ?? null, hostId: saved.hostId || undefined, provider, ...(target && target !== saved.provider ? { refresh: true } : {}), agentId: saved.hostId ? agent.id : undefined,
+      environmentId: agent.defaultEnvironmentId ?? null, hostId: saved.hostId || undefined, provider, agentId: saved.hostId ? agent.id : undefined,
     }),
-    staleTime: target && target !== saved.provider ? 0 : MAIN_AGENT_MODEL_CATALOG_STALE_TIME,
+    staleTime: MAIN_AGENT_MODEL_CATALOG_STALE_TIME,
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     enabled: open && canEdit,
   });
-  const catalog = bridgeCatalogForScope(!catalogQuery.isError && !(target && catalogQuery.isFetching) && Array.isArray(catalogQuery.data) ? catalogQuery.data as BridgeCatalogModel[] : [], scope);
+  const catalog = bridgeCatalogForScope(!catalogQuery.isError && Array.isArray(catalogQuery.data) ? catalogQuery.data as BridgeCatalogModel[] : [], saved);
 
   useEffect(() => {
     savedRef.current = saved;
+    defaultsRef.current = mainDefaults;
   });
   // Fresh agent data replaces the optimistic value, except while our own saves are running.
   useEffect(() => {
@@ -115,10 +117,13 @@ export function MainAgentModelPicker({ agent, companyId, defaults, mobile = fals
       while (next) {
         setOptimistic(next);
         if (!control) throw new Error("Open this agent’s Chat to change its model.");
-        const harness = next.model.split("/")[1];
-        if (!next.inherit && harness !== "claude" && harness !== "codex") throw new Error("Choose a qualified Bridge model.");
+        const harness = savedRef.current.provider;
+        if ((harness !== "claude" && harness !== "codex") ||
+          (next.inherit ? defaultsRef.current?.provider : next.model.split("/")[1]) !== harness) {
+          throw new Error("Choose a model for this Chat’s current harness.");
+        }
         await control.save(next.inherit ? null : {
-          provider: harness as "claude" | "codex", model: next.model, effort: next.effort, serviceTier: next.serviceTier,
+          provider: harness, model: next.model, effort: next.effort, serviceTier: next.serviceTier,
         });
         serverRef.current = next;
         const queued: MainAgentModelSelection | null = queuedRef.current;
@@ -185,7 +190,7 @@ export function MainAgentModelPicker({ agent, companyId, defaults, mobile = fals
 
   const shown = draft ?? optimistic ?? saved;
   const selectedOption = catalog.find((model) => model.id === shown.model);
-  const selectedModel = selectedOption ?? bridgeCollapsedModelCapabilities(shown.model, catalog, scope);
+  const selectedModel = selectedOption ?? bridgeCollapsedModelCapabilities(shown.model, catalog, saved);
   const efforts = bridgeModelEfforts(selectedModel);
   const stops = ["", ...efforts];
   const effortIndex = Math.max(0, stops.indexOf(effortForModel(shown.effort, efforts)));
@@ -249,7 +254,6 @@ export function MainAgentModelPicker({ agent, companyId, defaults, mobile = fals
   const setView = (next: View) => {
     sliderFocusPendingRef.current = false;
     setViewChanged(true);
-    if (next === "main") setTarget(null);
     setViewState(next);
   };
   const onOpenChange = (next: boolean) => {
@@ -258,7 +262,6 @@ export function MainAgentModelPicker({ agent, companyId, defaults, mobile = fals
       setBaseline({ ...current });
     } else flush();
     sliderFocusPendingRef.current = false;
-    setTarget(null);
     setViewState("main");
     setViewChanged(false);
     setOpen(next);
@@ -287,7 +290,8 @@ export function MainAgentModelPicker({ agent, companyId, defaults, mobile = fals
   // Until the model's catalog entry is known, an off toggle only names itself.
   const fastTitle = selectedModel && !fastAvailable ? NO_FAST_TIER
     : fastOn ? "Fast mode is on" : selectedModel ? "Fast mode is off" : "Fast mode";
-  const resetEnabled = Boolean(baseline && !sameSelection(shown, baseline));
+  const resetEnabled = Boolean(baseline && !sameSelection(shown, baseline)
+    && (baseline.inherit ? canInherit : baseline.model.split("/")[1] === provider));
   const reset = () => {
     if (!baseline) return;
     commit(baseline);
@@ -339,16 +343,6 @@ export function MainAgentModelPicker({ agent, companyId, defaults, mobile = fals
 
   const mainView = (
     <div className={cn("flex flex-col gap-4", mobile ? "px-4 pb-5 pt-2" : "p-4")} data-testid="main-agent-model-main-view">
-      <div role="group" aria-label="Harness" className="flex items-center gap-2">
-        <span className="mr-auto text-xs font-medium text-muted-foreground">Harness</span>
-        {["Codex", "Claude"].map(label => {
-          const name = label.toLowerCase();
-          return <Button key={name} type="button" size="sm" variant={provider === name ? "secondary" : "ghost"}
-            aria-pressed={provider === name} onClick={() => { setTarget(name); setView("models"); }}>
-            {provider === name && <Check className="size-3" aria-hidden />}{label}
-          </Button>;
-        })}
-      </div>
       <div className="flex items-center gap-2">
         <button type="button" aria-label="Fast mode" aria-pressed={fastOn} aria-disabled={!fastEnabled} title={fastTitle}
           onClick={toggleFast} data-testid="main-agent-model-fast" data-slot={mobile ? undefined : "icon-button"}
@@ -380,15 +374,17 @@ export function MainAgentModelPicker({ agent, companyId, defaults, mobile = fals
       {modelMissing ? (
         <p role="alert" className="text-center text-xs text-destructive">This model isn't offered on this host anymore. Choose another.</p>
       ) : null}
-      <Button type="button" variant="ghost" size="sm" disabled={saving || !control?.selection}
-        onClick={() => commit({ ...readMainAgentModelScope(defaults), inherit: true })}>Use main defaults</Button>
+      {canInherit && mainDefaults ? (
+        <Button type="button" variant="ghost" size="sm" disabled={saving || !control?.selection}
+          onClick={() => commit({ ...mainDefaults, inherit: true })}>Use main defaults</Button>
+      ) : null}
       <p data-testid="main-agent-model-hint" className="text-center text-xs text-muted-foreground">{HELPER_TEXT}</p>
       <span role="status" className="sr-only">{saving ? "Saving…" : ""}</span>
     </div>
   );
 
-  const groups = groupBridgeCatalog(catalog, scope);
-  const tabStopId = selectedOption?.id ?? catalog[0]?.id;
+  const groups = groupBridgeCatalog(catalog, saved);
+  const tabStopId = selectedOption?.id ?? groups[0]?.models[0]?.id;
   const modelView = (
     <div className="flex min-h-0 flex-col" data-testid="main-agent-model-models-view">
       <div className={cn("flex shrink-0 items-center gap-2", mobile ? "px-2 pb-1" : "p-2")}>
@@ -417,7 +413,7 @@ export function MainAgentModelPicker({ agent, companyId, defaults, mobile = fals
                   tabIndex={model.id === tabStopId ? 0 : -1} onClick={() => chooseModel(model)}
                   className={cn("flex w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none",
                     mobile ? "min-h-11" : "h-9", selected && "font-medium")}>
-                  <span className="min-w-0 flex-1 truncate">{bridgeModelDisplayName(model.id, catalog, scope)}</span>
+                  <span className="min-w-0 flex-1 truncate">{bridgeModelDisplayName(model.id, [model], saved)}</span>
                   {selected ? <Check className="main-agent-model-accent size-4 shrink-0" aria-hidden /> : null}
                 </button>
               );

@@ -44,6 +44,8 @@ authority and source trust each turn. Preserve personal chats, stopped rounds,
 and paused or terminated identities. See docs/api/issues.md under Group chats.
 
 HOM-1710 keeps Bridge main Harness, model, effort and Fast personal to a Chat.
+HOM-411 keeps the effective Harness fixed in the composer model picker, including
+when reverting or restoring main defaults. Preserve saved billing selections.
 Only the owner with main configuration access may write the Chat revision.
 Pin each turn and preserve source-run interaction routing. Pair with CC Pocket
 `9228f165d` for fresh handoff on provider return. See `docs/agents/main-agents.md`

@@ -63,6 +63,8 @@ describe("main agent model helpers", () => {
     ];
     expect(bridgeCatalogForScope(models, scope).map((model) => model.id))
       .toEqual(["controller-host/codex/b", "controller-host/codex/a"]);
+    expect(bridgeCatalogForScope(models, { hostId: "", provider: "codex" }).map((model) => model.id))
+      .toEqual(["controller-host/codex/b", "remote-host-b/codex/a", "controller-host/codex/a"]);
   });
 
   it("uses a human catalog label as the display name", () => {

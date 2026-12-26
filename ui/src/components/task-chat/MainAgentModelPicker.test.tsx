@@ -59,8 +59,9 @@ function Harness({ mobile }: { mobile?: boolean }) {
   const { data } = useQuery({ queryKey: queryKeys.agents.list("company-1"), queryFn: async () => [serverAgent] });
   const current = data?.[0];
   return current ? <ChatModelContext.Provider value={{ key: "chat-1", save, barrier, selection: {
-    model: String(current.adapterConfig.model), provider: "codex", effort: "high", serviceTier: "standard",
-  } }}><MainAgentModelPicker agent={current} companyId="company-1" mobile={mobile} /></ChatModelContext.Provider> : null;
+    model: String(current.adapterConfig.model), provider: current.adapterConfig.provider === "claude" ? "claude" : "codex",
+    effort: "high", serviceTier: "standard",
+  } }}><MainAgentModelPicker agent={current} defaults={agent.adapterConfig} companyId="company-1" mobile={mobile} /></ChatModelContext.Provider> : null;
 }
 
 function mockSavedUpdate() {
@@ -133,20 +134,40 @@ afterEach(() => {
 });
 
 describe("MainAgentModelPicker", () => {
-  it.each([false, true])("cancels browsing and saves only the selected harness model (mobile %s)", async mobile => {
-    vi.mocked(agentsApi.adapterModels).mockResolvedValue([...catalog,
-      { id: "controller-host/claude/sonnet", label: "Claude Sonnet" }]);
+  it.each([false, true])("keeps the Chat harness and offers both Opus billing choices (mobile %s)", async mobile => {
+    const raw = "controller-host/claude/claude-opus-5-6";
+    const family = "controller-host/claude/family:opus-5.6";
+    serverAgent = { ...agent, adapterConfig: { ...agent.adapterConfig, provider: "claude", model: raw } };
+    const mixedCatalog = [...catalog,
+      { id: raw, label: "Opus 5.6（僅訂閱）", source: "Subscription", efforts: ["high"] },
+      { id: family, label: "Opus 5.6", source: "訂閱優先（Compass 備援）", efforts: ["high"] },
+    ];
+    vi.mocked(agentsApi.adapterModels).mockResolvedValue(mixedCatalog);
     await render({ mobile });
     await click(pill());
-    const claude = () => document.querySelectorAll('[aria-label="Harness"] button')[1];
-    await click(claude());
-    expect(options().map(m => m.title)).toEqual(["controller-host/claude/sonnet"]);
-    await click(document.querySelector('[aria-label="Back"]'));
+    expect(document.querySelector('[aria-label="Harness"]')).toBeNull();
+    expect(byTestId("main-agent-model-main-view")?.textContent).not.toContain("Use main defaults");
+    expect(byTestId("main-agent-model-current")?.textContent).toBe("Opus 5.6（僅訂閱）");
+    await click(byTestId("main-agent-model-current"));
+    expect(options().map(m => m.title)).toEqual([family, raw]);
+    expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(byTestId("main-agent-model-route")?.textContent).toBe("訂閱優先（Compass 備援）");
     expect(save).not.toHaveBeenCalled();
-    await click(claude());
     await click(options()[0]);
-    expect(save).toHaveBeenCalledExactlyOnceWith({ provider: "claude", model: "controller-host/claude/sonnet", effort: "", serviceTier: "standard" });
+    expect(save).toHaveBeenCalledExactlyOnceWith({ provider: "claude", model: family, effort: "high", serviceTier: "standard" });
+    expect(byTestId("main-agent-model-current")?.textContent).toContain("Compass");
+    expect(agentsApi.adapterModels).toHaveBeenCalledExactlyOnceWith("company-1", "ccpocket_bridge",
+      expect.objectContaining({ provider: "claude" }));
   });
+
+  it("restores same-harness main defaults without a harness selector", async () => {
+    await render();
+    await click(pill());
+    expect(document.querySelector('[aria-label="Harness"]')).toBeNull();
+    await click([...document.querySelectorAll("button")].find(button => button.textContent === "Use main defaults"));
+    expect(save).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
   it("uses a collapsed Codex member's capabilities and saves the same explicit selector", async () => {
     const model = "controller-host/codex/compass-6.1-sol";
     const family = {

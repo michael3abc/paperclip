@@ -92,7 +92,8 @@ export function mainAgentNativePlan(agent: Agent): MainAgentNativePlan {
  */
 export function bridgeCatalogForScope(models: readonly BridgeCatalogModel[], scope: CatalogScope) {
   const prefix = `${scope.hostId}/${scope.provider}/`;
-  return models.filter((model) => typeof model?.id === "string" && (!scope.hostId || model.id.startsWith(prefix)));
+  return models.filter((model) => typeof model?.id === "string" &&
+    (scope.hostId ? model.id.startsWith(prefix) : model.id.split("/", 3)[1] === scope.provider));
 }
 
 function isCapabilityList(value: unknown): value is string[] {
@@ -224,11 +225,17 @@ function isHumanModelLabel(label: string, modelId: string, unqualified: string):
   return label !== lower;
 }
 
+// The Bridge supplies this billing route separately from the family name.
+const SUBSCRIPTION_FIRST = "訂閱優先（Compass 備援）";
+
 export function bridgeModelDisplayName(modelId: string, catalog: readonly BridgeCatalogModel[], scope: CatalogScope): string {
   if (!modelId) return "";
   const unqualified = unqualifiedBridgeModelId(modelId, scope);
-  const label = catalog.find((model) => model.id === modelId)?.label?.trim() ?? "";
-  return isHumanModelLabel(label, modelId, unqualified) ? label : humanizeBridgeModelId(unqualified);
+  const model = catalog.find((entry) => entry.id === modelId);
+  const label = model?.label?.trim() ?? "";
+  const name = isHumanModelLabel(label, modelId, unqualified) ? label : humanizeBridgeModelId(unqualified);
+  return scope.provider === "claude" && model?.source?.trim() === SUBSCRIPTION_FIRST && !name.includes("Compass")
+    ? `${name}（Compass 備援）` : name;
 }
 
 /** The composer pill drops the redundant vendor word: "Claude Opus" -> "Opus". */
@@ -238,7 +245,7 @@ export function compactBridgeModelName(displayName: string): string {
 }
 
 const ROUTE_LABELS: Record<string, string> = { subscription: "Subscription", compass: "Compass", local: "Local" };
-const ROUTE_ORDER = ["subscription", "compass", "local"];
+const ROUTE_ORDER = [SUBSCRIPTION_FIRST.toLowerCase(), "subscription", "compass", "local"];
 
 /** The model's billing route from the catalog `source`, or Compass by its ID prefix. */
 export function bridgeModelRoute(model: BridgeCatalogModel, scope: CatalogScope): string | null {
@@ -254,7 +261,7 @@ export interface BridgeCatalogGroup {
   models: BridgeCatalogModel[];
 }
 
-/** Group by billing route (Subscription, Compass, Local, then others), keeping Bridge order within each group. */
+/** Group by billing route with subscription-first fallback above subscription only, keeping Bridge order within each group. */
 export function groupBridgeCatalog(models: readonly BridgeCatalogModel[], scope: CatalogScope): BridgeCatalogGroup[] {
   const groups = new Map<string, BridgeCatalogGroup>();
   for (const model of models) {
