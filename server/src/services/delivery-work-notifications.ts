@@ -161,6 +161,7 @@ export const DELIVERY_QUEUES = {
   remoteWorkspaceSnapshots: "remote-workspace-snapshots",
   nativeWorkspaceSyncRetention: "native-workspace-sync-retention",
   question: "question-responses",
+  groupDiscussion: "group-discussion",
   mentionSubtaskResults: "mention-subtask-results",
   pluginSchedules: "plugin-schedules",
   pluginLifecycle: "plugin-resource-lifecycle",

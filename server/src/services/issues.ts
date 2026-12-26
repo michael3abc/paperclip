@@ -12933,6 +12933,9 @@ export function issueService(db: Db) {
         }
         if (patch.status === "done" || patch.status === "cancelled") {
           await notifyDecisionTargetWork(tx, `issue:${id}`);
+          if (patch.status !== receiptExisting.status && receiptExisting.originKind === "group_turn") {
+            await notifyDeliveryWork(tx, DELIVERY_QUEUES.groupDiscussion);
+          }
           // A finished @mention subtask posts its answer back to the parent.
           if (patch.status !== receiptExisting.status && receiptExisting.originKind === MENTION_SUBTASK_ORIGIN_KIND) {
             await notifyDeliveryWork(tx, DELIVERY_QUEUES.mentionSubtaskResults);

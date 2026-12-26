@@ -135,6 +135,8 @@ import {
 import { environmentService } from "./services/environments.js";
 import { environmentRuntimeService } from "./services/environment-runtime.js";
 import { projectRoutes } from "./routes/projects.js";
+import { groupChatRoutes } from "./routes/group-chats.js";
+import { groupChatService } from "./services/group-chats.js";
 import { issueRoutes } from "./routes/issues.js";
 import { headlessIdentityRoutes } from "./routes/headless-identity.js";
 import { headlessChannelsSchemasRoutes } from "./routes/headless-channels-schemas.js";
@@ -824,6 +826,8 @@ export async function createApp(
   api.use(cloudInferenceRoutes(db, cloudTrialInferenceController));
   api.use(onboardingTelemetryRoutes());
   const headlessHeartbeat = heartbeatService(db, { pluginWorkerManager: workerManager });
+  const groupChats = groupChatService(db, headlessHeartbeat);
+  api.use(groupChatRoutes(groupChats));
   api.use(headlessIdentityRoutes(db, { deploymentMode: opts.deploymentMode }));
   api.use(headlessChannelsSchemasRoutes(db, {
     deploymentMode: opts.deploymentMode,
@@ -1480,6 +1484,7 @@ export async function createApp(
     resolveDefaultImportTransferSpoolRoot(), () => !isWarmStandby() && !isIdleTaskDrainActive());
   registerBrowserUseCleanup(deliveryWork, browserUse, () => !isIdleTaskDrainActive());
   deliveryWork.register(DELIVERY_QUEUES.claimLeaseExpiry, createClaimLeaseExpiryWorker(db).deliveryTask);
+  deliveryWork.register(DELIVERY_QUEUES.groupDiscussion, groupChats.deliveryTask);
   deliveryWork.register(DELIVERY_QUEUES.scheduledBoardPosts, createScheduledBoardPostsWorker(db).deliveryTask);
   deliveryWork.register(
     DELIVERY_QUEUES.managedChannelPools,

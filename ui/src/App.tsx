@@ -67,6 +67,7 @@ let issueDetailLoad: Promise<{ default: typeof import("./pages/IssueDetail").Iss
 const loadIssueDetail = () =>
   (issueDetailLoad ??= import("./pages/IssueDetail").then((module) => ({ default: module.IssueDetail })));
 const IssueDetail = lazy(loadIssueDetail);
+const GroupChats = lazy(() => import("./pages/GroupChats").then((module) => ({ default: module.GroupChats })));
 const AgentChat = lazy(() => import("./pages/AgentChat").then((module) => ({ default: module.AgentChat })));
 const IssueChatLongThreadPerf = lazy(() => import("./pages/IssueChatLongThreadPerf").then((module) => ({ default: module.IssueChatLongThreadPerf })));
 const loadInbox = () => import("./pages/Inbox").then((module) => ({ default: module.Inbox }));
@@ -349,6 +350,7 @@ function boardRoutes(streamlinedUiEnabled: boolean, combinedInboxTasksEnabled: b
         </>
       )}
       <Route path="chats" element={<AgentChats />} />
+      <Route path="chat-groups/:groupId?/:topicId?" element={<GroupChats />} />
       <Route path="chats/:agentRef" element={<AgentChat />} />
       <Route path="chats/:agentRef/:slot" element={<AgentChat />} />
       <Route path="issues/:issueId" element={<IssueDetail />} />
