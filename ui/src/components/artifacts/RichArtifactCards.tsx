@@ -1,3 +1,4 @@
+import { htmlPreviewHref } from "@/lib/html-preview";
 import { usePdfLink } from "@/components/PdfPreviewProvider";
 import { isPatchFile } from "@/lib/patch";
 import { PatchLines } from "@/components/PatchLines";
@@ -742,7 +743,7 @@ export function FileCard(props: FileCardProps) {
           <div className="flex flex-wrap items-center gap-2">
             {props.actions}
             {props.openUrl && (
-              <Button variant="outline" size="sm" asChild><a href={props.openUrl} target="_blank" rel="noreferrer" onClick={event => onPdfClick(event, { href: props.openUrl!, filename: props.filename, contentType: props.contentType })}>Open file<ExternalLink className="size-3" /></a></Button>
+              <Button variant="outline" size="sm" asChild><a href={htmlPreviewHref(props.openUrl, props.filename, props.contentType) ?? props.openUrl} target="_blank" rel="noreferrer" onClick={event => onPdfClick(event, { href: props.openUrl!, filename: props.filename, contentType: props.contentType })}>Open file<ExternalLink className="size-3" /></a></Button>
             )}
             {artifactUrl(props.downloadUrl) ? (
               <Button asChild size="sm" variant="outline">

@@ -1,3 +1,4 @@
+import { htmlPreviewHref } from "@/lib/html-preview";
 import { CommentNonDeliveryNotice } from "../CommentNonDeliveryNotice";
 import { UnexecutedToolCallNotice } from "../UnexecutedToolCallNotice";
 import { usePdfLink } from "@/components/PdfPreviewProvider";
@@ -425,6 +426,7 @@ function TaskChatBubbleContent({
           <AttachmentGroup data-testid="task-chat-bubble-attachments">
             {attachmentRefs.map((ref) => {
               const kind = fileKindForAttachment(ref);
+              const html = htmlPreviewHref(ref.openPath ?? ref.url, ref.name, ref.contentType);
               const KindIcon = kind.icon;
               const size = formatFileSize(ref.byteSize);
               const video = isVideoLikeOutput(ref.contentType, ref.name);
@@ -446,8 +448,8 @@ function TaskChatBubbleContent({
                     onClick={video ? () => openImage(ref.url) : undefined}
                     render={video ? <button type="button" /> :
                       <a
-                        href={safeNavigableUrl(ref.openPath ?? ref.url) ?? undefined}
-                        onClick={(event) => {
+                        href={html ?? safeNavigableUrl(ref.openPath ?? ref.url) ?? undefined}
+                        onClick={html ? undefined : (event) => {
                           if (onPdfClick(event, { href: ref.openPath ?? ref.url, filename: ref.name, contentType: ref.contentType })) return;
                           if (openText && ref.id && isTextAttachment({ contentType: ref.contentType ?? "", originalFilename: ref.name }) && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
                             event.preventDefault(); openText(ref.id, ref.name);
@@ -554,6 +556,8 @@ function TaskChatBubbleContent({
           <ArtifactRowGroup>
             {[...imageRefs, ...attachmentRefs].map((ref) => {
               const subject = subjectFromAttachmentRef(ref);
+              const html = htmlPreviewHref(ref.openPath ?? ref.url, ref.name, ref.contentType);
+              if (html) return <ArtifactRow key={ref.url} subject={subject} href={html} external style={inlineRowStyle} />;
               const picture = isImageAttachment(ref) || isVideoLikeOutput(ref.contentType, ref.name);
               const textTab = Boolean(openText && ref.id && isTextAttachment({ contentType: ref.contentType ?? "", originalFilename: ref.name }));
               if (picture) return <ArtifactRow key={ref.url} subject={subject} onClick={() => openImage(ref.url)} style={inlineRowStyle} />;

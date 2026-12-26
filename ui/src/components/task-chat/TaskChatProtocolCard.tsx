@@ -1,3 +1,4 @@
+import { htmlPreviewHref } from "@/lib/html-preview";
 import { usePdfLink } from "@/components/PdfPreviewProvider";
 import { useContext, useEffect, useMemo, useState } from "react";
 import { DelegatedDecisionStatus, DelegatedRuntimeInteractions } from "@/components/DelegatedDecisionStatus";
@@ -1094,6 +1095,7 @@ function ResourceCard({
 }) {
   const { enabled: artifactsV1 } = useArtifactsV1Enabled();
   const onPdfClick = usePdfLink();
+  const html = htmlPreviewHref(item.href ?? undefined, item.attachment?.originalFilename ?? item.title, item.attachment?.contentType);
   if (imageResourceSource(item)) {
     return <TaskChatImageGrid items={item.imageItems ?? [item]} />;
   }
@@ -1101,7 +1103,7 @@ function ResourceCard({
     // Artifacts V1 (doc/plans/2026-10-22-artifacts-mvp-v1.md): one full-width row named after the file. A
     // registered file keeps the shipped card's actions (gallery, text tab, open raw, download, CSV preview);
     // any other deliverable is a link that opens in a new tab with its state — "Unhealthy" first — beside it.
-    const href = item.href ?? undefined;
+    const href = html ?? item.href ?? undefined;
     const testId = `task-chat-resource-${item.resourceKind}`;
     if (item.resourceKind === "deliverable" && item.workProduct) {
       const workProduct = item.workProduct;
@@ -1141,7 +1143,9 @@ function ResourceCard({
   return item.href ? (
     <a
       className="block rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      href={item.href}
+      href={html ?? item.href}
+      target={html ? "_blank" : undefined}
+      rel={html ? "noreferrer" : undefined}
       onClick={event => onPdfClick(event, { href: item.href!, filename: item.attachment?.originalFilename ?? item.title, contentType: item.attachment?.contentType })}
     >
       {body}

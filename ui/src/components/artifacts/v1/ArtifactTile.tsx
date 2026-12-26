@@ -1,3 +1,4 @@
+import { htmlPreviewHref } from "@/lib/html-preview";
 import type { ReactNode } from "react";
 import type { To } from "react-router-dom";
 import { Link } from "@/lib/router";
@@ -53,6 +54,7 @@ const TILE =
  */
 export function ArtifactTile({ label, to, file, onClick, children, caption, testId }: { label: string; to?: To; file?: ArtifactFileLink | null; onClick?: () => void; children: ReactNode; caption: ReactNode; testId?: string }) {
   const onFileClick = useArtifactPreviewClick();
+  const html = file && htmlPreviewHref(file.href, file.filename, file.contentType);
   const body = (
     <>
       <div className="flex h-(--artifact-frame-h) w-full shrink-0 items-end justify-center">{children}</div>
@@ -64,13 +66,13 @@ export function ArtifactTile({ label, to, file, onClick, children, caption, test
       {file ? (
         // design-allow(card-pattern): file <a> cell, as the navigation cell below; Card renders a div and would break anchor semantics.
         <a
-          href={file.href}
+          href={html ?? file.href}
           target="_blank"
           rel="noreferrer"
           aria-label={label}
           data-testid={testId}
           className={TILE}
-          onClick={(event) => onFileClick(event, file)}
+          onClick={html ? undefined : (event) => onFileClick(event, file)}
         >
           {body}
         </a>

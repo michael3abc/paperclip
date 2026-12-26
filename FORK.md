@@ -1,5 +1,9 @@
 # Paperclip fork
 
+`michael/chat-html-new-tab-1226` follows the UI of `49c24c3b0e`.
+HTML attachments open in a sandboxed tab. Publish as a T1 UI overlay and
+retain the previous UI for rollback. See docs/agents/ui-features.md.
+
 `michael/chat-queued-output-1226` follows `9220b0606f`. Show pending assistant progress in the live transcript.
 Publish the T1 UI overlay on `michael/main` and retain the previous UI for rollback. See docs/agents/ui-features.md.
 

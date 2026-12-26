@@ -1,3 +1,4 @@
+import { htmlPreviewHref } from "@/lib/html-preview";
 import { type SyntheticEvent, useEffect, useRef, useState } from "react";
 import { Download, ExternalLink, MessageSquare, Paperclip, Play } from "lucide-react";
 import type { CompanyArtifact } from "@/api/artifacts";
@@ -250,6 +251,7 @@ const CARD_CLASS = "group flex flex-col overflow-hidden rounded-lg border border
 export function ArtifactCard({ artifact }: ArtifactCardProps) {
   const file = artifactFileLink(artifact);
   const onFileClick = useArtifactPreviewClick();
+  const html = file && htmlPreviewHref(file.href, file.filename, file.contentType);
   const body = (
     <>
       <ArtifactPreview artifact={artifact} />
@@ -268,7 +270,7 @@ export function ArtifactCard({ artifact }: ArtifactCardProps) {
                 <MessageSquare className="h-3.5 w-3.5" />
               </SecondaryAction>
             ) : artifact.openPath ? (
-              <SecondaryAction href={artifact.openPath} title="Open file in new tab">
+              <SecondaryAction href={html ?? artifact.openPath} title="Open file in new tab">
                 <ExternalLink className="h-3.5 w-3.5" />
               </SecondaryAction>
             ) : null}
@@ -296,13 +298,13 @@ export function ArtifactCard({ artifact }: ArtifactCardProps) {
     return (
       // design-allow(card-pattern): file <a> card, as the navigation <Link> card below; Card renders a div and would break anchor semantics.
       <a
-        href={file.href}
+        href={html ?? file.href}
         target="_blank"
         rel="noreferrer"
         data-testid="artifact-card"
         data-media-kind={artifact.mediaKind}
         className={CARD_CLASS}
-        onClick={(event) => onFileClick(event, file)}
+        onClick={html ? undefined : (event) => onFileClick(event, file)}
       >
         {body}
       </a>

@@ -1,3 +1,5 @@
+import { mediaLinkPath } from "@/lib/artifact-file-link";
+import { htmlPreviewHref, htmlResponseName } from "@/lib/html-preview";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { Download, ExternalLink, FileText, MessageSquare } from "lucide-react";
@@ -71,23 +73,13 @@ export function useArtifactPreviewClick() {
   }, [open, onPdfClick]);
 }
 
-const CONTENT_ROUTE = /^\/api\/(attachments|assets)\/[a-zA-Z0-9-]+\/content$/;
-
-/** Same-origin authenticated attachment/asset content path, or null for any other link. */
-export function mediaLinkPath(href: string, origin = typeof window === "undefined" ? null : window.location.origin): string | null {
-  if (!origin || /[\u0000-\u0020\\]/.test(href)) return null;
-  try {
-    const url = new URL(href, origin);
-    if (url.origin !== origin || url.username || url.password || url.search || url.hash || !CONTENT_ROUTE.test(url.pathname)) return null;
-    return url.pathname;
-  } catch { return null; }
-}
-
 /** Read only the response headers; the body is cancelled without being consumed. */
 async function sniffContentType(path: string): Promise<string | null> {
   const response = await fetch(path, { credentials: "same-origin", redirect: "error" });
   try {
-    return response.status === 200 ? response.headers.get("content-type") : null;
+    if (response.status !== 200) return null;
+    if (htmlResponseName(response.headers)) return "text/html";
+    return response.headers.get("content-type");
   } finally {
     await response.body?.cancel().catch(() => undefined);
   }
@@ -95,7 +87,7 @@ async function sniffContentType(path: string): Promise<string | null> {
 
 /**
  * Click handler for a Markdown link to an attachment: a plain click on an image,
- * video or audio file opens the preview window. Every other type, a failed
+ * video or audio file opens the preview window. HTML opens a new tab. Other types, a failed
  * lookup and modifier clicks keep the link's native behaviour.
  */
 export function useMediaLinkClick() {
@@ -108,7 +100,7 @@ export function useMediaLinkClick() {
     const native = () => { window.location.assign(path); };
     void sniffContentType(path).then((contentType) => {
       const preview = { href: path, filename: input.filename, contentType };
-      if (previewKind(preview) === "other") native();
+      if (!htmlPreviewHref(path, input.filename, contentType) && previewKind(preview) === "other") native();
       else open(preview);
     }, native);
   }, [open]);
@@ -172,6 +164,20 @@ export function ArtifactPreviewProvider({ children }: { children: ReactNode }) {
   }, [location.key]);
   useEffect(() => { setPreview(null); }, [location.key]);
   const input = preview?.locationKey === location.key ? preview.input : null;
+  // Known HTML links use native anchors. A label-only link needs the header
+  // lookup first. If the browser blocks the late popup, keep a real link.
+  const html = input && !preview?.loading && !preview?.error
+    ? htmlPreviewHref(input.href, input.filename, input.contentType) : null;
+  const attempted = useRef<ArtifactPreviewInput | null>(null);
+  useEffect(() => {
+    if (!html || !input || attempted.current === input) return;
+    attempted.current = input;
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) return;
+    tab.opener = null;
+    tab.location.replace(html);
+    setPreview(null);
+  }, [html, input]);
   return (
     <ArtifactPreviewContext.Provider value={open}>
       {children}
@@ -192,7 +198,7 @@ export function ArtifactPreviewProvider({ children }: { children: ReactNode }) {
             {input ? (
               <>
                 <Button asChild variant="ghost" size="icon-sm">
-                  <a href={input.href} target="_blank" rel="noreferrer" aria-label="Open in new tab" title="Open in new tab"><ExternalLink aria-hidden /></a>
+                  <a href={html ?? input.href} target="_blank" rel="noreferrer" aria-label="Open in new tab" title="Open in new tab"><ExternalLink aria-hidden /></a>
                 </Button>
                 <Button asChild variant="ghost" size="icon-sm">
                   <a href={input.downloadHref ?? input.href} download={input.filename} aria-label="Download" title="Download"><Download aria-hidden /></a>
@@ -203,6 +209,7 @@ export function ArtifactPreviewProvider({ children }: { children: ReactNode }) {
           <div className="min-h-0 overflow-auto">
             {preview?.loading ? <p className="p-4 text-sm" role="status">Loading preview…</p>
               : preview?.error ? <p className="p-4 text-sm" role="alert">{preview.error}</p>
+              : html ? <a href={html} target="_blank" rel="noopener noreferrer" className="underline">Open HTML in a new tab</a>
               : input ? <PreviewBody key={input.href} input={input} /> : null}
           </div>
         </DialogContent>

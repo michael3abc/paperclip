@@ -348,6 +348,21 @@ Effort and tier edits keep the saved ID. The family remains a separate choice an
 when selected. Older catalogs without valid member data keep the existing unavailable-model warning.
 
 
+## HTML attachment tabs
+
+Open an HTML attachment or asset from a Chat message, task output or artifact
+to see it in a new tab. The original tab stays in place. Download still saves
+the original file. Explicit download URLs and external links are unchanged.
+
+For named HTML files, link directly to the preview page. For an untyped link
+with a descriptive label, use the file response headers. If the browser blocks
+the new tab after this lookup, show a link to open the preview manually.
+The preview accepts only local attachment and asset IDs. It fetches the file
+with the current user's access, rejects redirects and non-file responses, and
+limits decoded UTF-8 input to 32 MiB. Keep the existing sandbox and its content
+security policy. Self-contained reports can run inline scripts. External
+resources, parent-page access and access to Paperclip storage remain blocked.
+
 ## Artifacts V1 audio and untyped file rows
 
 Chat bubbles and `ArtifactFileRow` use `ArtifactPreviewProvider` for `audio/*`
@@ -359,7 +374,7 @@ For an untyped/generic file without a recognized media filename, only same-origi
 `/api/attachments|assets/<id>/content` links are sniffed. Open the preview window
 synchronously, then read response headers with same-origin credentials and reject
 redirects; cancel the body without consuming it. Images, video, audio and PDF use
-the existing preview bodies. Other types show the existing Download screen,
+the existing preview bodies. HTML opens as described above. Other types show the Download screen,
 avoiding popup blocking after an asynchronous lookup. Lookup failures show an
 error with the original/download links still available. Late responses cannot
 reopen dismissed, replaced or navigated previews. Row labels are not rehydrated

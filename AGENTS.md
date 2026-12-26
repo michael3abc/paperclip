@@ -1,5 +1,9 @@
 # AGENTS.md
 
+HTML attachment and asset opens use a separate preview tab. Keep the raw
+response as a download and render only through the opaque HTML sandbox.
+Preserve explicit downloads. See docs/agents/ui-features.md.
+
 For Bridge dispatch, record only step names, outcomes and durations in the
 preparation fields of the existing invocation event. Never cache secrets or
 share an issue read across viewers. Keep both historical redaction bindings
