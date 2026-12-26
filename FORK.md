@@ -2,8 +2,8 @@
 
 `michael/orbit-single-panel-1226` follows the Orbit UI of `d98eefdd57`.
 Recent tasks follow the chat agent in the resizable Tasks tab. The avatar
-shows thinking activity. This change awaits release authorization. Use a T1 UI
-overlay and retain the previous UI for rollback. See docs/agents/ui-features.md.
+shows thinking activity. The owner authorized a T1 UI
+overlay in HOM-265. Retain the previous UI for rollback. See docs/agents/ui-features.md.
 
 `michael/chat-slash-enter-1226` follows the UI of `459292a105`. Enter accepts
 the highlighted Agent Chat slash command. Publish the T1 UI overlay and keep
