@@ -1,5 +1,9 @@
 # Paperclip fork
 
+`michael/orbit-accent-1226` adds accent controls to the wallpaper dialog and
+Orbit glass to document and attachment rows. Publish as a T1 UI overlay and
+retain the previous UI for rollback.
+
 `michael/orbit-surfaces-1226` extends Orbit glass to workspace dropdowns and
 agent detail tiles. Publish as a T1 UI overlay and retain the previous UI.
 

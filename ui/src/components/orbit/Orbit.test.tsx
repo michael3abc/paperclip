@@ -80,6 +80,8 @@ describe("Orbit account and native routes", () => {
     act(() => root.unmount());
     client.clear();
     div.remove();
+    localStorage.removeItem("paperclip.orbit.v1.user-1");
+    localStorage.removeItem("paperclip.orbit.v1.user-2");
   });
   function render(represented?: ReadonlySet<string>, agentId = "alpha") {
     act(() =>
@@ -99,6 +101,59 @@ describe("Orbit account and native routes", () => {
       ),
     );
   }
+  it("keeps the wallpaper when setting an accent and isolates portal colors by account", () => {
+    const key = "paperclip.orbit.v1.user-1";
+    const previous = { wallpaper: "mist", shade: 39, blur: 12 };
+    localStorage.setItem(key, JSON.stringify(previous));
+    const html = document.documentElement;
+    render();
+    expect(div.dataset.wallpaper).toBe("mist");
+    expect(html.dataset.orbitTone).toBe("lavender");
+    act(() => div.querySelector<HTMLButtonElement>('[aria-label="更換背景"]')!.click());
+    const mint = document.querySelector<HTMLButtonElement>('.orbit-settings button[data-orbit-tone="mint"]')!;
+    act(() => mint.click());
+    expect(mint.getAttribute("aria-pressed")).toBe("true");
+    expect(html.dataset.orbitTone).toBe("mint");
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ ...previous, accent: "mint" });
+    state.current = false;
+    render();
+    expect(html.dataset.orbitTone).toBeUndefined();
+    expect(html.style.getPropertyValue("--orbit-glass-blur")).toBe("");
+    state.userId = "user-2";
+    state.current = true;
+    render();
+    expect(html.dataset.orbitTone).toBe("lavender");
+    state.userId = "user-1";
+    render();
+    expect(html.dataset.orbitTone).toBe("mint");
+    expect(html.style.getPropertyValue("--orbit-glass-blur")).toBe("12px");
+  });
+
+  it("rejects invalid stored colors and resets a custom accent with the background", () => {
+    const key = "paperclip.orbit.v1.user-1";
+    localStorage.setItem(key, JSON.stringify({ wallpaper: "plain", shade: 41, blur: 9, accent: "url(bad)" }));
+    render();
+    const html = document.documentElement;
+    expect(div.dataset.wallpaper).toBe("plain");
+    expect(html.dataset.orbitTone).toBe("lavender");
+    act(() => div.querySelector<HTMLButtonElement>('[aria-label="更換背景"]')!.click());
+    const color = document.querySelector<HTMLInputElement>('.orbit-settings input[type="color"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(color, "#143d65");
+      color.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(html.style.getPropertyValue("--orbit-custom")).toBe("#143d65");
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+      wallpaper: "plain", shade: 41, blur: 9, accent: "#143d65",
+    });
+    const reset = [...document.querySelectorAll<HTMLButtonElement>(".orbit-settings button")]
+      .find(button => button.textContent === "還原預設")!;
+    act(() => reset.click());
+    expect(html.style.getPropertyValue("--orbit-custom")).toBe("");
+    expect(html.dataset.orbitTone).toBe("lavender");
+    expect(div.dataset.wallpaper).toBe("orbit");
+  });
+
   it("requests only scoped rows, keeps the full subject and uses the existing new-task dialog", async () => {
     render();
     await vi.waitFor(() => expect(div.querySelector(".orbit-item")).not.toBeNull());

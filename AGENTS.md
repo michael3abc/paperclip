@@ -1,6 +1,8 @@
 # AGENTS.md
 
 Keep Orbit in the dark workspace and leave the user's theme choice intact.
+Keep wallpaper and accent preferences together per account. Clear portal styles
+when the workspace unmounts or its account changes.
 Use the native Tasks tab for Orbit. Scope recent tasks to the account, company
 and active conversation agent. Keep TODO and actions with their conversation.
 Use the agent avatar for the welcome and thinking states. See docs/agents/ui-features.md.

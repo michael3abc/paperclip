@@ -41,3 +41,22 @@ it("applies glass to agent tiles and portalled menus only in the dark Orbit work
   shell.removeAttribute("data-orbit");
   for (const el of surfaces) expect(glass(el)).toBe("none");
 });
+
+it("frosts only document and attachment rows in the dark workspace and its mobile sheet", () => {
+  document.body.innerHTML = `
+    <main class="paperclip-app-shell" data-orbit>
+      <a data-artifact-row><span>todo.md</span></a>
+    </main>
+    <aside class="mobile-task-side-panel" data-orbit-sheet>
+      <a data-artifact-row><img alt="thumbnail" /></a>
+    </aside>
+    <section data-artifact-row></section>`;
+  const glass = (el: Element) => getComputedStyle(el).getPropertyValue("backdrop-filter");
+  for (const row of document.querySelectorAll("[data-artifact-row]")) expect(glass(row)).toBe("none");
+  document.documentElement.classList.add("dark");
+  for (const row of document.querySelectorAll("a")) {
+    expect(glass(row)).toContain("blur(");
+    expect(getComputedStyle(row).getPropertyValue("--artifact-row-hover")).toContain("--orbit-accent");
+  }
+  for (const el of document.querySelectorAll("img, span, section")) expect(glass(el)).toBe("none");
+});

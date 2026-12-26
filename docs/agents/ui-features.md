@@ -24,7 +24,12 @@ Short subjects leave stored titles intact. The full list uses the same agent
 filter. The new-task dialog starts with the active agent selected.
 
 The picture button on the top bar controls the Orbit, mist and plain backgrounds,
-dimming and glass blur. Browser preferences are scoped to the signed-in user.
+dimming, glass blur and the accent color. Select one of five swatches or use
+the color picker. The accent tints glass edges, menus, document and attachment
+rows, selected items, the send button and the thinking ring. Dark custom colors
+are lightened for controls. Browser preferences are scoped to the signed-in
+user. Existing settings without a valid accent keep their wallpaper, dimming
+and blur and use lavender. Reset restores all four defaults.
 A custom raster image stays in memory for this workspace session. Changing
 accounts invalidates the displayed task list and removes custom images.
 

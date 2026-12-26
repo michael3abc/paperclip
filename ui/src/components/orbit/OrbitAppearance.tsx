@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
   Dialog,
   DialogContent,
@@ -6,11 +6,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Check, Pipette } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 const presets = { orbit: "星環", mist: "暮藍", plain: "夜幕" };
-type Paper = { wallpaper: keyof typeof presets | "custom"; shade: number; blur: number };
-const initial: Paper = { wallpaper: "orbit", shade: 26, blur: 14 };
+const accents = { lavender: "薰衣紫", sky: "晴空藍", mint: "薄荷綠", amber: "琥珀橙", rose: "玫瑰粉" };
+type Accent = keyof typeof accents | `#${string}`;
+type Paper = { wallpaper: keyof typeof presets; shade: number; blur: number; accent: Accent };
+const initial: Paper = { wallpaper: "orbit", shade: 26, blur: 14, accent: "lavender" };
+
+function isCustomColor(value: unknown): value is `#${string}` {
+  return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+}
+
+function isAccent(value: unknown): value is Accent {
+  return typeof value === "string" && (Object.hasOwn(accents, value) || isCustomColor(value));
+}
 
 function readPaper(key: string): Paper {
   try {
@@ -25,8 +36,13 @@ function readPaper(key: string): Paper {
       Number.isInteger(value.blur) &&
       value.blur >= 0 &&
       value.blur <= 32
-    )
-      return value;
+    ) {
+      const { wallpaper, shade, blur, accent } = value;
+      return {
+        wallpaper, shade, blur,
+        accent: isAccent(accent) ? accent : initial.accent,
+      };
+    }
   } catch {
     /* Storage may be unavailable in a private window. */
   }
@@ -51,34 +67,60 @@ export function OrbitAppearance({ userId, open, onOpenChange, trigger }: {
     },
     [],
   );
-  useEffect(() => {
+  // The menu and settings dialog are portals. Share only Orbit preferences
+  // with them, and remove the account's values before the next paint.
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const accent = paper.accent;
+    if (isCustomColor(accent)) {
+      root.dataset.orbitTone = "custom";
+      root.style.setProperty("--orbit-custom", accent);
+    } else {
+      root.dataset.orbitTone = accent;
+    }
+    return () => {
+      delete root.dataset.orbitTone;
+      root.style.removeProperty("--orbit-custom");
+    };
+  }, [paper.accent]);
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty("--orbit-glass-blur", paper.blur + "px");
+    return () => { root.style.removeProperty("--orbit-glass-blur"); };
+  }, [paper.blur]);
+  useLayoutEffect(() => {
     const shell = anchor.current?.closest<HTMLElement>("[data-orbit]");
     if (!shell) return;
-    const url = custom && paper.wallpaper === "custom" ? URL.createObjectURL(custom) : null;
-    shell.dataset.wallpaper = paper.wallpaper;
-    if (url) shell.style.setProperty("--orbit-picture", "url(" + url + ")");
     shell.style.setProperty("--orbit-shade", String(paper.shade / 100));
-    shell.style.setProperty("--orbit-blur", paper.blur + "px");
+    return () => { shell.style.removeProperty("--orbit-shade"); };
+  }, [paper.shade]);
+  // Keep one object URL per image, including while the color picker is open.
+  useLayoutEffect(() => {
+    const shell = anchor.current?.closest<HTMLElement>("[data-orbit]");
+    if (!shell) return;
+    const url = custom ? URL.createObjectURL(custom) : null;
+    shell.dataset.wallpaper = custom ? "custom" : paper.wallpaper;
+    if (url) shell.style.setProperty("--orbit-picture", "url(" + url + ")");
     return () => {
       if (url) URL.revokeObjectURL(url);
       delete shell.dataset.wallpaper;
-      for (const field of ["--orbit-picture", "--orbit-shade", "--orbit-blur"])
-        shell.style.removeProperty(field);
+      shell.style.removeProperty("--orbit-picture");
     };
-  }, [paper, custom]);
+  }, [paper.wallpaper, custom]);
 
   function apply(next: Paper) {
-    selection.current++;
     setPaper(next);
     setError("");
-    if (next.wallpaper !== "custom") {
-      setCustom(undefined);
-      try {
-        localStorage.setItem(key, JSON.stringify(next));
-      } catch {
-        setError("瀏覽器無法儲存設定，本次仍可使用。");
-      }
+    try {
+      localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+      setError("瀏覽器無法儲存設定，本次仍可使用。");
     }
+  }
+  function choosePreset(next: Paper) {
+    selection.current++;
+    setCustom(undefined);
+    apply(next);
   }
   async function select(file: File) {
     const id = ++selection.current;
@@ -97,7 +139,7 @@ export function OrbitAppearance({ userId, open, onOpenChange, trigger }: {
         return;
       }
       setCustom(file);
-      apply({ ...paper, wallpaper: "custom" });
+      setError("");
     } catch {
       if (id === selection.current) setError("無法讀取這張圖片，請重新選擇。");
     } finally {
@@ -115,7 +157,7 @@ export function OrbitAppearance({ userId, open, onOpenChange, trigger }: {
         <DialogHeader>
           <DialogTitle>更換背景</DialogTitle>
           <DialogDescription>
-            預設背景會儲存在這台裝置。自己的圖片只在這次瀏覽使用，不會上傳。
+            背景與輔色會記在這台裝置。自己的圖片只在本次瀏覽使用。
           </DialogDescription>
         </DialogHeader>
         <div className="orbit-options">
@@ -124,8 +166,8 @@ export function OrbitAppearance({ userId, open, onOpenChange, trigger }: {
               type="button"
               data-wallpaper={id}
               key={id}
-              aria-pressed={paper.wallpaper === id}
-              onClick={() => apply({ ...paper, wallpaper: id })}
+              aria-pressed={!custom && paper.wallpaper === id}
+              onClick={() => choosePreset({ ...paper, wallpaper: id })}
             >
               {presets[id]}
             </button>
@@ -143,6 +185,43 @@ export function OrbitAppearance({ userId, open, onOpenChange, trigger }: {
             }}
           />
         </label>
+        <fieldset className="orbit-palette">
+          <legend>
+            輔色 <span>{isCustomColor(paper.accent) ? paper.accent.toUpperCase() : accents[paper.accent]}</span>
+          </legend>
+          <div className="orbit-swatches">
+            {(Object.keys(accents) as (keyof typeof accents)[]).map(tone => (
+              <button
+                key={tone}
+                type="button"
+                data-orbit-tone={tone}
+                title={accents[tone]}
+                aria-label={accents[tone]}
+                aria-pressed={paper.accent === tone}
+                onClick={() => apply({ ...paper, accent: tone })}
+              >
+                {paper.accent === tone && <Check aria-hidden />}
+              </button>
+            ))}
+            <label className="orbit-custom-color" title="自訂輔色" data-selected={isCustomColor(paper.accent)}>
+              <Pipette aria-hidden />
+              <input
+                type="color"
+                aria-label="自訂輔色"
+                defaultValue={isCustomColor(paper.accent) ? paper.accent : undefined}
+                onClick={event => {
+                  const color = getComputedStyle(document.documentElement).getPropertyValue("--orbit-accent")
+                    .trim().replace(/^#([a-f0-9])([a-f0-9])([a-f0-9])$/i, "#$1$1$2$2$3$3");
+                  if (isCustomColor(color)) event.currentTarget.value = color;
+                }}
+                onChange={event => {
+                  const accent = event.currentTarget.value;
+                  if (isCustomColor(accent)) apply({ ...paper, accent });
+                }}
+              />
+            </label>
+          </div>
+        </fieldset>
         <label>
           背景壓暗 {paper.shade}%
           <input
@@ -164,7 +243,7 @@ export function OrbitAppearance({ userId, open, onOpenChange, trigger }: {
           />
         </label>
         {error && <p role="alert">{error}</p>}
-        <Button variant="outline" onClick={() => apply(initial)}>
+        <Button variant="outline" onClick={() => choosePreset(initial)}>
           還原預設
         </Button>
       </DialogContent>

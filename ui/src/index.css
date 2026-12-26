@@ -6210,6 +6210,30 @@ SOFTWARE.
 
 */
 
+/* The root and the preset swatches use the same colors. A custom color
+   tints the glass directly. Keep controls legible even with very dark ink. */
+:where(html.dark), [data-orbit-tone="lavender"] { --orbit-accent: #d1baff; }
+[data-orbit-tone="sky"] { --orbit-accent: #88ccff; }
+[data-orbit-tone="mint"] { --orbit-accent: #74e4c0; }
+[data-orbit-tone="amber"] { --orbit-accent: #ffbd80; }
+[data-orbit-tone="rose"] { --orbit-accent: #ff9cbb; }
+html[data-orbit-tone="custom"] {
+  --orbit-accent: var(--orbit-custom);
+  --orbit-emphasis: color-mix(in srgb, var(--orbit-accent) 50%, white);
+}
+@supports (color: oklch(from red l c h)) {
+  html[data-orbit-tone="custom"] {
+    --orbit-emphasis: oklch(from var(--orbit-accent) max(0.8, l) c h);
+  }
+}
+:where(html.dark) {
+  --orbit-emphasis: var(--orbit-accent);
+  --orbit-highlight: color-mix(in srgb, var(--orbit-emphasis) 16%, transparent);
+  --orbit-soft: color-mix(in srgb, var(--orbit-emphasis) 10%, transparent);
+  --orbit-sheen: linear-gradient(138deg, var(--orbit-soft), #f2eaff03 42%, color-mix(in srgb, var(--orbit-accent) 5%, transparent));
+  --orbit-stroke: color-mix(in srgb, var(--orbit-emphasis) 23%, transparent);
+}
+
 /* Dropdowns render in a portal next to the workspace. Share only the palette
    and glass tokens while the dark Orbit shell is mounted. */
 .dark .paperclip-app-shell[data-orbit],
@@ -6221,11 +6245,9 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
   --accent: #292d43;
   --accent-foreground: var(--foreground);
   --orbit-line: #b5b9e61f;
-  --orbit-lavender: #d1baff;
-  --orbit-sheen: linear-gradient(138deg, #fff1, #f2eaff03 37%, #bab3ea08);
   --orbit-glass: var(--orbit-sheen), #0c0f1fb3;
-  --orbit-blur: 14px;
-  --orbit-edge: 1px solid #d9d2ff32;
+  --orbit-blur: var(--orbit-glass-blur, 14px);
+  --orbit-edge: 1px solid var(--orbit-stroke);
   --orbit-shadow: 0 15px 50px -12px #03020c77, inset 0 1px #ffffff0f, inset 0 -1px #ffffff08;
 }
 html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"]) {
@@ -6233,7 +6255,7 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
   --flyout-foreground: var(--foreground);
   --flyout-item-foreground: #c6cadf;
   --flyout-border: var(--border);
-  --flyout-highlight: #b9a0ff29;
+  --flyout-highlight: var(--orbit-highlight);
   background: var(--orbit-sheen), #101428db;
   border: var(--orbit-edge);
   box-shadow: var(--orbit-shadow);
@@ -6243,15 +6265,15 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
   --card: #171b2d;
   --card-foreground: var(--foreground);
   --sidebar: #111527;
-  --sidebar-accent: #b9a0ff24;
-  --sidebar-accent-foreground: #e2d5ff;
+  --sidebar-accent: var(--orbit-highlight);
+  --sidebar-accent-foreground: color-mix(in srgb, var(--orbit-emphasis) 72%, white);
   --muted: #20253a;
   --streamlined-task-detail-bg: transparent;
   --side-panel-bg: var(--card);
   --agent-detail-tile: #171d359c;
-  --agent-detail-tile-hover: #303556c9;
-  --agent-detail-tile-chip: #b9aaff24;
-  --agent-identity-chip-hover: #b9aaff40;
+  --agent-detail-tile-hover: color-mix(in srgb, var(--orbit-accent) 13%, #1b223ccc);
+  --agent-detail-tile-chip: var(--orbit-highlight);
+  --agent-identity-chip-hover: var(--orbit-stroke);
   --agent-detail-tile-input: #0c10218c;
   --orbit-radius: 1.25rem;
   --orbit-gap: clamp(0.75rem, 1.4vw, 1.25rem);
@@ -6272,6 +6294,18 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
 /* Preserve borders that convey selection, including the trust preset. */
 .dark [data-orbit] [class~="bg-(--agent-detail-tile)"]:not(.border) {
   border: var(--orbit-edge);
+}
+/* Documents and attachments use the same row in the thread and inspector.
+   An inset edge keeps row measurements and thumbnail geometry unchanged. */
+.dark [data-orbit] [data-artifact-row],
+.dark .mobile-task-side-panel[data-orbit-sheet] [data-artifact-row] {
+  --artifact-row: #161d34ad;
+  --artifact-row-hover: color-mix(in srgb, var(--orbit-accent) 13%, #1b223cd9);
+  --artifact-row-radius: var(--radius-lg);
+  --ring: var(--orbit-emphasis);
+  background-image: var(--orbit-sheen);
+  box-shadow: inset 0 0 0 1px var(--orbit-stroke);
+  backdrop-filter: blur(var(--orbit-glass-blur, 14px)) saturate(130%);
 }
 /* Ship one copy with the stylesheet. The external entry can deny the standalone JPEG.
    Keep the data URL on the surfaces that paint it, outside the inherited workspace tokens. */
@@ -6324,7 +6358,7 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
 }
 [data-orbit] .sidebar-shell-panel :is([aria-current="page"], .design-sidebar-item[data-active="true"]) {
   background: var(--sidebar-accent);
-  box-shadow: inset 0 0 0 1px #d9d2ff24;
+  box-shadow: inset 0 0 0 1px var(--orbit-stroke);
   color: var(--sidebar-accent-foreground);
 }
 [data-orbit] .sidebar-shell-panel [data-sidebar-account] {
@@ -6348,7 +6382,7 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
   border-color: var(--orbit-line);
 }
 [data-orbit] [data-testid="task-chat-composer-send"] {
-  background: var(--orbit-lavender);
+  background: var(--orbit-emphasis);
   color: var(--background);
 }
 .orbit-tasks,
@@ -6375,10 +6409,10 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
 .orbit-tasks :is(a, button):hover,
 .orbit-shortcuts a:hover {
   color: white;
-  background-color: #c3b2ff18;
+  background-color: var(--orbit-soft);
 }
 .orbit-tasks :is(a, button):focus-visible {
-  outline: 2px solid var(--orbit-lavender);
+  outline: 2px solid var(--orbit-emphasis);
   outline-offset: -2px;
 }
 .orbit-tools,
@@ -6393,7 +6427,7 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
 }
 .orbit-tools > span {
   border-radius: 0.33rem;
-  background: #c1a8ff18;
+  background: var(--orbit-soft);
   color: #b9bfda;
   padding: 0 0.4rem;
   font-size: var(--text-xs);
@@ -6481,7 +6515,6 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
 }
 .dark .mobile-task-side-panel:has([data-orbit-tasks]) {
   --orbit-line: var(--border);
-  --orbit-lavender: #d1baff;
   background: linear-gradient(135deg, #171b2ded, #0b0e1bf5);
   backdrop-filter: blur(18px);
 }
@@ -6540,7 +6573,7 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
 }
 .paperclip-app-shell[data-orbit] .paperclip-task-chat-composer {
   background-color: #15182abe;
-  border: 1px solid #e1daff3b;
+  border: var(--orbit-edge);
 }
 [data-orbit] [data-testid="task-chat-thread"]:has(.orbit-welcome) .task-chat-composer-dock {
   position: relative;
@@ -6597,9 +6630,9 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
   position: absolute;
   inset: -0.2rem;
   border-radius: inherit;
-  border: 2px solid color-mix(in srgb, var(--orbit-lavender) 25%, transparent);
-  border-top-color: var(--orbit-lavender);
-  border-right-color: var(--orbit-lavender);
+  border: 2px solid color-mix(in srgb, var(--orbit-emphasis) 25%, transparent);
+  border-top-color: var(--orbit-emphasis);
+  border-right-color: var(--orbit-emphasis);
 }
 @media (prefers-reduced-motion: no-preference) {
   [data-orbit] .orbit-thinking::after {
@@ -6679,9 +6712,13 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
 }
 
 .orbit-settings[data-slot="dialog-content"] {
-  background: #111528;
+  max-height: calc(100dvh - var(--sz-calc-26) - max(1rem, env(safe-area-inset-bottom)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--orbit-sheen), #101428f2;
+  backdrop-filter: blur(var(--orbit-glass-blur, 14px));
   color: #ecedff;
-  border-color: #424563;
+  border-color: var(--orbit-stroke);
   border-radius: 1.3rem;
 }
 .orbit-options {
@@ -6699,7 +6736,7 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
   padding: 2.25rem 0.4rem 0.55rem;
 }
 .orbit-options button[aria-pressed="true"] {
-  outline: 2px solid #cdb0ff;
+  outline: 2px solid var(--orbit-emphasis);
 }
 .orbit-settings label {
   display: grid;
@@ -6710,10 +6747,68 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
 .orbit-settings input {
   width: 100%;
   min-width: 0;
-  accent-color: #c7b1ff;
+  accent-color: var(--orbit-emphasis);
 }
 .orbit-settings input::file-selector-button {
   margin-right: 0.8rem;
-  color: #cfbfff;
+  color: var(--orbit-emphasis);
   cursor: pointer;
+}
+.orbit-palette legend {
+  font-size: var(--text-sm);
+  margin-bottom: 0.5rem;
+}
+.orbit-palette legend span {
+  margin-inline-start: 0.4rem;
+  color: var(--orbit-emphasis);
+  font-size: var(--text-xs);
+}
+.orbit-swatches {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  align-items: center;
+  justify-items: center;
+}
+.orbit-swatches button,
+.orbit-swatches .orbit-custom-color {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(100%, 2.75rem);
+  aspect-ratio: 1;
+  color: #0c1021;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.orbit-swatches :is(button, label)::before {
+  content: "";
+  position: absolute;
+  inset: 12%;
+  border-radius: inherit;
+  background: var(--orbit-accent);
+}
+.orbit-swatches :is([aria-pressed="true"], [data-selected="true"])::before {
+  outline: 2px solid var(--orbit-emphasis);
+  outline-offset: 2px;
+}
+.orbit-swatches svg {
+  position: relative;
+  width: 1.1rem;
+  height: 1.1rem;
+  stroke-width: 2.5;
+}
+.orbit-swatches .orbit-custom-color::before {
+  background: conic-gradient(#ffa9bd, #ffda9e, #83e9be, #84cdff, #c1a5ff, #ffa9bd);
+}
+.orbit-swatches input[type="color"] {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.orbit-swatches :is(button:focus-visible, label:has(:focus-visible)),
+.orbit-options button:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 2px;
 }
