@@ -9,6 +9,8 @@ Use the agent avatar for the welcome and thinking states. See docs/agents/ui-fea
 
 Use owner-scoped snapshots for Codex Goal reports between Chat turns.
 Keep them in the transcript, separate from queued delivery and saved comments.
+Only mark a native Goal working while the matching session is running. Keep
+pending requests first and cache only the activity state for sidebar use.
 
 In Agent Chat, let Enter accept the highlighted slash command before sending.
 Keep composition, line breaks and explicit send shortcuts independent.

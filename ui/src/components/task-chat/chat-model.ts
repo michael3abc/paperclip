@@ -3,12 +3,14 @@ import { createContext, useContext, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Agent, Issue } from "@paperclipai/shared";
 import { agentChatsApi, type ChatModel, type ChatSelection } from "@/api/agentChats";
+import { nativeGoalActivity, nativeGoalKey, type GoalSnapshot } from "@/lib/native-goal-activity";
 import { queryKeys } from "@/lib/queryKeys";
 
 export interface ChatModelControl {
   key: string;
   generation?: number;
   selection: ChatSelection | null;
+  publishGoal?: (snapshot: GoalSnapshot | null, model: string) => void;
   save: (next: ChatSelection | null) => Promise<void>;
   barrier: { flush?: () => void; pending?: Promise<void> };
 }
@@ -46,6 +48,14 @@ export function useChatModel(companyId: string | null, userId: string | null, ag
   let expectedRevision = chatModelOf(issue)?.revision ?? null;
   const control: ChatModelControl = {
     key, generation: issue?.conversationSessionGeneration, selection, barrier: session.barrier,
+    publishGoal(snapshot, model) {
+      if (!issue || !userId || !isCurrentScope() || issue.companyId !== companyId ||
+        issue.conversationUserId !== userId || issue.conversationAgentId !== agentId || model.split("/")[1] !== "codex") return;
+      const queryKey = nativeGoalKey(issue, model);
+      // A slow background read must not turn a paused or cleared Goal blue again.
+      void client.cancelQueries({ queryKey, exact: true });
+      client.setQueryData(queryKey, nativeGoalActivity(snapshot, model));
+    },
     async save(next) {
       if (!companyId || !agentId || !isCurrentScope()) throw new Error("Missing Chat identity");
       if (!issue) {

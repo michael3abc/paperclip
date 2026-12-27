@@ -1,5 +1,8 @@
 # Paperclip fork
 
+`michael/hom265-goal-working` shows running native Codex Goals in the agent
+sidebar across Chat switches. Publish the T1 overlay and retain the prior UI.
+
 `michael/hom265-goal-reports` shows native Goal reports between Chat turns.
 Pair the UI overlay with the CC Pocket central adapter. Keep both prior releases.
 

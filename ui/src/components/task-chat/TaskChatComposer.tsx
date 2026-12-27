@@ -664,6 +664,11 @@ export function TaskChatComposer({
   const native = useNativeChat(commandChat, String(mainAgentModelAgent?.adapterConfig?.model ?? ""),
     JSON.stringify([control?.key ?? draftKey, control?.generation]), Boolean(onStop), pendingMode !== "standard" || disabled || Boolean(pause || takeover || uncertainSubmission), nativeRunId);
   useLayoutEffect(() => {
+    if (commandChat && (native.data || native.error)) {
+      control?.publishGoal?.(native.error ? null : native.data ?? null, String(mainAgentModelAgent?.adapterConfig?.model ?? ""));
+    }
+  }, [commandChat, native.data, native.error, control?.key, control?.generation]);
+  useLayoutEffect(() => {
     if (!onNativeProgress || !native.progressText) return;
     onNativeProgress(native.progressText);
     return () => onNativeProgress(null);

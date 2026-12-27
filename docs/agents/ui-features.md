@@ -737,6 +737,13 @@ replaces the previous one on focus or the existing 15-second refresh. Finishing
 or pausing keeps the latest reports available. A new turn, a new objective,
 clearing the Goal or changing Chats removes them. A history read failure leaves
 Goal controls available and shows a short notice. Reports are never comments.
+The agent sidebar shows **working** across Chat switches while any of your
+Chats with that agent has an active Codex Goal and a running session. A request
+for your input takes priority. Idle, permission waits, paused or finished Goals
+and old reports do not count as work. The sidebar shares open Chat updates
+and checks active Goals in other Chats every 20 seconds while the page is visible.
+Only the activity state is cached, scoped to the account, company, agent,
+Chat, session generation and model. Failed reads clear the indicator.
 The active goal keeps its own collapsed row. Expand it to read the full objective.
 To set a goal, put the objective on the same line as `/goal` or start it on the next line.
 The space inserted by autocomplete can stay before the line break. The composer

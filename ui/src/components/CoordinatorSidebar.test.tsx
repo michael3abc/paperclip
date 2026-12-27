@@ -8,6 +8,7 @@ import type { Agent, AttentionFeed, AttentionItem, IssueSummary, Project } from 
 import { buildPinnedNavigationItems, CoordinatorSidebar } from "./CoordinatorSidebar";
 import { TooltipProvider } from "./ui/tooltip";
 import { coordinatorAttentionQueryKey, coordinatorAttentionSummaryQueryKey, coordinatorAttentionTasksQueryKey } from "@/lib/coordinator-attention";
+import { api } from "@/api/client";
 import { attentionApi } from "@/api/attention";
 import { queryKeys } from "@/lib/queryKeys";
 import { PrimaryAgentPresentationProvider } from "./primary-agent/PrimaryAgentPresentation";
@@ -616,6 +617,53 @@ describe("Coordinator agents section", () => {
     });
 
 
+
+    it("tracks a running native Goal across chats without a live run and retains pending priority", async () => {
+      fixture.liveRuns.mockResolvedValue([]);
+      const model = "host/codex/model";
+      const chat = { id: "chat-main", companyId: "company", conversationAgentId: "a-main", conversationSlot: 2,
+        conversationSessionGeneration: 0, conversationUserId: "reviewer", conversationState: "waiting" as const,
+        isUnreadForMe: false, hasLiveChildTasks: true, assigneeAdapterOverrides: { chatModel: { selection: { model } } } };
+      const list = queryKeys.agentChats.list("company", "reviewer");
+      client.setQueryData(queryKeys.agents.list("company"), [
+        { ...mains[0], companyId: "company", adapterConfig: { role: "main", model: "host/claude/other" } },
+      ]);
+      client.setQueryData(list, [chat, { ...chat, id: "foreign", conversationUserId: "someone-else" },
+        { ...chat, id: "unlisted", conversationAgentId: "a-worker" }, { ...chat, id: "other", companyId: "other" }]);
+      fixture.chats = [chat];
+      const snapshot = { model, provider: "codex", attached: true, goalKnown: true, status: "running",
+        goal: { status: "active", objective: "private text" } };
+      const get = vi.spyOn(api, "get").mockResolvedValue(snapshot);
+      const status = () => byLabel("All-Set").getAttribute("data-agent-status");
+      try {
+        await renderSidebar(); await settle();
+        expect(status()).toBe("working");
+        expect(get.mock.calls.map(([path]) => path)).toEqual(["/issues/chat-main/chat-commands"]);
+        const goalKey = ["native-goal-activity"];
+        expect(client.getQueriesData({ queryKey: goalKey }).map(([, value]) => value)).toEqual(["working"]);
+        const mine = coordinatorAttentionQueryKey("company", "reviewer", "mine");
+        await act(async () => { client.setQueryData(mine, feed([{ ...pending("ask"),
+          subject: { ...pending("ask").subject, metadata: { createdByAgentId: "a-main" } } } as AttentionItem])); });
+        await settle(); expect(byLabel("All-Set").textContent).toContain("pending");
+        await act(async () => { client.setQueryData(mine, feed([])); });
+        fixture.pathname = "/COO/chats/momo";
+        await renderSidebar(); await settle(); expect(status()).toBe("working");
+        get.mockResolvedValue({ ...snapshot, goal: { status: "paused" } });
+        await act(async () => { await client.invalidateQueries({ queryKey: goalKey }); });
+        await settle(); expect(status()).toBe("waiting_for_task");
+        get.mockResolvedValue(snapshot);
+        await act(async () => { await client.invalidateQueries({ queryKey: goalKey }); });
+        await settle(); expect(status()).toBe("working");
+        get.mockRejectedValue(new Error("disconnected"));
+        await act(async () => { await client.invalidateQueries({ queryKey: goalKey }); });
+        await settle(); expect(status()).toBe("waiting_for_task");
+        fixture.userId = "second";
+        await renderSidebar(); await settle(); expect(status()).toBe("waiting_for_task");
+        expect(get).toHaveBeenCalledTimes(4);
+      } finally {
+        get.mockRestore();
+      }
+    });
 
     it("frames a chat waiting for its tasks in violet until they finish, without changing the row", async () => {
       // The main agent ended its own turn; a task it created runs on a shared worker.
