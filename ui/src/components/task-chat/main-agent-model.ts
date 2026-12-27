@@ -261,11 +261,13 @@ export interface BridgeCatalogGroup {
   models: BridgeCatalogModel[];
 }
 
-/** Group by billing route with subscription-first fallback above subscription only, keeping Bridge order within each group. */
+/** Filter only the choices. Saved selectors still need the full catalog for labels and capabilities. */
 export function groupBridgeCatalog(models: readonly BridgeCatalogModel[], scope: CatalogScope): BridgeCatalogGroup[] {
   const groups = new Map<string, BridgeCatalogGroup>();
   for (const model of models) {
     const route = bridgeModelRoute(model, scope);
+    if (scope.provider === "claude" && route === "Subscription"
+      && /^claude-(opus|sonnet)-5-6$/.test(unqualifiedBridgeModelId(model.id, scope))) continue;
     const key = route?.toLowerCase() ?? "";
     let group = groups.get(key);
     if (!group) {
@@ -273,6 +275,13 @@ export function groupBridgeCatalog(models: readonly BridgeCatalogModel[], scope:
       groups.set(key, group);
     }
     group.models.push(model);
+  }
+  if (scope.provider === "claude") {
+    const priority = (model: BridgeCatalogModel) => {
+      const id = unqualifiedBridgeModelId(model.id, scope);
+      return id === "family:opus-5.6" ? 0 : id === "family:sonnet-5.6" ? 1 : 2;
+    };
+    groups.get(SUBSCRIPTION_FIRST.toLowerCase())?.models.sort((a, b) => priority(a) - priority(b));
   }
   const rank = (key: string) => {
     if (!key) return ROUTE_ORDER.length + 2;

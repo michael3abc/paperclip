@@ -134,13 +134,21 @@ afterEach(() => {
 });
 
 describe("MainAgentModelPicker", () => {
-  it.each([false, true])("keeps the Chat harness and offers both Opus billing choices (mobile %s)", async mobile => {
+  it.each([false, true])("keeps the Chat harness and saved billing while listing only the 5.6 families first (mobile %s)", async mobile => {
     const raw = "controller-host/claude/claude-opus-5-6";
     const family = "controller-host/claude/family:opus-5.6";
+    const sonnet = "controller-host/claude/family:sonnet-5.6";
+    const older = "controller-host/claude/family:opus-5.5";
+    const local = "controller-host/claude/Qwen3.8";
+    const source = "訂閱優先（Compass 備援）";
     serverAgent = { ...agent, adapterConfig: { ...agent.adapterConfig, provider: "claude", model: raw } };
     const mixedCatalog = [...catalog,
+      { id: older, label: "Opus 5.5", source },
+      { id: local, label: "Qwen3.8", source: "Local" },
+      { id: sonnet, label: "Sonnet 5.6", source },
+      { id: "controller-host/claude/claude-sonnet-5-6", label: "Sonnet 5.6（僅訂閱）", source: "Subscription" },
       { id: raw, label: "Opus 5.6（僅訂閱）", source: "Subscription", efforts: ["high"] },
-      { id: family, label: "Opus 5.6", source: "訂閱優先（Compass 備援）", efforts: ["high"] },
+      { id: family, label: "Opus 5.6", source, efforts: ["high"] },
     ];
     vi.mocked(agentsApi.adapterModels).mockResolvedValue(mixedCatalog);
     await render({ mobile });
@@ -149,9 +157,11 @@ describe("MainAgentModelPicker", () => {
     expect(byTestId("main-agent-model-main-view")?.textContent).not.toContain("Use main defaults");
     expect(byTestId("main-agent-model-current")?.textContent).toBe("Opus 5.6（僅訂閱）");
     await click(byTestId("main-agent-model-current"));
-    expect(options().map(m => m.title)).toEqual([family, raw]);
-    expect(options()[1]?.getAttribute("aria-selected")).toBe("true");
-    expect(byTestId("main-agent-model-route")?.textContent).toBe("訂閱優先（Compass 備援）");
+    expect(options().map(m => m.title)).toEqual([family, sonnet, older, local]);
+    expect(options().filter(m => m.tabIndex === 0)).toEqual([options()[0]]);
+    expect(options().some(m => m.getAttribute("aria-selected") === "true")).toBe(false);
+    expect([...document.querySelectorAll('[data-testid="main-agent-model-route"]')].map(el => el.textContent))
+      .toEqual([source, "Local"]);
     expect(save).not.toHaveBeenCalled();
     await click(options()[0]);
     expect(save).toHaveBeenCalledExactlyOnceWith({ provider: "claude", model: family, effort: "high", serviceTier: "standard" });
