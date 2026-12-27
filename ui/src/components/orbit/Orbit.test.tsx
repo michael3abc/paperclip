@@ -108,6 +108,7 @@ describe("Orbit account and native routes", () => {
     const html = document.documentElement;
     render();
     expect(div.dataset.wallpaper).toBe("mist");
+    expect(html.style.getPropertyValue("--orbit-shade")).toBe("0.39");
     expect(html.dataset.orbitTone).toBe("lavender");
     act(() => div.querySelector<HTMLButtonElement>('[aria-label="更換背景"]')!.click());
     const mint = document.querySelector<HTMLButtonElement>('.orbit-settings button[data-orbit-tone="mint"]')!;
@@ -119,6 +120,7 @@ describe("Orbit account and native routes", () => {
     render();
     expect(html.dataset.orbitTone).toBeUndefined();
     expect(html.style.getPropertyValue("--orbit-glass-blur")).toBe("");
+    expect(html.style.getPropertyValue("--orbit-shade")).toBe("");
     state.userId = "user-2";
     state.current = true;
     render();

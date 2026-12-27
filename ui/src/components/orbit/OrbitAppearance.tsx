@@ -67,8 +67,8 @@ export function OrbitAppearance({ userId, open, onOpenChange, trigger }: {
     },
     [],
   );
-  // The menu and settings dialog are portals. Share only Orbit preferences
-  // with them, and remove the account's values before the next paint.
+  // The menu, settings dialog and mobile inspector are portals. Share Orbit
+  // preferences with them and clear the account's values before the next paint.
   useLayoutEffect(() => {
     const root = document.documentElement;
     const accent = paper.accent;
@@ -89,10 +89,9 @@ export function OrbitAppearance({ userId, open, onOpenChange, trigger }: {
     return () => { root.style.removeProperty("--orbit-glass-blur"); };
   }, [paper.blur]);
   useLayoutEffect(() => {
-    const shell = anchor.current?.closest<HTMLElement>("[data-orbit]");
-    if (!shell) return;
-    shell.style.setProperty("--orbit-shade", String(paper.shade / 100));
-    return () => { shell.style.removeProperty("--orbit-shade"); };
+    const root = document.documentElement;
+    root.style.setProperty("--orbit-shade", String(paper.shade / 100));
+    return () => { root.style.removeProperty("--orbit-shade"); };
   }, [paper.shade]);
   // Keep one object URL per image, including while the color picker is open.
   useLayoutEffect(() => {
@@ -100,11 +99,12 @@ export function OrbitAppearance({ userId, open, onOpenChange, trigger }: {
     if (!shell) return;
     const url = custom ? URL.createObjectURL(custom) : null;
     shell.dataset.wallpaper = custom ? "custom" : paper.wallpaper;
-    if (url) shell.style.setProperty("--orbit-picture", "url(" + url + ")");
+    const root = document.documentElement;
+    if (url) root.style.setProperty("--orbit-upload", "url(" + url + ")");
     return () => {
       if (url) URL.revokeObjectURL(url);
       delete shell.dataset.wallpaper;
-      shell.style.removeProperty("--orbit-picture");
+      if (url) root.style.removeProperty("--orbit-upload");
     };
   }, [paper.wallpaper, custom]);
 

@@ -10,7 +10,11 @@ and both recent task list states use one glass layer per tile. Keep hover
 and keyboard focus visible without filtering each row.
 The top bar opens one inspector. On desktop it resizes the main content as it
 slides in, keeps its width when reopened and stays open across chat switches.
-On phones it slides in from the right at full width. The same tabs retain
+On phones it slides in from the right at full width. The mobile Tasks sheet
+paints the workspace wallpaper behind its own glass, including the current
+session image. Progress, participation and TODO groups share the desktop
+palette, dimming and blur. Each account's choices stay in its local browser.
+The same tabs retain
 documents, browser controls, progress, decisions and conversation TODO actions.
 
 The Tasks tab gets recent rows from the board's permission-filtered participant

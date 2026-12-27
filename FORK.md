@@ -1,5 +1,9 @@
 # Paperclip fork
 
+`michael/orbit-mobile-sheet-1227` shares the Orbit wallpaper and task group
+surfaces across the dock and mobile sheet. Publish as a T1 UI overlay and
+keep the previous UI for rollback.
+
 `michael/orbit-accent-1226` adds accent controls to the wallpaper dialog and
 Orbit glass to document and attachment rows. Publish as a T1 UI overlay and
 retain the previous UI for rollback.

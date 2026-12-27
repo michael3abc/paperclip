@@ -6234,9 +6234,9 @@ html[data-orbit-tone="custom"] {
   --orbit-stroke: color-mix(in srgb, var(--orbit-emphasis) 23%, transparent);
 }
 
-/* Dropdowns render in a portal next to the workspace. Share only the palette
-   and glass tokens while the dark Orbit shell is mounted. */
+/* The mobile inspector and dropdowns render in portals next to the workspace. */
 .dark .paperclip-app-shell[data-orbit],
+.dark .mobile-task-side-panel[data-orbit-sheet],
 html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"]) {
   --background: #0b0e1b;
   --foreground: #edf0ff;
@@ -6261,7 +6261,8 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
   box-shadow: var(--orbit-shadow);
   backdrop-filter: blur(var(--orbit-blur)) saturate(130%);
 }
-.dark .paperclip-app-shell[data-orbit] {
+.dark .paperclip-app-shell[data-orbit],
+.dark .mobile-task-side-panel[data-orbit-sheet] {
   --card: #171b2d;
   --card-foreground: var(--foreground);
   --sidebar: #111527;
@@ -6270,6 +6271,8 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
   --muted: #20253a;
   --streamlined-task-detail-bg: transparent;
   --side-panel-bg: var(--card);
+}
+.dark .paperclip-app-shell[data-orbit] {
   --agent-detail-tile: #171d359c;
   --agent-detail-tile-hover: color-mix(in srgb, var(--orbit-accent) 13%, #1b223ccc);
   --agent-detail-tile-chip: var(--orbit-highlight);
@@ -6310,10 +6313,12 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
 /* Ship one copy with the stylesheet. The external entry can deny the standalone JPEG.
    Keep the data URL on the surfaces that paint it, outside the inherited workspace tokens. */
 .paperclip-app-shell[data-orbit]::before,
+.mobile-task-side-panel[data-orbit-sheet]::before,
 .orbit-options button[data-wallpaper="orbit"] {
   --orbit-artwork: url("./assets/orbit.jpg?inline");
 }
-.paperclip-app-shell[data-orbit]::before {
+.paperclip-app-shell[data-orbit]::before,
+.dark .mobile-task-side-panel[data-orbit-sheet]:has([data-orbit-tasks])::before {
   content: "";
   position: fixed;
   inset: 0;
@@ -6322,19 +6327,22 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
   background:
     linear-gradient(180deg, #03071355, transparent 23%, #080b1852 87%, #05091857),
     linear-gradient(rgb(4 7 18 / var(--orbit-shade, 0.26)) 0 100%),
-    var(--orbit-picture, var(--orbit-artwork)) var(--orbit-position) / var(--orbit-size) no-repeat;
+    var(--orbit-picture, var(--orbit-upload, var(--orbit-artwork))) var(--orbit-position) / var(--orbit-size) no-repeat;
 }
-.dark .paperclip-app-shell[data-orbit][data-wallpaper]:not([data-wallpaper="orbit"]) {
+.dark .paperclip-app-shell[data-orbit][data-wallpaper]:not([data-wallpaper="orbit"]),
+html.dark:has([data-orbit][data-wallpaper]:not([data-wallpaper="orbit"])) .mobile-task-side-panel[data-orbit-sheet] {
   --orbit-position: center;
   --orbit-size: cover;
 }
 .dark .paperclip-app-shell[data-orbit][data-wallpaper="mist"],
+html.dark:has([data-orbit][data-wallpaper="mist"]) .mobile-task-side-panel[data-orbit-sheet],
 .orbit-options button[data-wallpaper="mist"] {
   --orbit-picture:
     radial-gradient(ellipse at 25% 5%, #39486f, transparent 64%),
     radial-gradient(ellipse at 90% 40%, #322a54, #080e1c 70%);
 }
 .dark .paperclip-app-shell[data-orbit][data-wallpaper="plain"],
+html.dark:has([data-orbit][data-wallpaper="plain"]) .mobile-task-side-panel[data-orbit-sheet],
 .orbit-options button[data-wallpaper="plain"] {
   --orbit-picture: linear-gradient(#10131f, #090b14);
 }
@@ -6513,10 +6521,37 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
 .orbit-tasks .orbit-all {
   min-height: 2.9rem;
 }
-.dark .mobile-task-side-panel:has([data-orbit-tasks]) {
-  --orbit-line: var(--border);
-  background: linear-gradient(135deg, #171b2ded, #0b0e1bf5);
-  backdrop-filter: blur(18px);
+/* The full-screen sheet paints the workspace wallpaper behind the glass,
+   so a low blur never exposes the conversation below it. */
+.dark .mobile-task-side-panel[data-orbit-sheet]:has([data-orbit-tasks]) {
+  isolation: isolate;
+  background: #060917;
+}
+.dark .mobile-task-side-panel[data-orbit-sheet]:has([data-orbit-tasks])::before {
+  position: absolute;
+  opacity: 0.78;
+}
+.dark .mobile-task-side-panel[data-orbit-sheet]:has([data-orbit-tasks]) div:has(+ [data-side-panel-content-viewport]) {
+  border-bottom: 1px solid var(--orbit-line);
+  background: var(--orbit-glass);
+  backdrop-filter: blur(var(--orbit-blur)) saturate(130%);
+}
+/* One glass layer per group. Keep semantic status colors and row actions. */
+.dark [data-orbit-tasks] :is(.bg-card, .orbit-tasks) {
+  --card: #171d35a6;
+  --muted-foreground: #c2c8e1;
+  background: var(--orbit-sheen), var(--card);
+  border-color: var(--orbit-stroke);
+  backdrop-filter: blur(var(--orbit-blur)) saturate(130%);
+}
+.dark [data-orbit-tasks] .orbit-tasks {
+  border: var(--orbit-edge);
+  border-radius: var(--radius-xl);
+  padding: 0.45rem 0.25rem 0;
+}
+.dark [data-orbit-tasks] h3 .bg-muted,
+.dark [data-orbit-tasks] [role="progressbar"] {
+  background: var(--orbit-highlight);
 }
 @media (pointer: coarse) {
   .orbit-item, .orbit-tools button { min-height: 2.75rem; }
@@ -6542,7 +6577,8 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
     clip-path: inset(50%);
   }
 }
-.paperclip-app-shell[data-orbit][data-mobile] {
+.paperclip-app-shell[data-orbit][data-mobile],
+.dark .mobile-task-side-panel[data-orbit-sheet] {
   --orbit-position: 49% 68%;
   --orbit-size: auto 127%;
   --orbit-gap: 0.75rem;
@@ -6561,7 +6597,8 @@ html.dark:has(.paperclip-app-shell[data-orbit]) :is([data-slot="dropdown-menu-co
   max-width: 100%;
 }
 @media (max-height: 560px) {
-  .paperclip-app-shell[data-orbit] {
+  .paperclip-app-shell[data-orbit],
+  .dark .mobile-task-side-panel[data-orbit-sheet] {
     --orbit-position: center;
     --orbit-size: cover;
   }
