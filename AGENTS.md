@@ -7,6 +7,9 @@ Use the native Tasks tab for Orbit. Scope recent tasks to the account, company
 and active conversation agent. Keep TODO and actions with their conversation.
 Use the agent avatar for the welcome and thinking states. See docs/agents/ui-features.md.
 
+Use owner-scoped snapshots for Codex Goal reports between Chat turns.
+Keep them in the transcript, separate from queued delivery and saved comments.
+
 In Agent Chat, let Enter accept the highlighted slash command before sending.
 Keep composition, line breaks and explicit send shortcuts independent.
 Keep a completed `/goal` followed by a line break on the goal path. Preserve

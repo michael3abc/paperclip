@@ -157,3 +157,47 @@ it("keeps waiting without a note distinct and drops old progress on delivery or 
     expect(view.textContent).toBe("");
   } finally { await act(async () => root.unmount()); }
 });
+
+it("shows native Goal reports between runs and drops stale or superseded reads", async () => {
+  const view = document.createElement("div");
+  const root = createRoot(view);
+  const note = { text: "開始第二批", at: "2026-12-27T08:12:00.000Z" };
+  const next = { ...snapshot, goalReports: [note], progress: null };
+  const get = vi.spyOn(api, "get").mockResolvedValue(next);
+  const post = vi.spyOn(api, "post").mockResolvedValue({ ...snapshot, goal: null });
+  let chat!: ReturnType<typeof useNativeChat>;
+  function Host({ scope = "first", run }: { scope?: string; run?: string }) {
+    chat = useNativeChat("chat", snapshot.model, scope, !!run, false, run);
+    return chat.panel;
+  }
+  try {
+    await act(async () => root.render(<Host />));
+    expect(chat.progressText).toContain(note.text);
+    expect(view.textContent).not.toContain(note.text);
+    await act(async () => root.render(<Host run="new" />));
+    expect(chat.progressText).toBeNull();
+    get.mockResolvedValue({ ...next, progress: { text: "Queued reply" } });
+    await act(async () => { await chat.refresh(); });
+    expect(chat.progressText).toBe("Queued reply");
+    get.mockResolvedValue(next);
+    await act(async () => root.render(<Host />));
+    let late!: (value: unknown) => void;
+    get.mockReturnValueOnce(new Promise(resolve => { late = resolve; }));
+    await act(async () => { void chat.refresh(); });
+    get.mockResolvedValue({ ...snapshot, goal: null });
+    await act(async () => root.render(<Host scope="next" />));
+    await act(async () => { late(next); });
+    expect(chat.progressText).toBeNull();
+    get.mockResolvedValue({ ...next, goalReports: [], goalReportsUnavailable: true });
+    await act(async () => { await chat.refresh(); });
+    expect(view.textContent).toContain("Goal updates unavailable");
+    get.mockResolvedValue({ ...next, goal: { ...snapshot.goal, status: "complete" } });
+    await act(async () => { await chat.refresh(); });
+    expect(chat.progressText).toContain(note.text);
+    expect(post).not.toHaveBeenCalled();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    get.mockResolvedValue({ ...snapshot, goal: null });
+    await act(async () => { await chat.apply("clear"); });
+    expect(chat.progressText).toBeNull();
+  } finally { await act(async () => root.unmount()); }
+});

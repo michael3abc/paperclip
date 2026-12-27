@@ -397,6 +397,38 @@ describe("HOM-1534 A3: retained gates and behavior while the supplementary reads
     expect(onAdd).not.toHaveBeenCalled();
   });
 
+  it("shows Goal updates directly between runs, replaces the snapshot and clears it on switch", async () => {
+    const model = "controller-host/codex/gpt-6-astra";
+    const agent = { id: "agent-1", name: "Assistant", adapterType: "ccpocket_bridge",
+      adapterConfig: { model, role: "main", hostId: "controller-host", provider: "codex" } };
+    const get = vi.mocked(api.get);
+    const other = get.getMockImplementation()!;
+    let notes = ["Checking batch one", "Tracking batch two"];
+    get.mockImplementation((path: string) => path.startsWith("/issues/chat-a/chat-commands")
+      ? Promise.resolve({ model, provider: "codex", attached: true, goalKnown: true, nativePlan: true,
+        goal: { objective: "Check the batch", status: "active" }, progress: null,
+        goalReports: notes.map(text => ({ text, at: "2026-12-27T08:02:00Z" })) })
+      : other(path));
+    const onAdd = vi.fn();
+    const props = { currentAssigneeValue: "agent:agent-1", agentMap: new Map([[agent.id, agent]]), onAdd };
+    const open = (id: string) => render(<ToastProvider>{thread(id, savedThree(id), props)}</ToastProvider>);
+    open("chat-a");
+    await settle();
+    const progress = () => container.querySelector('[data-testid="native-chat-progress"]');
+    expect(progress()?.textContent).toContain(notes[0]);
+    expect(progress()?.closest('[data-testid="task-chat-composer-dock"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Pending delivery"]')).toBeNull();
+    notes = ["Tracking batch two", "Review complete"];
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(container.textContent).not.toContain("Checking batch one");
+    expect(container.textContent?.split("Tracking batch two")).toHaveLength(2);
+    expect(progress()?.textContent).toContain("Review complete");
+    open("chat-b");
+    await settle();
+    expect(progress()).toBeNull();
+    expect(onAdd).not.toHaveBeenCalled();
+  });
+
   it("live output: a running run whose transcript has not hydrated keeps the wait; hydrated live text shows once and survives late cards", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const linked = { id: "live-run", runId: "live-run", invocationSource: "issue" as const, triggerDetail: null, finishedAt: null, runtimeMode: "legacy" as const, status: "running", agentId: "agent-1", agentName: "Assistant",

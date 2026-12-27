@@ -93,6 +93,15 @@ not guaranteed. Removed agents lose channel access. Previously delivered text
 cannot be recalled. A speaker timeout of 30 minutes stops sequential handoff.
 An agent's reply cannot start another discussion or approve an action.
 
+## Personal Chat Goal updates
+
+For the signed-in conversation owner, `GET /api/issues/{id}/chat-commands` can
+return `goalReports` in addition to queued-turn `progress`. Each report contains
+only `at` (ISO timestamp) and `text`. The list replaces the previous snapshot,
+oldest first, with at most three distinct assistant messages after the current
+Codex objective and the last Paperclip turn. An unavailable history read sets
+`goalReportsUnavailable`. No input, completion, wake or comment is created.
+
 ## Onboarding chat
 
 Board users open their own onboarding conversation with

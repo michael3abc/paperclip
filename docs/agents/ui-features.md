@@ -731,6 +731,12 @@ An earlier turn's activity, time of last update and stale background reports are
 While a message waits, the latest assistant progress appears directly in the live transcript.
 It updates in place and disappears on delivery. It is never posted as a new comment. If no progress text is
 available, the composer shows a brief waiting hint. Use `/status` to see the reason and timestamps.
+Between Paperclip turns, the same transcript slot shows the last three distinct
+visible Codex updates for the current Goal with local times. The latest snapshot
+replaces the previous one on focus or the existing 15-second refresh. Finishing
+or pausing keeps the latest reports available. A new turn, a new objective,
+clearing the Goal or changing Chats removes them. A history read failure leaves
+Goal controls available and shows a short notice. Reports are never comments.
 The active goal keeps its own collapsed row. Expand it to read the full objective.
 To set a goal, put the objective on the same line as `/goal` or start it on the next line.
 The space inserted by autocomplete can stay before the line break. The composer

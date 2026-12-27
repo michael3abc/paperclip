@@ -15,6 +15,8 @@ export type Snapshot = {
   model: string; provider: string; attached: boolean; nativePlan: boolean; compact?: boolean;
   revision?: string; builtins: string[]; goalKnown?: boolean; goal?: Goal | null; status?: string;
   updatedAt?: string; waiting?: boolean; costUsd?: number | null;
+  goalReports?: { text: string; at: string }[];
+  goalReportsUnavailable?: boolean;
   progress?: { text: string | null; at: string; textAt: string | null } | null;
   context?: { used: number | null; limit: number | null } | null;
   permissions?: Record<string, string>; catalog?: Catalog | null; catalogUnavailable?: boolean;
@@ -112,7 +114,13 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
     return () => { sequence.current++; window.removeEventListener("focus", focus); };
   }, [key, runId]);
   const activity = record?.runId === runId ? data?.progress : null;
-  const progressText = activity?.text?.trim() || null;
+  // A native Goal can run between Paperclip turns. Render its snapshot in the
+  // existing transcript slot, never as input, queued delivery or a saved reply.
+  const showGoalReports = !runId && !active && !activity && !error && record?.runId === runId &&
+    data?.attached && data.provider === "codex" && data.goalKnown && data.goal;
+  const goalText = showGoalReports && data.goalReports?.map(report =>
+    `Goal · ${time(report.at)}\n${report.text}`).join("\n\n");
+  const progressText = activity?.text?.trim() || goalText || null;
   useEffect(() => {
     if (!issueId || (!active && !activity && !data?.goal && !pane)) return;
     const timer = window.setInterval(() => { if (!document.hidden && lock.current !== key) void refresh(!data?.attached); }, 15000);
@@ -127,7 +135,7 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
     try {
       const next = await api.post<Snapshot>(endpoint, { requestId:createUuid(), revision:data.revision, action, objective:text });
       if (current.current !== key) return false;
-      setRecord({ key, runId, data: { ...data, ...next } });
+      setRecord({ key, runId, data: { ...data, goalReports: [], goalReportsUnavailable: false, ...next } });
       if (action === "compact") {
         setPane("context");
         setNotice("Compaction confirmed.");
@@ -284,6 +292,9 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
             </div>
           )}
         </section>
+      )}
+      {showGoalReports && data.goalReportsUnavailable && (
+        <p role="status" className="px-3 py-1 text-muted-foreground">Goal updates unavailable</p>
       )}
       {activity && (showStatus || !progressText) && (
         <section aria-label="Pending delivery" className="px-3 py-1.5 text-muted-foreground">

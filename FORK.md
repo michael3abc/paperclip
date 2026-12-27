@@ -1,5 +1,8 @@
 # Paperclip fork
 
+`michael/hom265-goal-reports` shows native Goal reports between Chat turns.
+Pair the UI overlay with the CC Pocket central adapter. Keep both prior releases.
+
 `michael/hom265-goal-newline` recognises a multiline `/goal` after slash
 completion. Publish the UI overlay and keep the prior UI for rollback.
 
