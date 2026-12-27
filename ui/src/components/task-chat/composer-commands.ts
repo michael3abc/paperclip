@@ -92,7 +92,10 @@ export function planSubmission(value: string, canSendWithoutText: boolean): Plan
 }
 
 export function parseRunnerGoalCommand(value: string): ParsedRunnerGoalCommand {
-  const command = parseLeadingUserCommand(normalizeActionCommandText(value, "goal"), ["goal"]);
+  // The editor exports the space left by /goal completion as &#x20; before
+  // an internal newline. Only restore this separator, never the objective.
+  const text = value.trimStart().replace(/^\/goal[ \t]*(?:&#x20;)+(?=\r?\n)/, "/goal");
+  const command = parseLeadingUserCommand(normalizeActionCommandText(text, "goal"), ["goal"]);
   if (!command) return { matched: false };
   const remainder = command.argument;
   if (!remainder) return { matched: true, command: { action: "focus" } };

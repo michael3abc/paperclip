@@ -2356,6 +2356,18 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
       usageReporting: true,
     };
 
+    it("recognises the rich editor's encoded space before a /goal line break", () => {
+      for (const separator of ["&#x20;\n", " &#x20;\r\n", "&#x20;&#x20;\n", " \n", "\n"]) {
+        expect(parseRunnerGoalCommand(" /goal" + separator + "第一行&#x20;\n第二行")).toEqual({
+          matched: true,
+          command: { action: "create", objective: "第一行&#x20;\n第二行" },
+        });
+      }
+      for (const text of ["/goal&#x20;inline", "/goal\\&#x20;\ntext", "\\/goal&#x20;\ntext", "example\n/goal&#x20;\ntext"]) {
+        expect(parseRunnerGoalCommand(text)).toEqual({ matched: false });
+      }
+    });
+
     it("matches only an exact first /goal token", () => {
       expect(parseRunnerGoalCommand(" /goal Ship the feature ")).toEqual({
         matched: true,
@@ -3026,6 +3038,7 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
     const post = vi.spyOn(api,"post").mockRejectedValue(Error("Unknown delivery"));
     const onAdd = vi.fn();
     const client = new QueryClient({ defaultOptions:{queries:{retry:false}} });
+    client.setQueryData(queryKeys.auth.session, { user: { id: "user-1" } });
     try {
       render(<QueryClientProvider client={client}><ToastProvider>
         <TaskChatComposer nativeChatId="chat" conversationMode companyId="company" workMode="standard"
@@ -3042,6 +3055,13 @@ it("keeps Shift+Enter with the editor and submits on Enter", async () => {
       await act(async () => sendButton().click());
       expect(panel?.querySelector('textarea[aria-label="Goal objective"]')).not.toBeNull();
       expect(post).not.toHaveBeenCalled();
+      post.mockResolvedValueOnce({ ...snapshot, goal: { objective: "第一行\n第二行", status: "active" } });
+      typeText("/goal&#x20;\n第一行\n第二行");
+      await act(async () => sendButton().click());
+      expect(post).toHaveBeenCalledExactlyOnceWith("/issues/chat/chat-commands",
+        expect.objectContaining({ action: "set", objective: "第一行\n第二行" }));
+      expect(onAdd).not.toHaveBeenCalled();
+      expect(editable().textContent).toBe("");
       typeText("/goal Review the clip");
       await act(async()=>sendButton().click());
       expect(post).toHaveBeenCalledWith("/issues/chat/chat-commands",expect.objectContaining({action:"set",objective:"Review the clip"}));

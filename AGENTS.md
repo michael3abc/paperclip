@@ -9,6 +9,8 @@ Use the agent avatar for the welcome and thinking states. See docs/agents/ui-fea
 
 In Agent Chat, let Enter accept the highlighted slash command before sending.
 Keep composition, line breaks and explicit send shortcuts independent.
+Keep a completed `/goal` followed by a line break on the goal path. Preserve
+Markdown in the objective and never post the command as a comment.
 See docs/agents/ui-features.md.
 
 HTML attachment and asset opens use a separate preview tab. Keep the raw

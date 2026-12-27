@@ -732,6 +732,9 @@ While a message waits, the latest assistant progress appears directly in the liv
 It updates in place and disappears on delivery. It is never posted as a new comment. If no progress text is
 available, the composer shows a brief waiting hint. Use `/status` to see the reason and timestamps.
 The active goal keeps its own collapsed row. Expand it to read the full objective.
+To set a goal, put the objective on the same line as `/goal` or start it on the next line.
+The space inserted by autocomplete can stay before the line break. The composer
+saves the multiline objective once and does not send a chat message.
 Use the pencil or `/goal edit` to edit. Escape cancels and Ctrl/Cmd+Enter saves. Pause and resume stay on the row.
 Refresh and Clear goal are under More goal actions. Clearing still requires confirmation.
 Document planning and task goal actions remain available on ordinary tasks.

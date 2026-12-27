@@ -1,5 +1,8 @@
 # Paperclip fork
 
+`michael/hom265-goal-newline` recognises a multiline `/goal` after slash
+completion. Publish the UI overlay and keep the prior UI for rollback.
+
 `michael/orbit-mobile-sheet-1227` shares the Orbit wallpaper and task group
 surfaces across the dock and mobile sheet. Publish as a T1 UI overlay and
 keep the previous UI for rollback.
