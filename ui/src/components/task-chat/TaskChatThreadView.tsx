@@ -1,4 +1,5 @@
-import { groupImageResources } from "./image-resources";
+import { useAgentChatRead } from "@/hooks/useAgentChatRead";
+import { groupImageResources, replyForTrailingFiles } from "./image-resources";
 import { McpAppTurnViews } from "@/components/mcp-app/McpAppTurnViews";
 import { TaskBrowserActivity } from "../task-side-panel/TaskBrowserActivity";
 import { TaskChatProjectCreatedCard } from "./TaskChatProjectCreatedCard";
@@ -418,6 +419,9 @@ export function TaskChatThreadView({
   }) : visibleItems, [paged, streamlined, visibleItems, hasBriefRenderer, hasInteractionRenderer]);
   const rows = useMemo(() => paged ? windowItems.map(item => ({ key: historyRowKey(item), hashAnchor: historyHashAnchor(item) })) : [], [paged, windowItems]);
   const { active: virtualized, history: historyRef, start, end, before, after } = useConversationRenderWindow(rows, viewport, paged);
+  const fileReply = useMemo(() => replyForTrailingFiles(windowItems), [windowItems]);
+  const fileReadRef = useAgentChatRead(fileReply?.id ?? "", fileReply?.createdAtIso,
+    !!fileReply && historyVisible && !tail && (!virtualized || end === windowItems.length));
   const retryableMarkerId =
     onRetryFailedRun || onTryAgainNoLiveExecutionPath
       ? [...visibleItems]
@@ -484,6 +488,7 @@ export function TaskChatThreadView({
   ]);
   const body = (
     <div
+      ref={fileReadRef}
       className={cn(
         "paperclip-mobile-thread mx-auto flex w-full max-w-(--tc-shell-max-w) flex-col px-1 py-3 md:px-4 md:py-4",
         streamlined ? "md:px-0" : "gap-5",

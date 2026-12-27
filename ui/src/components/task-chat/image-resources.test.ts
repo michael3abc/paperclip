@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { IssueAttachment, IssueWorkProduct } from "@paperclipai/shared";
 import type { TaskChatItem, TaskChatMaterializedResourceItem } from "./task-chat-model";
-import { groupImageResources } from "./image-resources";
+import { groupImageResources, replyForTrailingFiles } from "./image-resources";
 
 function image(id: string, run = "run-1", contentType = "image/png"): TaskChatMaterializedResourceItem {
   return { id, kind: "protocol", surface: "resource", resourceKind: "deliverable", title: `${id}.png`, subtitle: "Image", href: `/images/${id}.png`,
@@ -10,6 +10,22 @@ function image(id: string, run = "run-1", contentType = "image/png"): TaskChatMa
 }
 
 describe("image resources in a results stream", () => {
+  it("uses the saved reply as the read cutoff when its gallery fills the viewport", () => {
+    const reply = { id: "reply", kind: "message", author: "agent", origin: "comment", text: "Results", sourceRunId: "run-1" } as const;
+    const files = groupImageResources(Array.from({ length: 25 }, (_, index) => image(String(index))));
+    expect(replyForTrailingFiles([reply, ...files])).toBe(reply);
+    const upload = { ...image("upload"), resourceKind: "attachment" as const, workProduct: undefined,
+      attachment: { originatingRunId: "run-1" } as IssueAttachment };
+    expect(replyForTrailingFiles([reply, upload, ...files])).toBe(reply);
+    expect(replyForTrailingFiles([reply, ...files, { ...reply, id: "new" }])).toBeNull();
+    expect(replyForTrailingFiles([reply, ...files, image("other", "run-2")])).toBeNull();
+    expect(replyForTrailingFiles([reply, { ...upload, attachment: undefined }])).toBeNull();
+    expect(replyForTrailingFiles([{ ...reply, author: "human" }, ...files])).toBeNull();
+    expect(replyForTrailingFiles([{ ...reply, optimistic: true }, ...files])).toBeNull();
+    expect(replyForTrailingFiles([{ ...reply, origin: "fast_response" }, ...files])).toBeNull();
+    expect(replyForTrailingFiles([{ ...reply, replacedByCommentId: "new" }, ...files])).toBeNull();
+  });
+
   it("keeps the first row and each tile identity as images arrive, without mutating prior renders", () => {
     const first = image("one");
     const before = groupImageResources([first, image("two")]);

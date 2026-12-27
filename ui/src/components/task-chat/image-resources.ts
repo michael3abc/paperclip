@@ -1,6 +1,6 @@
 import { fileRowSourceFromAttachment, fileRowSourceFromWorkProduct } from "@/components/artifacts/v1/adapters";
 import { isImageLikeOutput } from "@/lib/issue-output";
-import type { TaskChatItem, TaskChatMaterializedResourceItem } from "./task-chat-model";
+import type { TaskChatItem, TaskChatMaterializedResourceItem, TaskChatMessageItem } from "./task-chat-model";
 import type { IssueAttachment, IssueWorkProduct } from "@paperclipai/shared";
 import type { IssueChatComment } from "@/lib/issue-chat-messages";
 
@@ -68,6 +68,24 @@ export function groupImageResources<T extends TaskChatItem>(items: readonly T[])
     }
   }
   return rows;
+}
+
+// A separate gallery can push its reply entirely above the viewport at the
+// bottom. Only consecutive files from that same reply's run extend its end.
+export function replyForTrailingFiles(items: readonly TaskChatItem[]): TaskChatMessageItem | null {
+  let runId: string | undefined;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === "message") {
+      return runId && item.sourceRunId === runId && item.author === "agent" && item.origin === "comment"
+        && !item.optimistic && !item.replacedByCommentId ? item : null;
+    }
+    if (item.kind !== "protocol" || item.surface !== "resource") return null;
+    const source = item.attachment?.originatingRunId ?? item.workProduct?.createdByRunId;
+    if (!source || (runId && source !== runId)) return null;
+    runId = source;
+  }
+  return null;
 }
 
 export function runFileCardAttachments(products: readonly IssueWorkProduct[]): ReadonlyMap<string, string> {
