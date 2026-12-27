@@ -361,7 +361,10 @@ In-progress tasks stay above the rest of that list in every sort order (Owner 20
 Project main-agent chats (`ccpocket_bridge` with `adapterConfig.role === "main"`) show a quiet
 `Effort · Model` pill on the right of the composer (`MainAgentModelPicker`). The picker uses the Chat’s effective
 Harness on desktop and mobile (HOM-411). Opening the model list keeps the current
-billing selection. Subscription-first models appear before subscription-only models.
+billing selection. The Claude list starts with the available Opus 5.6 and Sonnet 5.6
+Compass fallback families, then preserves catalog order within each billing group.
+Omit their subscription-only options from the list. Keep the original label, capabilities
+and billing route for an existing selection until the user chooses a different model.
 Claude models with a catalog-confirmed Compass fallback also show it in their name.
 Back cancels browsing. Choosing a model saves the qualified ID,
 effort and tier together for this Chat’s next new turn. The Plan mode hint follows the

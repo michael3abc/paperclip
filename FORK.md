@@ -76,6 +76,8 @@ a T1 UI overlay with the previous UI retained. See docs/api/issues.md.
 HOM-1710 keeps Bridge main Harness, model, effort and Fast personal to a Chat.
 HOM-411 keeps the effective Harness fixed in the composer model picker, including
 when reverting or restoring main defaults. Preserve saved billing selections.
+In Chat, list Claude Opus 5.6 and Sonnet 5.6 fallback families first and omit
+their subscription-only choices. Keep the full catalog for saved selections.
 Only the owner with main configuration access may write the Chat revision.
 Pin each turn and preserve source-run interaction routing. Pair with CC Pocket
 `9228f165d` for fresh handoff on provider return. See `docs/agents/main-agents.md`

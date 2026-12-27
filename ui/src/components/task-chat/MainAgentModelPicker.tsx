@@ -384,7 +384,8 @@ export function MainAgentModelPicker({ agent, companyId, defaults, mobile = fals
   );
 
   const groups = groupBridgeCatalog(catalog, saved);
-  const tabStopId = selectedOption?.id ?? groups[0]?.models[0]?.id;
+  const tabStopId = selectedOption && groups.some(group => group.models.includes(selectedOption))
+    ? shown.model : groups[0]?.models[0]?.id;
   const modelView = (
     <div className="flex min-h-0 flex-col" data-testid="main-agent-model-models-view">
       <div className={cn("flex shrink-0 items-center gap-2", mobile ? "px-2 pb-1" : "p-2")}>
@@ -421,7 +422,7 @@ export function MainAgentModelPicker({ agent, companyId, defaults, mobile = fals
           </div>
         ))}
         {catalogQuery.isPending ? <p className="px-2.5 py-2 text-xs text-muted-foreground">Loading models…</p> : null}
-        {catalogLoaded && !catalog.length ? <p className="px-2.5 py-2 text-xs text-muted-foreground">No models are available for this host.</p> : null}
+        {catalogLoaded && !groups.length ? <p className="px-2.5 py-2 text-xs text-muted-foreground">No models are available for this host.</p> : null}
         {catalogError ? <div className="px-2.5 py-2">{catalogError}</div> : null}
       </div>
     </div>
