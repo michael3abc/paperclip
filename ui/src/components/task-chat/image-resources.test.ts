@@ -21,7 +21,7 @@ describe("image resources in a results stream", () => {
     expect(replyForTrailingFiles([reply, ...files, image("other", "run-2")])).toBeNull();
     expect(replyForTrailingFiles([reply, { ...upload, attachment: undefined }])).toBeNull();
     expect(replyForTrailingFiles([{ ...reply, author: "human" }, ...files])).toBeNull();
-    expect(replyForTrailingFiles([{ ...reply, optimistic: true }, ...files])).toBeNull();
+    expect(replyForTrailingFiles([{ ...reply, optimistic: "pending" }, ...files])).toBeNull();
     expect(replyForTrailingFiles([{ ...reply, origin: "fast_response" }, ...files])).toBeNull();
     expect(replyForTrailingFiles([{ ...reply, replacedByCommentId: "new" }, ...files])).toBeNull();
   });
