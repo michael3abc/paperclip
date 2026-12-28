@@ -844,11 +844,14 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
     }
   }, 120_000);
 
-  it("retains deferred comments for reconciliation after cancelling an unknown provider outcome", async () => {
-    const gateway = await createControlledGatewayServer();
+  it("promotes only the deferred comment once after cancelling the active run", async () => {
     const companyId = randomUUID();
     const agentId = randomUUID();
     const issueId = randomUUID();
+    const gateway = await createControlledGatewayServer(async turn => {
+      // Finish the follow-up so unrelated stranded-task recovery cannot start a third turn.
+      if (turn === 2) await db.update(issues).set({ status: "done" }).where(eq(issues.id, issueId));
+    });
     const issuePrefix = `T${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
     const heartbeat = heartbeatService(db);
 
@@ -945,15 +948,25 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
 
       gateway.releaseFirstWait();
       await heartbeat.reconcileStrandedAssignedIssues();
-      expect(gateway.getAgentPayloads()).toHaveLength(1);
+      await waitFor(() => gateway.getAgentPayloads().length >= 2);
+      await heartbeat.drainActiveRunExecutions();
+      expect(gateway.getAgentPayloads()).toHaveLength(2);
+      const promoted = gateway.getAgentPayloads()[1]!;
+      expect(await readGatewayWakePayload(promoted)).toMatchObject({
+        reason: "issue_commented",
+        commentIds: [queuedComment.id],
+        latestCommentId: queuedComment.id,
+      });
       const runs = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, agentId));
-      expect(runs).toEqual([expect.objectContaining({ id: firstRun!.id, status: "cancelled" })]);
-      const [action] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, issueId));
-      expect(action).toMatchObject({ cause: "legacy_execution_requires_reconciliation", ownerType: "board", returnOwnerAgentId: agentId });
+      expect(runs).toHaveLength(2);
+      expect(runs).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: firstRun!.id, status: "cancelled" }),
+        expect.objectContaining({ id: promoted.idempotencyKey, status: "succeeded" }),
+      ]));
+      expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.sourceIssueId, issueId))).toHaveLength(0);
       const [retained] = await db.select().from(issueComments).where(eq(issueComments.id, queuedComment.id));
       expect(retained?.body).toBe("Queued follow-up");
-      const wakes = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, agentId));
-      expect(wakes.some(wake => wake.payload?.commentId === queuedComment.id && wake.status === "deferred_issue_execution")).toBe(true);
+      expect(await selectDeferredWakeForAgent(companyId, agentId)).toBeNull();
     } finally {
       gateway.releaseFirstWait();
       await gateway.close();
@@ -1793,9 +1806,16 @@ describeEmbeddedPostgres("heartbeat comment wake batching", () => {
             eq(issueRecoveryActions.companyId, companyId),
             eq(issueRecoveryActions.sourceIssueId, issueId),
           ));
-          expect(incidents).toEqual([expect.objectContaining({
-            cause: "native_continuation_requires_reconciliation",
-          })]);
+          // A cancellation releases the source. A mismatched marker grants no
+          // continuation and must not create a manual recovery hold.
+          expect(incidents).toHaveLength(0);
+          const [cancelled] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, sourceRunId));
+          expect(cancelled).toMatchObject({
+            status: "cancelled",
+            errorCode: identityStatus === "unbound_marker" ? "external_chat_continuation" : "cancelled",
+          });
+          const [released] = await db.select().from(issues).where(eq(issues.id, issueId));
+          expect(released.executionRunId).toBeNull();
           expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, companyId))).toHaveLength(0);
           expect(gateway.getAgentPayloads()).toHaveLength(0);
           return;

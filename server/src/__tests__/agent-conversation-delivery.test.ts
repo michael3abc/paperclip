@@ -162,7 +162,7 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(wake).not.toHaveBeenCalled();
   });
 
-  it.each(["reset", "reopen"])("cancels a completion turn that a %s superseded before it started", async (kind) => {
+  it.each(["reset", "reopen"])("discards a completion turn that a %s superseded before it started", async (kind) => {
     const { companyId, agentId, chat } = await fixture("idle");
     await db.update(issues).set({ status: "in_progress", responsibleUserId: chat.conversationUserId })
       .where(eq(issues.id, chat.id));
@@ -189,9 +189,21 @@ const support = await getEmbeddedPostgresTestSupport();
     await heartbeat.resumeQueuedRunsForAgent(companyId, agentId);
     await heartbeat.drainActiveRunExecutions();
 
-    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, queued.id))).toMatchObject([{ status: "cancelled",
-      errorCode: "chat_completion_superseded", resultJson: { cancellation: { source: "control_plane", expected: true } } }]);
-    expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id))).toMatchObject([{ status: "cancelled" }]);
+    const [turn] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, queued.id));
+    const [request] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, wake.id));
+    if (kind === "reset") {
+      expect(turn).toMatchObject({ status: "cancelled", errorCode: "chat_completion_superseded",
+        resultJson: { cancellation: { source: "control_plane", expected: true } } });
+      expect(request.status).toBe("cancelled");
+    } else {
+      // Reopening already retired the delivery. The stale wake finishes without reporting it.
+      expect(turn).toMatchObject({
+        status: "succeeded", errorCode: null, issueCommentStatus: "not_applicable",
+        contextSnapshot: { chatCompletionDeliveryIds: [], chatCompletionSuperseded: [deliveryId] },
+        resultJson: { chatCompletionSuperseded: true },
+      });
+      expect(request.status).toBe("completed");
+    }
     expect(await db.select().from(agents).where(eq(agents.id, agentId))).toMatchObject([{ status: "idle", errorReason: null }]);
     expect(await db.select().from(issues).where(eq(issues.id, chat.id))).toMatchObject([{ status: "in_progress", executionRunId: null }]);
     const wakeup = vi.fn(async () => null);
