@@ -1,3 +1,4 @@
+import type { SiblingChatDelivery } from "../services/sibling-chat-message.js";
 import { callChatCommands, chatCommandBody, commandScope, pendingCardProgress } from "../services/chat-commands.js";
 import { chatTurnConfig, chatModelWrite, draftModelWrite, readChatModel, validateChatModel } from "../services/chat-model.js";
 import { editResendIssueCommentSchema } from "@paperclipai/shared";
@@ -21942,6 +21943,7 @@ export function issueRoutes(
 
       let scheduledRetrySupersededByComment = false;
       let cancelledScheduledRetryRunId: string | null = null;
+      const sibling: { delivery?: SiblingChatDelivery } = {};
       let transactionalReopenComment: Awaited<ReturnType<typeof svc.addComment>> | null = null;
       let fastResponseEnqueued = false;
       if (effectiveMoveToTodoRequested && shouldResumeInProgressScheduledRetry) {
@@ -22297,6 +22299,16 @@ export function issueRoutes(
         });
       } else {
         const commentOptions = {
+          // Only a normal, explicit agent POST can address another open slot.
+          // Automatic finalizers and PATCH writes retain the exact session fence.
+          ...(actor.actorType === "agent" && actor.runId && actor.agentId === issue.conversationAgentId &&
+              issue.conversationUserId && actor.runId !== issue.executionRunId ? {
+            chatDestination: {
+              agentId: actor.actorId, userId: issue.conversationUserId,
+              generation: issue.conversationSessionGeneration,
+              onInsert: (delivery: SiblingChatDelivery) => { sibling.delivery = delivery; },
+            },
+          } : {}),
           authorType:
             req.body.authorType ??
             (actor.actorType === "agent" ? "agent" : "user"),
@@ -22595,9 +22607,10 @@ export function issueRoutes(
           })) ?? currentIssue;
         const assigneeId = wakeIssueSnapshot.assigneeAgentId;
         const actorIsAgent = actor.actorType === "agent";
-        const selfComment =
+        const selfComment = !sibling.delivery?.wake && (
           (actorIsAgent && actor.actorId === assigneeId) ||
-          commentIsFromAssigneeRun;
+          commentIsFromAssigneeRun
+        );
         // Re-derive closed-ness from the post-mutation issue so the auto-approval
         // transition (in_review -> done) suppresses a stale `issue_commented` wake
         // to the returnAssignee for an already-completed issue.
@@ -22614,6 +22627,9 @@ export function issueRoutes(
         if (
           assigneeId &&
           !goalCommentSteered &&
+          (!sibling.delivery || (sibling.delivery.wake && wakeIssueSnapshot.conversationAgentId === actor.agentId &&
+            wakeIssueSnapshot.conversationUserId === issue.conversationUserId &&
+            wakeIssueSnapshot.conversationSessionGeneration === issue.conversationSessionGeneration)) &&
           shouldWakeAssigneeForComment &&
           !(await agentWakeHeldByWorkspace(db, {
             actorType: actor.actorType,
@@ -22683,6 +22699,11 @@ export function issueRoutes(
                 commentId: comment.id,
                 wakeCommentId: comment.id,
                 ...swarmWakeContext,
+                ...(sibling.delivery ? {
+                  siblingChatSourceId: sibling.delivery.sourceId,
+                  siblingChatSourceGeneration: sibling.delivery.sourceGeneration,
+                  conversationSessionGeneration: issue.conversationSessionGeneration,
+                } : {}),
                 source: "issue.comment",
                 wakeReason: "issue_commented",
                 ...(resumeRequested === true

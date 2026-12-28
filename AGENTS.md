@@ -86,6 +86,11 @@ handoff: answering/accepting/rejecting an interaction, main Continue, or a Chat-
 comment repoints it transactionally. Worker runs cannot repoint it; hidden or
 stale-generation handoffs use the documented routing fallbacks.
 
+For same-agent Chat transfers use only the explicit comment POST for another
+open slot of the same company and person. Verify both sessions, preserve agent
+authorship and source slot, and never wake again for a return. Keep automatic
+final replies scoped to their original Chat. See `docs/api/issues.md`.
+
 HOM-1109: only the board grants/revokes `canConfigureMainWorkers` (default off).
 An available holder may save any same-company project main's worker-policy only;
 keep general configuration/instruction authority, external-instructions admin

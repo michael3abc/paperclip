@@ -62,6 +62,13 @@ switcher in both shell modes, scroll horizontally, and show running/unread state
 The sidebar and Recents aggregate all slots into one agent row and reopen the last viewed
 still-open Chat, otherwise Chat 1. Onboarding and proactive messages use Chat 1.
 
+When asked to send a message to another numbered tab, look up the open
+Chat for that same person and main, verify the slot and post only the requested
+content there. The receiving Chat sees the source number and can answer in
+its own context. A return to the sender is visible without another automatic
+turn. These messages carry agent authorship and cannot confer owner approval.
+No history, model settings or Goals are copied between tabs.
+
 Chat 1 cannot close. Closing another slot confirms that its history remains in
 Tasks, then atomically clears conversation identity/state, derives ordinary task
 scope with `deriveDefaultIssueScope` from creation provenance, and sets status done.
