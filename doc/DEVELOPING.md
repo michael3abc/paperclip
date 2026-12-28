@@ -59,6 +59,11 @@ typecheck, build and token gates before sealing. See `execution-semantics.md`.
 
 ## Main-agent live work cards
 
+The Tasks panel scopes current and recent activity to the selected conversation,
+including transcripts, subagents and cancellation. Match the company, agent,
+conversation and run before using run details. A busy sibling Chat must never
+supply a card or cancellation target to the selected one.
+
 Question interactions with `continuationPolicy: none` persist the human's answer without
 enqueuing a generic answer continuation. The caller owns delivery (for example a Bridge
 adapter answers its original pending native question). A payload `runtimeRequestId` keeps

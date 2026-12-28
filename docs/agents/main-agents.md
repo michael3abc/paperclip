@@ -59,6 +59,9 @@ cap keeps existing Chats and prevents additional creation.
 slot, including through refresh/bookmarks. GET never creates; + opens the smallest
 free slot as a draft, saved only on the first send/upload. Tabs follow the agent
 switcher in both shell modes, scroll horizontally, and show running/unread state.
+Tab spinners follow work bound to the individual conversation. An active
+conversation alone does not disable closing. The server still checks pending
+runs and unfinished handoffs when closing a tab.
 The sidebar and Recents aggregate all slots into one agent row and reopen the last viewed
 still-open Chat, otherwise Chat 1. Onboarding and proactive messages use Chat 1.
 

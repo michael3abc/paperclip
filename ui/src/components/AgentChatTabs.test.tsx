@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { Agent, Issue } from "@paperclipai/shared";
 import { AgentChatTabs } from "./AgentChatTabs";
+import { queryKeys } from "@/lib/queryKeys";
 import { TooltipProvider } from "./ui/tooltip";
 
 const prefetch = vi.hoisted(() => vi.fn());
@@ -39,7 +40,7 @@ describe("main Chat tabs", () => {
   });
 
   it("highlights the selected route, shows title, running and unread state, and never closes Chat 1", async () => {
-    fixture.chats[1] = chat(2, { conversationState: "active", isUnreadForMe: true });
+    fixture.chats[1] = chat(2, { activeRun: { status: "running", agentId: main.id }, isUnreadForMe: true });
     await render();
     expect(container.querySelector('a[aria-current="page"]')?.getAttribute("href")).toBe("/chats/main/2");
     expect(container.querySelector('a[aria-current="page"]')?.getAttribute("title")).toBe("Topic 2");
@@ -48,6 +49,29 @@ describe("main Chat tabs", () => {
     expect(button("關閉 Chat 1")).toBeNull();
     expect(button("關閉 Chat 2")?.disabled).toBe(true);
     expect(button("關閉 Chat 2")?.parentElement?.title).toContain("Stop");
+  });
+  it.each(["queued", "running", "scheduled_retry"])("only locks the Chat with %s work, even if idle Chats remain active", async status => {
+    fixture.chats = [chat(1), chat(3, { conversationState: "active" }), chat(4, { conversationState: "active" })];
+    const feed = queryKeys.liveRuns(main.companyId);
+    client.setQueryData(feed, [
+      { id: "other", issueId: "chat-4", agentId: main.id, status },
+      { id: "done", issueId: "chat-3", agentId: main.id, status: "succeeded" },
+      { id: "unbound", issueId: null, agentId: main.id, status: "running" },
+    ]);
+    await render(3);
+    expect(container.querySelectorAll('[aria-label="執行中"]')).toHaveLength(1);
+    expect(container.querySelector('a[aria-current="page"] [aria-label="執行中"]')).toBeNull();
+    expect(button("關閉 Chat 3")?.disabled).toBe(false);
+    expect(button("關閉 Chat 4")?.disabled).toBe(true);
+    await act(async () => { client.setQueryData(feed, []); await new Promise(resolve => setTimeout(resolve, 5)); });
+    expect(button("關閉 Chat 4")?.disabled).toBe(false);
+    expect(container.querySelector('[aria-label="執行中"]')).toBeNull();
+  });
+  it("keeps the server's pending-run veto without a live feed", async () => {
+    fixture.chats[1] = chat(2, { conversationCloseDisabledReason: "仍有待執行工作" });
+    await render();
+    expect(button("關閉 Chat 2")?.disabled).toBe(true);
+    expect(button("關閉 Chat 2")?.parentElement?.title).toBe("仍有待執行工作");
   });
   it("opens the smallest empty slot as a draft without creating a task, and hides + at capacity", async () => {
     fixture.chats = [chat(1), chat(3)]; await render(1);

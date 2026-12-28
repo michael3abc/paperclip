@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Plus, Settings, X } from "lucide-react";
 import { agentChatPath, agentChatSlotLimit, isMultiChatAgent, type Agent, type Issue } from "@paperclipai/shared";
 import { agentChatsApi } from "@/api/agentChats";
+import { heartbeatsApi } from "@/api/heartbeats";
 import { useAgentChatNavigation } from "@/hooks/useAgentChatNavigation";
 import { Link, useNavigate } from "@/lib/router";
 import { agentRouteRef, cn } from "@/lib/utils";
@@ -46,6 +47,13 @@ function MainChatTabs({ agent, currentSlot, currentIssue }: { agent: Agent; curr
   const draftSlots = useSyncExternalStore(subscribe, () => drafts.get(scope) ?? EMPTY, () => EMPTY);
   const [closing, setClosing] = useState<number | null>(null);
   const client = useQueryClient();
+  // Sidebar/IssueDetail already maintain this feed. A conversation can still
+  // be active after its last run finished (for example, after a follow-up).
+  const { data: liveRuns } = useQuery({
+    queryKey: queryKeys.liveRuns(agent.companyId),
+    queryFn: () => heartbeatsApi.liveRunsForCompany(agent.companyId),
+    enabled: false,
+  });
   const navigate = useNavigate();
   const saved = (chats.data ?? []).filter(chat => chat.conversationAgentId === agent.id);
   if (currentIssue?.conversationAgentId === agent.id && currentIssue.conversationUserId !== "draft" && !saved.some(chat => chat.id === currentIssue.id)) saved.push(currentIssue);
@@ -89,7 +97,9 @@ function MainChatTabs({ agent, currentSlot, currentIssue }: { agent: Agent; curr
     <nav ref={navRef} aria-label="Chat 分頁" className="flex min-w-0 items-center gap-1 overflow-x-auto overscroll-x-contain py-1">
       {slots.map(slot => {
         const chat = saved.find(item => (item.conversationSlot ?? 1) === slot);
-        const busy = chat?.conversationState === "active" || ["queued", "running", "scheduled_retry"].includes(chat?.activeRun?.status ?? "");
+        const busy = chat && (["queued", "running", "scheduled_retry"].includes(chat.activeRun?.status ?? "")
+          || liveRuns?.some(run => run.issueId === chat.id && run.agentId === agent.id
+            && ["queued", "running", "scheduled_retry"].includes(run.status)));
         const reason = chat?.conversationCloseDisabledReason ?? (busy ? "此 Chat 有排隊或執行中的 run，請先按 Stop。" : chat?.hasLiveChildTasks ? "此 Chat 交辦的 task 尚未結束。" : null);
         return <div key={slot} className={cn("flex shrink-0 items-center gap-1 rounded-md", slot === currentSlot ? "bg-accent text-accent-foreground" : "text-muted-foreground")}>
           <Link to={agentChatPath(agentRouteRef(agent), slot)} aria-current={slot === currentSlot ? "page" : undefined}

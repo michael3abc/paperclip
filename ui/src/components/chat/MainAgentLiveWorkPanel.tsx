@@ -1,10 +1,11 @@
 import { RunCancelButton } from "../RunCancelButton";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, CheckCircle2, CircleDashed, CircleX, Loader2, Wrench } from "lucide-react";
 import type { HeartbeatRun } from "@paperclipai/shared";
+import { activityApi } from "@/api/activity";
 import { agentsApi } from "@/api/agents";
-import { heartbeatsApi } from "@/api/heartbeats";
+import { heartbeatsApi, type LiveRunForIssue } from "@/api/heartbeats";
 import { issuesApi } from "@/api/issues";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useLiveRunTranscripts, type RunTranscriptSource } from "@/components/transcript/useLiveRunTranscripts";
@@ -15,23 +16,22 @@ import { Link } from "@/lib/router";
 import { cn, formatDurationMs, formatTokens, relativeTime } from "@/lib/utils";
 
 /**
- * Live view of what a chat agent is doing: the top card is the agent's current
+ * Live view of one conversation: the top card is this Chat's current
  * (or most recent) run — its task, checklist step, last tool and elapsed time —
  * and the cards below are the native subagents that run opened. It reads the
  * same run transcript as the chat, so any adapter that emits `plan` and
  * `delegation` provider activities is supported.
  */
 
-const RECENT_RUN_LIMIT = 5;
 const MAIN_AGENT_LOG_READ_LIMIT_BYTES = 2_000_000;
-const ACTIVE_STATUSES = new Set(["queued", "running"]);
+const ACTIVE_STATUSES = new Set(["queued", "running", "scheduled_retry"]);
 
 function toIso(value: Date | string | null | undefined): string | null {
   if (!value) return null;
   return typeof value === "string" ? value : value.toISOString();
 }
 
-export function pickMainAgentRun(runs: readonly HeartbeatRun[]): HeartbeatRun | null {
+export function pickMainAgentRun<T extends { createdAt: Date | string; status: string }>(runs: readonly T[]): T | null {
   const byNewest = [...runs].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   return byNewest.find((run) => ACTIVE_STATUSES.has(run.status)) ?? byNewest[0] ?? null;
 }
@@ -89,9 +89,10 @@ function SubagentCard({ subagent }: { subagent: MainAgentSubagent }) {
   );
 }
 
-export function MainAgentLiveWorkPanel({ companyId, agentId, renderSlots }: {
+export function MainAgentLiveWorkPanel({ companyId, agentId, issueId, renderSlots }: {
   companyId: string;
   agentId: string;
+  issueId: string;
   /** One query/transcript owner places current and historical cards in separate sections. */
   renderSlots?: (slots: { working: ReactNode; finished: ReactNode }) => ReactNode;
 }) {
@@ -100,12 +101,31 @@ export function MainAgentLiveWorkPanel({ companyId, agentId, renderSlots }: {
     queryKey: queryKeys.agents.detail(agentId),
     queryFn: () => agentsApi.get(agentId, companyId),
   });
+  const client = useQueryClient();
   const runsQuery = useQuery({
-    queryKey: [...queryKeys.heartbeats(companyId, agentId), "main-agent-live-work"],
-    queryFn: () => heartbeatsApi.list(companyId, agentId, RECENT_RUN_LIMIT),
+    queryKey: [...queryKeys.issues.runs(issueId), "main-agent-live-work", companyId, agentId],
+    queryFn: async ({ queryKey }) => {
+      if (issueId.startsWith("chat:")) return null;
+      // A long-running Chat can be absent from even a large agent-wide history.
+      // Look up its own live run first, then only this issue's recent history.
+      const live = client.getQueryData<LiveRunForIssue[]>(queryKeys.liveRuns(companyId));
+      const current = pickMainAgentRun((live ?? []).filter(row => row.agentId === agentId
+        && row.issueId === issueId && ACTIVE_STATUSES.has(row.status)));
+      const recent = current ? null : pickMainAgentRun((await activityApi.recentRunsForIssue(issueId))
+        .filter(row => row.agentId === agentId && (!row.contextIssueId || row.contextIssueId === issueId)));
+      const runId = current?.id ?? recent?.runId;
+      if (!runId) return null;
+      // Avoid reloading the same completed transcript metadata on each idle poll.
+      const previous = client.getQueryData<HeartbeatRun | null>(queryKey);
+      const detail = recent?.status === "succeeded" && previous?.id === runId && previous.status === "succeeded"
+        ? previous : await heartbeatsApi.get(runId);
+      // Never expose a transcript or a cancel target from another Chat.
+      return detail.id === runId && detail.companyId === companyId && detail.agentId === agentId && detail.issueId === issueId
+        ? detail : null;
+    },
     refetchInterval,
   });
-  const run = useMemo(() => pickMainAgentRun(runsQuery.data ?? []), [runsQuery.data]);
+  const run = runsQuery.data;
   const adapterType = agentQuery.data?.adapterType ?? null;
   const sources = useMemo<RunTranscriptSource[]>(() => (run && adapterType ? [{
     id: run.id,
@@ -153,7 +173,7 @@ export function MainAgentLiveWorkPanel({ companyId, agentId, renderSlots }: {
           <span className="font-medium uppercase tracking-(--tracking-caps)">{active ? "Now" : "Last run"}</span>
           <span>Main agent</span>
           <StatusBadge status={run.status} />
-          {(active || run.status === "scheduled_retry" || (Boolean(run.stopSettlement) || ["cancelled", "timed_out"].includes(run.status))) &&
+          {(active || Boolean(run.stopSettlement) || ["cancelled", "timed_out"].includes(run.status)) &&
             <RunCancelButton key={run.id} runId={run.id} issueId={run.issueId} companyId={companyId}
               agentId={agentId} finishCancellation={(Boolean(run.stopSettlement) || ["cancelled", "timed_out"].includes(run.status))} resultJson={run.resultJson} settlement={run.stopSettlement} />}
           {elapsed && <span>{elapsed}</span>}
