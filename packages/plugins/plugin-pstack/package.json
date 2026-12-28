@@ -1,0 +1,27 @@
+{
+  "name": "@paperclipai/plugin-pstack",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Spec-bound parallel development and independent acceptance",
+  "scripts": {
+    "build": "node esbuild.config.mjs",
+    "test": "node esbuild.config.mjs && node --test test/*.test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "paperclipPlugin": {
+    "manifest": "./dist/manifest.js",
+    "worker": "./dist/worker.js",
+    "ui": "./dist/ui/"
+  },
+  "dependencies": {
+    "@paperclipai/plugin-sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.18",
+    "esbuild": "^0.28.2",
+    "react": "^19.2.8",
+    "typescript": "^7.0.2"
+  }
+}

@@ -223,3 +223,135 @@ When you are done iterating locally, publish the package and reinstall the npm-p
 - **Worker restarts but UI is stale.** Hard-reload the page. If you want HMR, run `pnpm dev:ui` and set `devUiUrl` in your manifest to `http://127.0.0.1:4177` during development.
 - **Path arguments fail on Windows.** Quote paths that contain spaces, and prefer absolute paths over `~`-prefixed paths in non-bash shells.
 - **Plugin behaves as if a route or field is missing (e.g. `API route not found`, empty data, or a fallback path triggering unexpectedly).** You are probably installed into a Paperclip instance that does not run your branch code. Run `paperclipai plugin target` and compare the reported API URL and `version` against the branch service you meant to test. See [Targeting a branch / issue-workspace runtime](#targeting-a-branch--issue-workspace-runtime) to run the branch server and point the CLI at it explicitly.
+
+## pstack Automation
+
+Build the SDK and the local package from the same checkout. Use Node 24, Git
+with `merge-tree --write-tree`, bubblewrap, util-linux and Python 3 on Linux.
+The worker uses its own private SQLite journal and exported Git trees. It
+does not modify the host database or create agents, credentials or grants.
+
+```sh
+pnpm --filter @paperclipai/plugin-sdk build
+pnpm --filter @paperclipai/plugin-pstack typecheck
+pnpm --filter @paperclipai/plugin-pstack test
+```
+
+The package test builds the entry points. Follow the local installation steps
+above with the absolute package directory. Verify the project tab and the
+issue panel on a disposable instance before enabling the target. Avoid sharing
+a state directory between instances. Keep the DB, WAL, Git control clone,
+workspaces and diagnostics together in the private operator home. Back up
+that directory while stopped before changing versions.
+
+### Bind one project
+
+An operator puts one entry per company/project pair in
+`~/.config/paperclip-pstack/targets.json` (regular file, owner only, mode
+0600). Supply the existing board owner IDs, HTTPS GitLab base, exact
+repository path and the clone URL returned by the GitLab project API.
+The host Git transport needs its own existing authorization. The project API
+token stays in a separate private file. Never embed it in a clone URL,
+issue, prompt, browser setting, command line or repository.
+
+Example configuration with synthetic values:
+
+```json
+{
+  "company-id/project-id": {
+    "owners": ["board-user-id"],
+    "gitlab": "https://gitlab.example.invalid",
+    "repository": "team/product",
+    "remote": "git@gitlab.example.invalid:team/product.git",
+    "branch": "main",
+    "tokenFile": "/private/gitlab-project-token",
+    "environment": "TP",
+    "requiredJobs": ["related"],
+    "scope": ["client/", "server/"],
+    "allowMerge": false,
+    "mergeUser": 123,
+    "agents": {
+      "gpt": {
+        "runtime": "/private/codex-runtime",
+        "profile": "/private/codex-profile",
+        "network": true,
+        "argv": ["/runtime/bin/node", "/runtime/pstack-agent.js", "gpt", "gpt-model"],
+        "models": ["gpt-model"]
+      },
+      "gemini": {
+        "runtime": "/private/agy-runtime",
+        "profile": "/private/agy-profile",
+        "network": true,
+        "compassBase": "https://gateway.example.invalid/v1",
+        "argv": ["/runtime/bin/node", "/runtime/pstack-agent.js", "gemini", "compass-gemini-4-hydrogen"],
+        "models": ["compass-gemini-4-hydrogen"]
+      },
+      "claude": {
+        "runtime": "/private/reviewer-runtime",
+        "profile": "/private/reviewer-profile",
+        "network": true,
+        "argv": ["/runtime/bin/node", "/runtime/pstack-agent.js", "claude", "claude-model"],
+        "models": ["claude-model"]
+      }
+    },
+    "authorChecks": {
+      "gpt": {"server": ["/usr/bin/python3", "-m", "unittest", "server.test_export"]},
+      "gemini": {"client": ["/usr/bin/node", "--test", "client/export.test.mjs"]}
+    },
+    "preflight": {
+      "server": ["/usr/bin/python3", "-m", "unittest", "server.test_export"],
+      "client": ["/usr/bin/node", "--test", "client/export.test.mjs"],
+      "contract": ["/usr/bin/python3", "-m", "unittest", "server.test_contract"]
+    }
+  }
+}
+```
+
+Each provider runs locally on the configured worker host. Use dedicated,
+non-overlapping runtime and profile directories. Install the matching CC
+Pocket compiled runner and its sibling modules in each runtime, Node and
+the relevant CLI in its bin directory. A profile contains only its approved
+login or gateway reference. The Gemini runner reads its own private
+`compass-key` for a verified native endpoint. For Auto, allow both concrete
+models and select `auto-gemini-4-hydrogen` in argv. A Gemini host lease uses
+`flock` on the local state volume. The optional agent host label identifies a
+slot, it does not forward a job over SSH. No operator home, GitLab token,
+control clone or other candidate is mounted into a provider workspace.
+Network access for providers is opt-in, requires an approved host egress
+policy and exposes the host network to that role. The reviewer sees a
+read-only tree. Checks run without network or profiles. Configure named,
+related checks for the project's actual compile, lint, unit and integration
+coverage. Provide required toolchains in the trusted host image.
+
+### Authorize, observe and recover
+
+Enable the project tab, choose adaptive, swarm, arena or hybrid and set
+repair and submission limits. Auto merge needs both the operator permission
+and project toggle. Create a task document with key `spec` and authorize its
+displayed revision once in the issue panel. One active revision is allowed
+per project. Both authors start from the same commit. The reviewer freezes
+independent checks before seeing the candidates. A failed mandatory check
+eliminates a candidate. Scoring uses 40/25/15/10/10, then change size and
+dependency manifest count. Only the resulting verified commit is pushed.
+
+The project must expose MR pipelines, approvals, approval rules, discussions,
+jobs and deployments. GitLab 17.2 or newer supports ordering the 20 historical
+MRs by merge time. Set `revertEvidence` only where standard revert trailers
+are authoritative. Missing evidence stays unknown. CI log excerpts default to
+empty. Optional `logPatterns` must be operator-reviewed and restricted to
+non-sensitive diagnostics. A changed head, base, owner, target or spec blocks
+stale delivery. GitLab checks approvals again. Auto merge is requested with
+the approved SHA. Confirm TP against the actual merged commit and configured
+environment. Use the issue panel to stop pending execution. A pending merge
+can be withdrawn only for the recorded submitter, SHA and MR using GitLab's
+cancel-auto-merge API. Check any unconfirmed outcome at GitLab. A completed
+merge is never reverted by Stop.
+
+On restart, the worker claims abandoned jobs and reuses committed step
+receipts. It reconciles pushed heads and lost MR replies before any new write.
+An unknown input or merge submission is never blindly repeated. Inspect
+blocked outcomes before starting a revised spec. The default deadline is one
+day. The UI reports unpriced model turns separately and estimates avoided
+submissions compared with sending both candidates on each round. For rollback,
+stop active deliveries, disable the project, confirm queue state and restore the
+previous plugin package. Retain the journal and prior snapshots for recovery.

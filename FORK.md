@@ -1,5 +1,11 @@
 # Paperclip fork
 
+`michael/pstack-orchestration-1228` adds the opt-in `plugin-pstack` package.
+Build its SDK and worker from the same tree. Install the package separately
+on an approved Linux operator host. No server migration, automatic company
+binding or change to existing agents. See the pstack section in
+`doc/plugins/LOCAL_PLUGIN_DEVELOPMENT.md` for setup, acceptance and rollback.
+
 `michael/chat-slot-messages-1228` allows explicit agent messages across the
 same person's numbered Chats with one main. Keep session fences for ordinary
 replies and suppress automatic reply loops. Server release without a migration.
