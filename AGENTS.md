@@ -417,9 +417,11 @@ subset when present. Only a fully unpriced legacy row with zero recorded and
 exact cost may use aggregate tokens under an explicit standard-tier assumption.
 See `docs/guides/board-operator/costs-and-budgets.md`.
 
-HOM-1565: scrolling a narrow Chat with its editor focused keeps the composer
-and navigation visible even without a soft keyboard. Resume ordinary scroll
-tracking after blur without restoring focus. See `docs/agents/ui-features.md`.
+HOM-265: both mobile layouts use the sidebar for navigation. Omit the standalone
+browser toolbar and bottom navigation, including their reserved space. Preserve
+safe areas. HOM-1565 keeps the narrow Chat composer visible while focused, even
+without a soft keyboard. Resume scroll tracking after blur without restoring
+focus. See `docs/agents/ui-features.md`.
 
 The Bridge main Chat model picker refreshes expired catalogs on open. Exact options
 take precedence. Hidden Codex selectors use only complete `collapsedMembers` records

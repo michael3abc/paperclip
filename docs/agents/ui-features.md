@@ -609,10 +609,16 @@ user removes its chip. The upload is aborted after 30 seconds without byte
 progress or 120 seconds waiting for the response after sending the body. A
 `413` displays the file size and the upload path's size-limit error.
 
-## Narrow Chat input (HOM-1565)
+## Mobile shell and narrow Chat input (HOM-265, HOM-1565)
+
+In this fork, both phone layouts omit the standalone Refresh, Share and Open
+in Browser row and the fixed bottom navigation. Use the header menu or swipe
+to open the sidebar for Chat, Tasks, Inbox and New task. Keep contextual page
+controls, the system safe areas and the desktop layout. The bottom navigation
+specimens in the component catalog still demonstrate the upstream design.
 
 While typing with a hardware keyboard, scroll back through the thread without
-losing the caret. The focused editor and bottom navigation stay visible.
+losing the caret. The focused editor stays visible.
 Click outside the editor to resume reading with auto-hide. Scroll toward the
 latest message to reveal the composer again without focusing it. An open soft
 keyboard continues to keep the composer visible.

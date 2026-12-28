@@ -40,6 +40,17 @@ describe("index.css mobile toolbar wrapping and bottom-nav clearance", () => {
     );
   });
 
+  it("removes the phone bar clearance once, including page and overlay offsets", () => {
+    const mobile = css.match(/:root:has\(\.paperclip-app-shell\[data-mobile="true"\]\)\s*\{([^}]+)\}/)?.[1] ?? "";
+    expect(readCustomProperty(mobile, "--mobile-nav-height")).toBe("0px");
+    expect(readCustomProperty(css, "--sz-calc-14")).toBe(
+      "calc(var(--mobile-nav-height) + 1rem + env(safe-area-inset-bottom))",
+    );
+    expect(readCustomProperty(css, "--plugin-shell-mobile-bottom")).toBe(
+      "calc(var(--sz-safe-bottom) + var(--plugin-shell-inset))",
+    );
+  });
+
   it("wraps .design-toolbar-actions and expands inbox search below 48rem", () => {
     const mobileBlocks = readMediaBlocks(css, "width\\s*<\\s*48rem");
     const combined = mobileBlocks.map((block) => block.body).join("\n");
@@ -53,15 +64,15 @@ describe("index.css mobile toolbar wrapping and bottom-nav clearance", () => {
     expect(combined).toMatch(/\.agents-org-controls-reveal:not\(\[data-visible="true"\]\)\s*\{[^}]*display:\s*none;/s);
   });
 
-  it("lifts .agent-selection-bar cleanly above MobileBottomNav below 48rem", () => {
+  it("keeps .agent-selection-bar above the safe area below 48rem", () => {
     const mobileBlocks = readMediaBlocks(css, "width\\s*<\\s*48rem");
     const combined = mobileBlocks.map((block) => block.body).join("\n");
     expect(combined).toMatch(
-      /\.agent-selection-bar\s*\{[^}]*--selection-bar-bottom:\s*calc\(var\(--mobile-nav-height\) \+ var\(--spacing\) \* 3\);/s,
+      /\.agent-selection-bar\s*\{[^}]*--selection-bar-bottom:\s*var\(--mobile-nav-overlay-bottom\);/s,
     );
   });
 
-  it("lifts .agent-config-save-bar above MobileBottomNav below 48rem while preserving cascade and reduced-motion order", () => {
+  it("keeps .agent-config-save-bar above the safe area below 48rem while preserving cascade and reduced-motion order", () => {
     const baseSettingsMatch = css.match(/\.agent-settings-with-save-bar\s*\{[^}]*padding-bottom:\s*calc\(var\(--agent-save-bar-clearance\) \+ var\(--spacing\) \* 4\);[^}]*\}/);
     const mobileSaveBlock = readMediaBlocks(css, "width\\s*<\\s*48rem").find((block) =>
       block.body.includes(".agent-config-save-bar"),

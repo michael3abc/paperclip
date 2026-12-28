@@ -1,5 +1,8 @@
 # Paperclip fork
 
+`michael/mobile-shell-bars-1228` removes both phone navigation bars from the app shell.
+Keep the sidebar and system insets. See `docs/agents/ui-features.md` (HOM-265).
+
 `michael/hom265-goal-working` shows running native Codex Goals in the agent
 sidebar across Chat switches. Publish the T1 overlay and retain the prior UI.
 
