@@ -1,5 +1,9 @@
 # Paperclip fork
 
+`michael/chat-slot-messages-1228` allows explicit agent messages across the
+same person's numbered Chats with one main. Keep session fences for ordinary
+replies and suppress automatic reply loops. Server release without a migration.
+
 `michael/mobile-shell-bars-1228` removes both phone navigation bars from the app shell.
 Keep the sidebar and system insets. See `docs/agents/ui-features.md` (HOM-265).
 

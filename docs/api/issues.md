@@ -955,6 +955,15 @@ the secondary-slot close path, and the list's `conversationSlot` contract.
 - `POST /api/companies/:companyId/chats/:agentRef/:slot/close` closes slots above 1,
   preserving history as an ordinary done task and writing `issue.conversation_closed`.
 
+An active main Chat can use `POST /api/issues/:targetIssueId/comments` to
+message another open slot for the same company, person and agent. Use the
+ordinary body and an optional stable `clientRequestId`. The server verifies
+the sending turn, both Chat identities and current session generations. It
+adds the source slot to the message and retains agent authorship. Only a new
+outbound message requests the normal recipient wake. An answer to that
+delivery is visible without waking the sender again. A changed session is a
+conflict. Automatic final replies and PATCH comments remain session-bound.
+
 For Bridge main Chats the owner with `agent_config:update` may supply
 `{ selection }` on the first POST. An occupied slot then returns 409. For an open
 Chat use `PATCH /api/companies/:companyId/chats/:agentId/:slot/model` with the main

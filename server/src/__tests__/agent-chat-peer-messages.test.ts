@@ -101,6 +101,109 @@ import { issueRoutes } from "../routes/issues.js";
 
   const message = "The launch review moved to Thursday. Please update the agenda you are drafting.";
 
+  async function sibling(f: Seed, userId = f.person) {
+    const [chat] = await db.insert(issues).values({
+      companyId: f.company.id, title: f.chiefChat.title, assigneeAgentId: f.chief.id,
+      conversationAgentId: f.chief.id, conversationUserId: userId, conversationSlot: 2,
+      conversationState: "waiting", status: "in_review", createdByUserId: userId, scope: "chat",
+      conversationSessionGeneration: 3,
+    }).returning();
+    return chat;
+  }
+
+  it("sends between sibling Chats, wakes once and delivers the return without a loop", async () => {
+    const f = await seed();
+    const second = await sibling(f);
+    const path = `/api/issues/${second.id}/comments`;
+    const app = chiefApp(f);
+    const found = await request(app).get(`/api/companies/${f.company.id}/issues`).query({ q: f.chiefChat.title });
+    expect(found.body).toEqual(expect.arrayContaining([expect.objectContaining({
+      id: second.id, conversationAgentId: f.chief.id, conversationUserId: f.person, conversationSlot: 2,
+    })]));
+    const input = { body: "Read the draft", clientRequestId: randomUUID() };
+    const sent = await request(app).post(path).send(input);
+    expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+    expect(sent.body).toMatchObject({ issueId: second.id, authorAgentId: f.chief.id, authorUserId: null,
+      createdByRunId: f.chiefRun.id, body: "**來自 Chat 1 · 代理訊息**\n\nRead the draft" });
+    const requests = () => db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, f.company.id));
+    await vi.waitFor(async () => expect(await requests()).toHaveLength(1), { timeout: 5000 });
+    expect((await requests())[0].payload).toMatchObject({ issueId: second.id, commentId: sent.body.id });
+    const duplicate = await request(app).post(path).send(input);
+    expect(duplicate.body.id).toBe(sent.body.id);
+    expect((await request(app).post(path).send({ body: input.body })).body.id).toBe(sent.body.id);
+    expect((await request(app).post(path).send({ ...input, body: "Changed" })).status).toBe(409);
+    const [replyRun] = await db.insert(heartbeatRuns).values({
+      companyId: f.company.id, agentId: f.chief.id, status: "running", responsibleUserId: f.person,
+      issueId: second.id, contextSnapshot: { issueId: second.id, conversationSessionGeneration: 3, wakeCommentId: sent.body.id },
+    }).returning();
+    await db.update(issues).set({ executionRunId: replyRun.id, conversationState: "active", status: "in_progress" })
+      .where(eq(issues.id, second.id));
+    const reply = await request(chiefApp(f, { runId: replyRun.id }))
+      .post(`/api/issues/${f.chiefChat.id}/comments`).send({ body: "Received" });
+    expect(reply.status, JSON.stringify(reply.body)).toBe(201);
+    expect(reply.body.body).toBe("**來自 Chat 2 · 代理訊息**\n\nReceived");
+    const own = await request(app).post(`/api/issues/${f.chiefChat.id}/comments`).send({ body: "Normal reply" });
+    expect(own.body.body).toBe("Normal reply");
+    expect(await requests()).toHaveLength(1);
+    expect((await issueService(db).getById(f.chiefChat.id))?.executionRunId).toBe(f.chiefRun.id);
+  });
+
+  it("keeps sibling Chat messages scoped to the current sender, owner and live session", async () => {
+    const f = await seed();
+    const second = await sibling(f);
+    const other = await sibling(f, f.otherPerson);
+    const send = (id: string, app = chiefApp(f)) => request(app).post(`/api/issues/${id}/comments`).send({ body: "test" });
+    expect((await send(other.id)).status).toBe(403);
+    expect((await send(second.id, chiefApp(f, { onBehalfOfUserId: f.otherPerson }))).status).toBe(403);
+    await db.update(issues).set({ executionRunId: null }).where(eq(issues.id, f.chiefChat.id));
+    expect((await send(second.id)).status).toBe(409);
+    await db.update(issues).set({ executionRunId: f.chiefRun.id, conversationSessionGeneration: 1 }).where(eq(issues.id, f.chiefChat.id));
+    expect((await send(second.id)).status).toBe(409);
+    expect((await send(f.chiefChat.id)).status).toBe(409);
+    await db.update(issues).set({ conversationSessionGeneration: 0 }).where(eq(issues.id, f.chiefChat.id));
+    await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.id, f.chiefRun.id));
+    expect((await send(second.id)).status).toBe(409);
+    expect(await db.select().from(issueComments).where(eq(issueComments.companyId, f.company.id))).toEqual([]);
+  });
+
+  it("wakes a waiting Chat 1 from Chat 2 without borrowing the sender's session", async () => {
+    const f = await seed();
+    const chat = await sibling(f);
+    await db.update(issues).set({ conversationState: "waiting", executionRunId: null, status: "in_review" })
+      .where(eq(issues.id, f.chiefChat.id));
+    await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, f.chiefRun.id));
+    const [sender] = await db.insert(heartbeatRuns).values({
+      companyId: f.company.id, agentId: f.chief.id, status: "running", responsibleUserId: f.person,
+      issueId: chat.id, contextSnapshot: { issueId: chat.id, taskKey: chat.id, conversationSessionGeneration: 3 },
+    }).returning();
+    await db.update(issues).set({ conversationState: "active", executionRunId: sender.id, status: "in_progress" })
+      .where(eq(issues.id, chat.id));
+    await db.update(agents).set({
+      adapterConfig: { command: process.execPath, args: ["-e", ""] },
+      runtimeConfig: { heartbeat: { enabled: false, wakeOnDemand: true, maxConcurrentRuns: 3 } },
+    }).where(eq(agents.id, f.chief.id));
+    // Internal finalizers never gain cross-slot write authority.
+    await expect(issueService(db).addComment(f.chiefChat.id, "final reply",
+      { agentId: f.chief.id, runId: sender.id, onBehalfOfUserId: f.person }, { completionReply: true }))
+      .rejects.toThrow(/earlier session/);
+    const result = await request(chiefApp(f, { runId: sender.id })).post(`/api/issues/${f.chiefChat.id}/comments`).send({ body: "Look here" });
+    expect(result.status, JSON.stringify(result.body)).toBe(201);
+    expect(result.body.body).toBe("**來自 Chat 2 · 代理訊息**\n\nLook here");
+    await vi.waitFor(async () => {
+      const rows = await db.select({ context: heartbeatRuns.contextSnapshot, status: heartbeatRuns.status,
+        lease: heartbeatRuns.controllerLeaseExpiresAt, error: heartbeatRuns.error })
+        .from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.company.id),
+          sql`${heartbeatRuns.contextSnapshot}->>'wakeCommentId' = ${result.body.id}`));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].context).toMatchObject({ issueId: f.chiefChat.id, conversationSessionGeneration: 0,
+        siblingChatSourceId: chat.id, siblingChatSourceGeneration: 3, wakeReason: "issue_commented" });
+      expect(rows[0].status, rows[0].error ?? "waiting for recipient").toBe("succeeded");
+      expect(rows[0].lease).toBeNull();
+      expect((await issueService(db).getById(f.chiefChat.id))?.executionRunId).toBeNull();
+    }, { timeout: 12_000, interval: 100 });
+    expect((await issueService(db).getById(chat.id))?.executionRunId).toBe(sender.id);
+  }, 20_000);
+
   it("finds the person's chat with another agent through the task search", async () => {
     const f = await seed();
     const response = await request(chiefApp(f))

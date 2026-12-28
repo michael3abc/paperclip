@@ -1,3 +1,4 @@
+import { authorizeSiblingChat, type ChatDestination, type SiblingChatDelivery } from "./sibling-chat-message.js";
 import { agentChatSlotLimit, isMultiChatAgent } from "@paperclipai/shared";
 import { externalWaitPathSql } from "./issue-external-wait-path.js";
 import { recordMcpAttachmentCleanup, type McpAttachmentCleanup } from "./public-mcp/upload-cleanup.js";
@@ -14383,6 +14384,7 @@ export function issueService(db: Db) {
         sourceTrust?: typeof issueComments.$inferInsert.sourceTrust;
         createdAt?: Date | string | null;
         clientRequestId?: string;
+        chatDestination?: ChatDestination;
         proactiveChatMessage?: { sourceTaskId: string; userId: string };
         /** Server-only: authenticated Paperclip messages also belong in the Slack thread. */
         mirrorToSlack?: boolean;
@@ -14399,7 +14401,7 @@ export function issueService(db: Db) {
           .select({ companyId: issues.companyId, conversationAgentId: issues.conversationAgentId })
           .from(issues)
           .where(eq(issues.id, issueId));
-        if (target?.conversationAgentId && target.conversationAgentId !== actor.agentId) {
+        if (target?.conversationAgentId && (target.conversationAgentId !== actor.agentId || options?.chatDestination)) {
           await txOrDb.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`issue-privacy-tree:${target.companyId}`}, 0))`);
         }
       };
@@ -14474,14 +14476,29 @@ export function issueService(db: Db) {
           ownOrigin: instancePublicOrigin(),
         })
         : body;
-      const redactedBody = redactCurrentUserText(linkedBody, currentUserRedactionOptions);
-      if ((actor.userId || actor.agentId) && options?.clientRequestId) {
-        const [existing] = await dbOrTx.select().from(issueComments).where(and(eq(issueComments.issueId, issueId),
-          actor.agentId ? eq(issueComments.authorAgentId, actor.agentId) : eq(issueComments.authorUserId, actor.userId!), eq(issueComments.clientRequestId, options.clientRequestId)));
-        if (existing) {
-          if (existing.body !== redactedBody) throw conflict("Message request ID was already used for different content");
-          return existing;
+      let redactedBody = redactCurrentUserText(linkedBody, currentUserRedactionOptions);
+      let transfer: SiblingChatDelivery | undefined;
+      const destination = options?.chatDestination;
+      const findExisting = async () => {
+        if ((!actor.userId && !actor.agentId) || !options?.clientRequestId) return;
+        const [existing] = await dbOrTx.select().from(issueComments).where(and(
+          eq(issueComments.issueId, issueId),
+          actor.agentId ? eq(issueComments.authorAgentId, actor.agentId) : eq(issueComments.authorUserId, actor.userId!),
+          eq(issueComments.clientRequestId, options.clientRequestId),
+        ));
+        if (existing && ((transfer && existing.createdByRunId !== actor.runId) || existing.body !== redactedBody)) {
+          throw conflict("Message request ID was already used for different content");
         }
+        return existing;
+      };
+      // Ordinary idempotent requests retain their early lookup. A transfer must
+      // first authenticate its source and derive the server's visible label.
+      if (!destination && options?.clientRequestId) {
+        const existing = await findExisting();
+        if (existing) return existing;
+      }
+      if (destination && issue.conversationAgentId !== destination.agentId) {
+        throw conflict("The receiving Chat was closed");
       }
       if (options?.metadata && ("editOf" in options.metadata || "editOfCreatedAt" in options.metadata ||
         "editStoppedStartedRun" in options.metadata || "replacedByCommentId" in options.metadata)) {
@@ -14533,9 +14550,19 @@ export function issueService(db: Db) {
             || run.responsibleUserId !== current.conversationUserId) {
             throw forbidden("Invalid background chat message authority");
           }
+        } else if (destination && runTaskId !== issueId) {
+          if (current.conversationUserId !== destination.userId || current.conversationSessionGeneration !== destination.generation) {
+            throw conflict("The receiving Chat changed while sending");
+          }
+          transfer = await authorizeSiblingChat(dbOrTx, runTaskId, run, current, actor.onBehalfOfUserId);
+          redactedBody = `**來自 Chat ${transfer.sourceSlot} · 代理訊息**\n\n${redactedBody}`;
         } else if (runTaskId !== issueId || run?.contextSnapshot?.conversationSessionGeneration !== current.conversationSessionGeneration) {
           throw conflict("Conversation session changed; this reply belongs to an earlier session");
         }
+      }
+      if (destination && options?.clientRequestId) {
+        const existing = await findExisting();
+        if (existing) return existing;
       }
       if (options?.completionReply && actor.agentId && actor.runId) {
         const delivered = await existingChatCompletionReply(dbOrTx, actor.runId, issueId);
@@ -14657,7 +14684,7 @@ export function issueService(db: Db) {
             actor.onBehalfOfUserId,
           )
         : null;
-      const voiceReply = actor.agentId && createdByRunId && issue.conversationAgentId && !options?.proactiveChatMessage
+      const voiceReply = !transfer && actor.agentId && createdByRunId && issue.conversationAgentId && !options?.proactiveChatMessage
         ? await verifiedVoiceReplyProvenance(dbOrTx, { companyId: issue.companyId, issueId, agentId: actor.agentId, runId: createdByRunId }, redactedBody)
         : null;
       const metadata = issueCommentMetadataSchema
@@ -14811,6 +14838,7 @@ export function issueService(db: Db) {
       }
       if (!comment) throw new Error("Failed to create issue comment");
       await repointChatHandoff(dbOrTx, { id: issueId, companyId: issue.companyId }, actor);
+      if (insertedNewComment && transfer) destination?.onInsert(transfer);
       if (insertedNewComment && authorType === "user" && issue.conversationAgentId) {
         await emitChatStartedIfFirstOwnerTurn(dbOrTx, { issueId, actor, commentIds: [comment.id] });
       }
