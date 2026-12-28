@@ -123,3 +123,49 @@ idle-history proof compares delivered comments and target runs with the current
 handoff: moving a task after a delivered completion can invalidate that historical
 proof (and postpone idle sleep), because the old reply remains in the old Chat.
 This change does not rewrite those delivery receipts or their comments.
+
+## Moved from `AGENTS.md` on 2026-12-28
+
+Moved verbatim; these rules stay binding.
+
+Private discussion groups use private channel topics and separate Ask assignments.
+The English Group composer asks all available members by default. Restrict
+replies to explicit selections and mentions. Only Note saves without asking
+for replies, including while a discussion is active.
+Only a human session starts a discussion. Recheck speaker membership, assignment
+authority and source trust each turn. Preserve personal chats, stopped rounds,
+and paused or terminated identities. See docs/api/issues.md under Group chats.
+
+HOM-1710 keeps Bridge main Harness, model, effort and Fast personal to a Chat.
+HOM-411 keeps the effective Harness fixed in the composer model picker, including
+when reverting or restoring main defaults. Preserve saved billing selections.
+In Chat, list Claude Opus 5.6 and Sonnet 5.6 fallback families first and omit
+their subscription-only choices. Keep the full catalog for saved selections.
+Only the owner with main configuration access may write the Chat revision.
+Pin each turn and preserve source-run interaction routing. Pair with CC Pocket
+`9228f165d` for fresh handoff on provider return. See `docs/agents/main-agents.md`
+and `docs/api/issues.md`.
+
+Main settings: keep the main's concurrency control on Harness / Runtime even
+when Identity is hidden. Project main Chat POSTs create or adopt only their
+configured project's conversation; Chat GETs stay read-only. Bridge main Chats
+use positive conversation slots, with per-person open-tab limits from the main's
+heartbeat.maxConcurrentRuns. Conversation creation/adoption writes scope `chat`; closing a secondary slot
+derives its ordinary task scope from creation provenance. Chat 1 is permanent; closing another slot preserves
+its history as a done task and refuses pending runs or unfinished handoffs. See
+`docs/agents/main-agents.md`. Task notifications follow the latest authorized Chat
+handoff: answering/accepting/rejecting an interaction, main Continue, or a Chat-run
+comment repoints it transactionally. Worker runs cannot repoint it; hidden or
+stale-generation handoffs use the documented routing fallbacks.
+
+For same-agent Chat transfers use only the explicit comment POST for another
+open slot of the same company and person. Verify both sessions, preserve agent
+authorship and source slot, and never wake again for a return. Keep automatic
+final replies scoped to their original Chat. See `docs/api/issues.md`.
+
+HOM-1109: only the board grants/revokes `canConfigureMainWorkers` (default off).
+An available holder may save any same-company project main's worker-policy only;
+keep general configuration/instruction authority, external-instructions admin
+checks, revision/hash concurrency and actual-actor audit. Agent AI connection
+choices must exactly retain saved selections; new agents/company imports never
+inherit this grant. See `docs/api/agents.md`.

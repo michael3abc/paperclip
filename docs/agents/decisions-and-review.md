@@ -151,3 +151,19 @@ isolation, including blocked reviews; time, failed source runs and other Chat
 successes prove nothing. Task/card/attention reads share canonical expiry; cleanup
 never grants access or resumes work. See doc/connections/AI-CONNECTIONS.md and
 docs/agents/decisions-and-review.md.
+
+## Moved from `AGENTS.md` on 2026-12-28
+
+Moved verbatim; these rules stay binding.
+
+Native execution-review commit and released-lock finalization use the saved
+accepted outcome via `nativeEffectiveTerminal`, preserving the raw terminal for
+integrity verification and later human gates. See `docs/agents/decisions-and-review.md`.
+An assigned execution-review decision advances its saved stage after locked
+revalidation; it does not re-enter the worker's new-review admission check.
+
+Delegated-decision wakes carry the original source tasks and reply templates.
+Legacy agents use `/api/agents/me/delegated-requests` to list/get/escalate under
+their own running run and current grant. Reply on the original card with
+`delegationRevision`: questions use `summaryMarkdown`, accept/reject and item
+verdicts use `reason`, approvals use `decisionNote`. See `docs/api/agents.md`.

@@ -196,3 +196,24 @@ Session-bridge-only MCP definitions live in packages/mcp-server/src/session-brid
 keep them separate from the Runner legacy MCP catalog in tools.ts. Regenerate the
 Runner capability source anchors when legacy definitions move, and verify both
 catalog surfaces without granting session-only tools to heartbeat clients.
+
+## Moved from `AGENTS.md` on 2026-12-28
+
+Moved verbatim; these rules stay binding.
+
+For Bridge dispatch, record only step names, outcomes and durations in the
+preparation fields of the existing invocation event. Never cache secrets or
+share an issue read across viewers. Keep both historical redaction bindings
+and recheck company, Chat provenance and activity membership on selected runs.
+Limit eligible run IDs before projecting the recent window. Preserve nested
+scope names when recording preparation. Check action and turn acceptance
+before expanding input receipts. See
+`docs/agents/session-bridge.md` and `doc/DATABASE.md`.
+
+Bridge execution uses the issue UUID for session lookup, authority and persistence
+when the wake task key exactly matches the non-empty identifier loaded in the run's
+company. Preserve the original wake and its authorization. See `docs/agents/session-bridge.md`.
+Before session authority is claimed, a running Bridge run may only relay an explicit
+human-only, no-continuation question for its current execution/checkout issue or
+withdraw its own source-run interaction. Keep the shared middleware/service fence;
+never extend this exception to cancelled, superseded or formerly authorized runs.

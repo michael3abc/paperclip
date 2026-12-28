@@ -762,3 +762,151 @@ saves the multiline objective once and does not send a chat message.
 Use the pencil or `/goal edit` to edit. Escape cancels and Ctrl/Cmd+Enter saves. Pause and resume stay on the row.
 Refresh and Clear goal are under More goal actions. Clearing still requires confirmation.
 Document planning and task goal actions remain available on ordinary tasks.
+
+## Moved from `AGENTS.md` on 2026-12-28
+
+Moved verbatim; these rules stay binding.
+
+Keep alternate personal desktops bound to the signed-in person and company.
+Show only choices supplied by the companion. Never substitute another desktop
+on failure or expose personal desktop selectors to agents.
+
+Keep Orbit in the dark workspace and leave the user's theme choice intact.
+Keep wallpaper and accent preferences together per account. Clear portal styles
+when the workspace unmounts or its account changes.
+Use the native Tasks tab for Orbit. Scope recent tasks to the account, company
+and active conversation agent. Keep TODO and actions with their conversation.
+Use the agent avatar for the welcome and thinking states. See docs/agents/ui-features.md.
+
+Use owner-scoped snapshots for Codex Goal reports between Chat turns.
+Keep them in the transcript, separate from queued delivery and saved comments.
+Only mark a native Goal working while the matching session is running. Keep
+pending requests first and cache only the activity state for sidebar use.
+
+In Agent Chat, let Enter accept the highlighted slash command before sending.
+Keep composition, line breaks and explicit send shortcuts independent.
+Keep a completed `/goal` followed by a line break on the goal path. Preserve
+Markdown in the objective and never post the command as a comment.
+See docs/agents/ui-features.md.
+
+HTML attachment and asset opens use a separate preview tab. Keep the raw
+response as a download and render only through the opaque HTML sandbox.
+Preserve explicit downloads. See docs/agents/ui-features.md.
+
+HOM-265: both mobile layouts use the sidebar for navigation. Omit the standalone
+browser toolbar and bottom navigation, including their reserved space. Preserve
+safe areas. HOM-1565 keeps the narrow Chat composer visible while focused, even
+without a soft keyboard. Resume scroll tracking after blur without restoring
+focus. See `docs/agents/ui-features.md`.
+
+The Bridge main Chat model picker refreshes expired catalogs on open. Exact options
+take precedence. Hidden Codex selectors use only complete `collapsedMembers` records
+that match their saved qualified ID and the current host and provider. Effort and tier
+edits keep the original selector. See `docs/agents/ui-features.md` (HOM-1413).
+
+Task browser viewers require a human cookie instance_admin plus active task-company
+membership; agents always receive 403. Keep task/session/user-bound one-use tickets,
+upgrade-time scope/readiness checks and companion-enforced input ownership. The
+viewer dialog declares aria-modal so task shortcuts cannot archive or navigate
+away while it owns keyboard input. The Chat/task side-panel tab (HOM-1101) is not
+modal: its viewer container is a shortcut-guard target and connects only while
+selected and visible. No configuration disables the feature. See `docs/agents/ui-features.md`,
+`docs/api/issues.md` and `doc/instance-configuration.md` (HOM-1057).
+
+Task-browser canvas presses take control only from the agent while connected,
+ready and idle; replay the first click only after refreshed status confirms this
+user owns input. Never auto-take another human's control or replay into a replaced
+viewer. See `docs/agents/ui-features.md` (HOM-1106). HOM-1173 (Owner 2026-12-09):
+no control buttons; a viewer-bound lease returns control on a press outside the
+viewer region, leaving the panel or `pagehide`, and on the server 120 seconds after
+the viewer's last connection closes. Stale leases never release later control.
+HOM-1195: the coarse-pointer keyboard opens an in-region local field only while
+this viewer owns input. Forward committed text, Backspace, Return and system
+paste after releasing modifiers. Paste shares the desktop limits and warning.
+Blur and remove the field on control loss, disconnect or leave. See
+`docs/agents/ui-features.md`.
+
+HOM-1171: the optional named personal consent profile stays in the task and
+Agent Chat resource menu. Only explicit Linux Chrome selection while idle or
+its open button may create a session. Restored tabs and holder links only
+attach through existing per-task viewer authorization. Keep the holder
+projection company-scoped and preserve controller ownership on open and attach.
+See `docs/api/issues.md` and `doc/instance-configuration.md`.
+
+HOM-1197 stores the ordered `runtimeConfig.taskBrowserProfiles` only through
+board-authorized configuration. Absence uses the host default and `[]` permits
+temporary sessions only. Imports preserve the local policy on existing agents
+and never copy it to new agents. On policy cutover, named MCP requests require
+the signed active run of the task assignee or conversation agent. The companion
+reads policy through its separate credential with no host fallback on failure.
+The human open selects the first allowed consent profile and retains viewer and
+controller authorization. See `docs/api/agents.md` and `doc/instance-configuration.md`.
+
+HOM-1219 uses the companion label and lock state for Tiny11 Chrome under the existing viewer lease. An offline Tiny11 session stays on Tiny11.
+
+Conversation Tasks includes TODO (HOM-1103 / HOM-411 prototype; Owner 2026-12-09):
+keep PROGRESS, NEEDS YOU, WORKING, TODO and RECENTLY FINISHED in order with one shared
+uppercase heading style, no GOAL card, reuse TODO mutations and one live-work query
+owner. WORKING cards use the blue in-progress spinner unless the task waits on someone
+(blocked, queued, review). The TODO tab is retired: saved tabs become Tasks in
+conversations and the read-only TODO document on standalone tasks. See
+`docs/agents/ui-features.md`.
+
+Artifacts V1 Chat/file rows preview audio in `ArtifactPreviewProvider`. Untyped
+same-origin attachment/asset content opens the window before header-only type
+lookup; unsupported types offer Download there, and lookup failures stay visible.
+Preserve modifier clicks and raw/download actions. Open raw serves explicitly listed
+audio MIME types inline; attachment `?download=1` still forces a download. See `docs/agents/ui-features.md`.
+
+HOM-1332: issue attachment uploads preflight against the server's effective
+inclusive limit. Keep the anonymous, no-store attachment limit endpoint in
+OpenAPI. Chat reports byte progress, separates stall and response
+deadlines, and aborts removed uploads. Route preflight denials drain the body
+up to the attachment limit plus 1 MiB before replying. See
+`docs/api/issues.md` and `docs/agents/ui-features.md`.
+
+Progress documents use the shared JSONL v1 contract and the company/issue-authorized
+`GET /api/issues/:id/progress`; filesystem/SSH parsing stays server-owned. Preserve
+bounded reads and per-track errors without raw logs. See `docs/api/issues.md` and
+`docs/agents/ui-features.md` (Classic exposes the panel only).
+
+Chat edit and resend preserves the original, stops only its receiving turn, and excludes superseded input from replay. See `docs/api/issues.md`, `docs/agents/ui-features.md` and `docs/agents/execution-semantics.md` (HOM-1325).
+
+Sidebar and Recents aggregate numbered Chat slots into one row per agent, preserving slot-aware links.
+Agent Chat warmup uses the existing account-scoped task bootstrap cache, at most
+five recent saved Chat slots. Warmup never creates issues; draft/onboarding cold
+opens keep their existing paths. Recent/comment-input activity projections omit the full current
+reference list; full activity and writes retain it. See `docs/agents/ui-features.md`
+and `docs/api/issues.md`.
+Persisted paged Chat resources follow the saved comment window; preserve pending
+and recently resolved interactions, same-run output and transitive file references.
+The per-task cap is 512 Ki UTF-16 code units including aliases/query state, with
+the existing 1 Mi per-user total. Network reads replace these saved projections.
+Agent Chat opens on the recent comment window, pages up on scroll and bounds
+mounted rows as history or live replies grow. Preserve reading anchors, links,
+and live and pending controls. Chat and task file row images wait for visibility.
+Video tiles use the saved thumbnail or a play affordance. Playback starts on demand.
+Task and Agent Chat first paint uses core/bootstrap without execution projections.
+Visible agent/system task status and execution-lock updates refresh detail immediately;
+updates whose raw details were omitted also refresh conservatively. Ordinary updates
+with known details retain deferred refetches. Chat and Classic suppress synthetic
+Working on the observed run's successful finish, preserving new sends, continuations
+and recovery (HOM-1501). Runless Task Chat `in_progress` placeholders recheck
+detail/live/active queries. In both layouts, an observed Working run in `in_progress`
+or `in_review` also rechecks linked runs. Rechecks run every five visible seconds,
+at most six per episode. Hidden tabs pause without resetting the budget. See
+`docs/agents/ui-features.md`.
+Full detail and task-sidebar reads start after paint/idle (bounded by five seconds);
+saved completed Chat transcripts follow the same deferral. Live or missing-answer
+transcripts remain immediate. Known UUID/identifier aliases share the canonical
+in-flight detail query. Company Chat bootstrap batches resolve aliases before per-issue
+authorization and share request-local execution/output-silence facts across
+recent/live/active runs; preserve individual endpoint payloads and recheck grants
+on every request. Queue-line and predecessor-cleanup projection limits remain
+per original recent/live/active read group even when their facts are shared.
+Recovery revalidation still precedes blocker projection.
+Detail-only blocker candidate reads may combine restore and boundary selection;
+locked dispatch, context reset, native resume and recovery-only admission retain
+their ordered checks. The owned-DB detail comparison is in `doc/test-infrastructure.md`.
+
+- Personal CC Pocket Claude and Codex chats offer one native planning mode. Keep task document decisions and saved historical plans independent. Native command reads and controls must resolve the signed-in owner's current Chat binding on the server. Keep the goal outside the editor. Render the preceding turn's latest progress once in the live Chat transcript. Keep delivery details in /status and never submit progress as a message. Open the goal editor only on explicit edit or creation. Never replay an unconfirmed change or route it through ordinary chat. See docs/agents/ui-features.md.

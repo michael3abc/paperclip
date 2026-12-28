@@ -513,3 +513,79 @@ HOM-1114 continues to remove a comment's `nonDelivery` projection when later
 delivery evidence exists; immutable rejection receipts remain. This only affects
 new Retry intents after rollout. Never rewrite historical cancelled runs or
 receipts, recalculate old intent authority, or replay historical messages.
+
+## Moved from `AGENTS.md` on 2026-12-28
+
+Moved verbatim; these rules stay binding.
+
+Main does the requested work directly by default. Delegate only for a worthwhile
+independent parallel deliverable or on explicit request. Preserve Owner input
+priority, native harness compaction and the single-delivery contract in
+`docs/agents/session-bridge.md`. See `docs/agents/execution-semantics.md` for
+cancellation ancestry and routine repair ownership. A missing or conflicting
+shared-worker route needs a corrected selection. Do not substitute the agent
+default or relabel that setup error as a transient retry. Keep telemetry for
+`model_provider_mismatch` aligned with the person-owned configuration codes.
+A resolved unsafe archive requires a matching isolation and settlement receipt
+before an automatic fresh run can proceed. Never apply files from the old root.
+
+Execution is liveness-first (Owner 2026-11-13):
+`/home/michael/services/docs/agents/liveness-first.md` overrides conflicting
+fail-closed rules here. Unknown outcomes abandon, release gates and resend with
+「上一次可能已部分執行，先檢查現況再做」; terminal runs release gates while stop
+proof is collected in the background. Owner Stop/cancel/pause still apply.
+Saved native sessions survive stops/status changes without authorizing a wake; Owner
+Stop/cancel/pause and ordinary input admission remain authoritative. Directory
+overrides do not acquire remote-storage compatibility gates.
+Rejected queued comment input keeps a server-owned `commentNonDelivery` receipt
+in the cancelled run result (HOM-1114), projected as read-only `nonDelivery` on
+comment reads. Show the persistent notice beside that comment in Chat and Classic,
+without granting replay authority. Exclude recovered valid inputs, edited revisions,
+foreign-company/task comments and inputs with later delivery evidence. See
+`docs/api/issues.md` and `docs/agents/execution-semantics.md`.
+Final run replies ending in textual tool calls retain server-owned
+`metadata.unexecutedToolCallText` (HOM-1125). Chat and Classic show the tool names
+with an inert, collapsed raw suffix; never execute or retry it. See
+`docs/agents/ui-features.md`.
+An accepted `/swarm` comment records its request in the same transaction even
+when reopening a task. A duplicate returns the saved marker without another
+wake. See `docs/api/issues.md`.
+Runner receives assigned MCP tools through the controller's PRP relay. The
+retired HTTP gateway environment names remain reserved and must stay out of
+provider environments and materialized homes. See `packages/paperclip-runner/README.md`.
+HOM-1684 checks direct cancellation and same-scope retry ancestry before a
+saved-work claim, continuation, delivery or fold. Keep dispatch revalidation.
+A legacy worker handing its own task to a policy-selected agent reviewer
+commits the write fence with the review and stops the executor after commit.
+Gate release grants no input authority: each saved comment needs its own receipt
+(invalid input cancels without a hold or retry). Owner 2026-12-08 (HOM-411 TODO
+#325, HOM-1126): a new personal board Retry may deliver that same person's
+undelivered input from its exact Stop once; agent/automatic retries and earlier
+Stops never acquire this exception. Recheck saved authority at queue/dispatch.
+Unsafe archives and retained unsaved files keep their scoped file hold until
+verified repair, completed recovery or a fresh-workspace readiness receipt.
+Missing input receipts are unknown: warn and dispatch under ordinary admission;
+only persisted scope/deletion or Owner Stop evidence cancels input (HOM-1003).
+An unstarted queued carrier behind a scoped file-repair hold keeps its original
+row, wake and comments; recheck ordinary admission after repair, without requiring
+strict human-receipt pairing merely to preserve the input (HOM-1031).
+Completed recovery with no special continuation source returns saved input to
+ordinary admission; only an explicit continuation refusal creates a recovery wait.
+Missing, reassigned or terminal tasks are explicit continuation refusals, never
+the no-source outcome of completed recovery.
+Recorded Owner Stop still bounds saved input when cleanup proof is pending;
+only a later authorized message or the exact personal board Retry above can renew its admission.
+See `docs/agents/execution-semantics.md` for retry and input rules.
+Certified temporary Git-scan setup failures keep their bounded preparation retry;
+general deterministic classification must not consume that lane's bootstrap proof.
+Promoting an interrupted-preparation retry clears only its exact same-task terminal
+legacy predecessor's stale checkout. Active or unrelated claims still gate promotion.
+Sandbox provider outages keep one probe per environment and retry with backoff
+up to 30 minutes between attempts. The fifth consecutive failure posts one
+notice with the saved retry time. See `docs/agents/execution-semantics.md`.
+Scheduled disposition-repair supersession proofs cover slots 2 through the saved
+episode's 2/5-attempt limit and bind the immediately preceding source slot.
+
+- A terminal run status releases every gate (workspace, holders, slots, retirement), including remote writer admission. Writer-only legacy board escalations settle with one durable continuation; explicit Owner controls and board-owned unsaved-file export protection remain. Stop evidence is collected best-effort in the background and never blocks admission or dispatch.
+- External Runner reads classified by the server settle definite failures as tool errors. An unknown mutation outcome does not block: the run is resent with the liveness-first prefix so the agent checks current state before repeating it.
+- The system never sets an agent pause, `needs_attention`, `uncertain` or an Owner-intervention requirement; only the Owner pauses or cancels.
