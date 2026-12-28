@@ -235,7 +235,7 @@ describe("issue update comment wakeups", () => {
     vi.doUnmock("../middleware/index.js");
     registerModuleMocks();
     await loadAppModules();
-  });
+  }, 120_000); // Bound cold route graph transforms separately from individual request tests.
 
   beforeEach(() => {
     vi.resetAllMocks();
