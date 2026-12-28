@@ -20,8 +20,8 @@ vi.mock("@/api/issues", () => ({ issuesApi: { listCompact: fixture.list, getDocu
 vi.mock("@/lib/router", () => ({ Link: ({ to, children, ...props }: { to: string; children: ReactNode }) => <a href={to} {...props}>{children}</a> }));
 vi.mock("@/components/MarkdownBody", () => ({ MarkdownBody: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 vi.mock("@/components/coordinator/CoordinatorChatTaskHandoffs", () => ({ useCoordinatorChatTaskHandoffs: () => ({ handoffs: fixture.handoffs, isPending: false, isError: false, hasNextPage: fixture.hasNextPage, fetchNextPage: fixture.fetchNextPage }) }));
-vi.mock("@/components/chat/MainAgentLiveWorkPanel", () => ({ MainAgentLiveWorkPanel: ({ renderSlots }: { renderSlots: (slots: { working: ReactNode; finished: ReactNode }) => ReactNode }) => renderSlots({
-  working: fixture.active ? <div>Now main agent<ul aria-label="Subagents"><li>Subagent audit</li></ul></div> : null,
+vi.mock("@/components/chat/MainAgentLiveWorkPanel", () => ({ MainAgentLiveWorkPanel: ({ issueId, renderSlots }: { issueId: string; renderSlots: (slots: { working: ReactNode; finished: ReactNode }) => ReactNode }) => renderSlots({
+  working: fixture.active ? <div data-chat={issueId}>Now main agent<ul aria-label="Subagents"><li>Subagent audit</li></ul></div> : null,
   finished: fixture.active ? null : <div>Last run</div>,
 }) }));
 vi.mock("@/components/task-progress/TaskProgressPanel", () => ({
@@ -101,6 +101,7 @@ describe("ConversationTasksTodoPanel", () => {
     expect(cards[1].textContent).toContain("Review the blocked task");
     expect(cards[1].textContent).toContain("Second reference to blocked work");
     expect(cards[1].querySelectorAll("button")).toHaveLength(2);
+    expect(working().querySelector("[data-chat]")?.getAttribute("data-chat")).toBe("chat");
     expect(working().textContent?.indexOf("Now main agent")).toBeLessThan(working().textContent!.indexOf("Task 2"));
     expect(working().textContent).not.toContain("Live progress");
     expect(working().textContent).not.toContain("Nothing running right now.");

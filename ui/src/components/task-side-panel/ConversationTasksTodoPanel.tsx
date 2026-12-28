@@ -58,7 +58,7 @@ function ConversationSections({ issue, agentId, sections, tasks }: {
   }
   const hasTaskActivity = cards.length > 0 || tasks.isError || tasks.hasNextPage ||
     (tasks.isPending && tasks.fetchStatus !== "idle");
-  return <MainAgentLiveWorkPanel companyId={issue.companyId} agentId={agentId} renderSlots={({ working, finished }) => (
+  return <MainAgentLiveWorkPanel companyId={issue.companyId} agentId={agentId} issueId={issue.id} renderSlots={({ working, finished }) => (
     <div className="space-y-4" data-orbit-tasks={orbit || undefined} data-testid="conversation-tasks-todo">
       <TaskProgressPanel issueRef={issue.id} hideEmpty />
       {sections.notice}
