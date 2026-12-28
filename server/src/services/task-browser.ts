@@ -183,7 +183,9 @@ export class TaskBrowser {
     });
     await response.body?.cancel();
   }
-  async resolvePersonalProfile(scope: BrowserScope, userId?: string) {
+  async resolvePersonalProfile(scope: BrowserScope, userId?: string): Promise<
+    (ReturnType<typeof taskBrowserPersonalProfile> & { alternate?: z.infer<typeof alternate> }) | null
+  > {
     if (!this.scopedProfiles) return this.personalProfile ? taskBrowserPersonalProfile(this.personalProfile) : null;
     const response = await this.request(`/v1/profiles/personal?${new URLSearchParams({ ...scope, ...(userId && { userId }) })}`);
     const parsed = upstreamPersonalProfile.safeParse(await response.json().catch(() => null));
@@ -194,7 +196,7 @@ export class TaskBrowser {
   async openPersonalProfile(scope: BrowserScope, userId?: string, desktop?: string) {
     if (desktop) {
       const choice = this.scopedProfiles && userId ? await this.resolvePersonalProfile(scope, userId) : null;
-      if (!choice || !("alternate" in choice) || !choice.alternate ||
+      if (!choice?.alternate ||
           (desktop !== choice.alternate.name && desktop !== choice.name)) {
         throw new HttpError(403, "此帳號無法開啟指定的桌面。");
       }
