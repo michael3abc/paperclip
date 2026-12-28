@@ -44,7 +44,11 @@ describe("project main agent helpers", () => {
     });
     const files = (body.instructionsBundle as { files: Record<string, string> }).files;
     expect(files["AGENTS.md"]).toContain("# Demo 主 agent");
-    expect(files["AGENTS.md"]).toContain("### 對外動作與額外費用（Owner 2026-11-21）");
+    expect(files["AGENTS.md"]).toContain("## 共同規則");
+    expect(files["AGENTS.md"]).toContain("對外動作");
+    expect(files["AGENTS.md"]).toContain("額外費用");
+    expect(files["AGENTS.md"]).toContain("正式環境變更");
+    expect(new TextEncoder().encode(files["AGENTS.md"]).length).toBeLessThan(4096);
     expect(files["PROJECT.md"]).toContain("p-1");
     expect(files["PROJECT.md"]).toContain("/home/worker/projects/demo");
   });

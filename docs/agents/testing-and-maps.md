@@ -141,3 +141,57 @@ for the full workflow. Structural checks are not production acceptance.
 
 Preparation Retry fixtures must promote an actually due durable retry. Preserve
 saved directory identity and content; do not assert placement from adapter config.
+
+## Moved from `AGENTS.md` on 2026-12-28
+
+Moved verbatim; these rules stay binding.
+
+Fork migration compatibility checks compare SQL blobs at ancestor merge bases of
+`origin/michael/main` and `upstream/master`; published byte-preserving renumbers
+are inherited history. This guard never substitutes for pending-migration review,
+production backup/history reconciliation, or the isolated clone upgrade. Keep
+published SQL bytes unchanged. See `doc/DATABASE.md`.
+HOM-998 keeps upstream 0515–0518 and shifts the fourteen fork migrations from
+0515–0528 to 0519–0532, preserving SQL bytes and journal `when`. This sync branch
+stays off main and is not deployed. Owned qualification starts from HOM-997's
+527-entry release: apply only upstream 0515–0518, with zero fork replay, valid
+concurrent indexes, `user_recent_tasks` and `tool_invocations.execution_run_id`.
+Keep the five newest snapshots; regenerate with Drizzle and require no extra SQL.
+The filename/hash map is in HOM-998 `sync-decisions`; services profile work is
+reserved for the next release and is outside this sync task.
+
+Sunday HOM-997 upgrade qualification uses the services reviewed profile
+`upstream-sync-0511-0514` (523→527 entries, prefix 509). Preserve its pinned
+SQL, journal metadata and fourteen byte-identical fork migrations; require
+complete public/plugin preservation, scope backfill and existing attachment
+`issue_level=false` checks. See the host's `services/docs/paperclip-release-cutover.md`.
+
+HOM-1567 single-page Chat retention checks run sequentially against synthetic
+loopback data. See `tests/perf/chat-switch/README.md`. Keep heaps local.
+
+Run the smallest relevant checks first; keep behavior with its owning module
+(`rules/module-boundaries.mdc`). Use owned disposable DBs/test notifications;
+never wake real agents. See `docs/agents/testing-and-maps.md` before changing
+test fixtures, verification, maps, stories or recipes.
+Client-mirror fixtures reset their in-memory modules as well as browser storage.
+Parameterized test titles identify distinct rows for exact-case release receipts.
+Recovery fixtures must name the fork rule they exercise and retain its actual
+file-hold evidence; terminal Stop cleanup alone is not a hold. Plain-directory
+fixtures verify no ancestor `.git` without altering host metadata (HOM-1051).
+
+`pnpm verify --base <ref>` runs affected checks; add `--explain` to inspect selection.
+Reuse passing evidence only while inputs and required coverage are unchanged.
+Exit 2 requires explicit scoped verification, never a full-suite fallback. Browser
+suites stay opt-in for changes touching them or explicit CI/release verification.
+For PR handoff, require applicable CI checks for the final revision and record scope,
+revision, environment and result links. Local selection does not replace release,
+browser or platform acceptance. Invalidate changed evidence; report failures,
+interruptions and gaps. Attach deliverables per `doc/AGENT-ARTIFACTS.md`.
+
+Owner policy for this fork (2026-11-07): never run the full test suite, including
+at hand-off, deployment, recovery or as a selector fallback. Run only tests related
+to the change. Use the managed `fork-checks.py --since-release <previous release>`
+workflow; unsupported selection stops explicitly. If a selection expands to
+essentially the whole suite, narrow it and record the file-level rationale before
+execution. Keep build integrity, database backup/history and service readiness
+checks. See `/home/michael/services/README.md` for the deployment contract.

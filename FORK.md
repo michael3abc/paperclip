@@ -79,6 +79,14 @@ reading large run documents. Ship both changes in one paired cutover.
 
 `michael/dispatch-route-20261224` follows `c8f43cc0f8`. Shared-worker routing errors stop before automatic retries and saved-work continuations. Server-only change with no migrations or adapter changes.
 
+## 2026-12-28 instruction files (`michael/agents-md-trim-20261228`)
+
+`AGENTS.md` is the upstream text of `c0114da89d` unchanged, plus one "Fork rules"
+section before "## 1. Purpose". On an upstream sync take the upstream file and
+re-insert that section. The former fork paragraphs moved verbatim to the matching
+`docs/agents/*.md` under "Moved from `AGENTS.md` on 2026-12-28". New project main
+agents get the short bundle in `ui/src/lib/project-main-agent.ts`.
+
 ## 2026-12-24 main dispatch and recovery (`michael/dispatch-flow-20261224`)
 
 Based on `f0e0324402` including HOM-1560 and HOM-1684. Pair with the CC Pocket

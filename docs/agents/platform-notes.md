@@ -176,3 +176,67 @@ and task APIs for legacy adapters. Never require a native-only tool in a legacy 
 Skill heading changes must synchronize both Runner capability inventories
 (`generated/capability` and `spec/capability`), their generated contracts/docs and
 baseline-count tests. Verify both check:capability-contract and check:capability-inventory.
+
+## Moved from `AGENTS.md` on 2026-12-28
+
+Moved verbatim; these rules stay binding.
+
+For a read-only comparison of visible connection grants, use the inventory
+view in `docs/api/tool-connections.md`. Keep its read guard and grant filter
+identical to the editor's. Never infer edit rights from an inventory.
+
+6. Keep deployment policy out of Core.
+Do not hardcode Cloud allowlists, provider choices, or deployment-specific
+defaults here. Core provides generic, documented configuration mechanisms;
+the deployment repository supplies and owns its policy. Changing a Cloud
+policy must not require a Core code change. See
+[harness availability](doc/harness-availability.md) for an example contract.
+
+7. Name the three data paths correctly.
+Apply Telemetry, Observability and run-log review by file path, not word matches;
+see `rules/data-paths.mdc` and `docs/agents/platform-notes.md` for paths and review levels.
+
+Web Push company/agent mutes are personal and company-scoped. Preserve event-author
+plus task conversation/assignee/creator attribution, enqueue and delivery checks,
+permanent skipped receipts, and the dedicated test-push bypass. Mutes never hide
+Inbox, task or Chat content. See `doc/DEVELOPING.md` (Web Push).
+
+Antigravity Runner uses upstream `agy acp` 1.5.19 without an
+`ANTIGRAVITY_HARNESS_PATH` helper declaration (HOM-904 main decision).
+Keep the generic verified helper mechanism and its tests; `agy_local` shared
+host workers retain their own PATH command and subscription policy. See
+`doc/DEVELOPING.md` for callback semantics and the Sunday live-acceptance gap.
+
+For remote MCP connections with `headerPolicy.requireVerifiedAgent`, emit
+the company, agent and gateway-session headers only from authenticated Agent
+run or scoped Bridge credentials. Reserve these names against header
+configuration and caller input. Scope the upstream session cache to the
+verified credential, and keep Apps Test from selecting an Agent identity. An
+approved action rechecks the exact saved credential and run or Bridge scope
+before dispatch. A Tool Gateway session inherits protected control only from
+its authenticated signed run. Verify the run, expiry and responsible identity
+again on use; API keys and request-supplied run IDs confer no protected control.
+Authorized standing instructions can add the per-Agent
+Profile from the configured connection mapping. See
+`doc/connections/GENERIC-REMOTE-MCP.md`.
+
+Connected-account saved sign-ins cannot be deleted or disabled while referenced
+by an active connection/grant; see `docs/api/secrets.md`. Responsibility rollups
+include routine agent IDs and the dashboard routine filter; see `doc/PRODUCT.md`.
+
+HOM-1808 keeps the Compass Astra 6.3 standard-price estimate in an alternate
+display total and preserves the recorded chart. Use a validated by-provider
+subset when present. Only a fully unpriced legacy row with zero recorded and
+exact cost may use aggregate tokens under an explicit standard-tier assumption.
+See `docs/guides/board-operator/costs-and-budgets.md`.
+
+Cost receipts and pricing (`docs/guides/board-operator/costs-and-budgets.md`):
+HOM-1632 validates tiers before live, complete and lost-receipt estimates.
+Each uses the current receipt's pricingContext
+and fills missing fields only from its validated pricingProvenance. Reject
+malformed or conflicting evidence for both settlement and reference estimates.
+HOM-1627 keeps GPT-6.3 Astra receipt pricing separate from the optional
+byProvider referenceUsage subset. Preserve explicit receipt tiers through lost-receipt
+settlement and cost-event projection. Never reprice historical events or include
+that display estimate in totals, chart shares or budgets.
+Reviewed rate-card model additions bump VERSION and sync dashboard subscription estimates; existing priced receipts remain immutable.
