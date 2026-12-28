@@ -34,10 +34,8 @@ import { PropertiesPanel } from "./PropertiesPanel";
 import { CommandPalette } from "./CommandPalette";
 import { KeyboardShortcutsCheatsheet } from "./KeyboardShortcutsCheatsheet";
 import { ToastViewport } from "./ToastViewport";
-import { MobileBottomNav } from "./MobileBottomNav";
 import { WorktreeBanner } from "./WorktreeBanner";
 import { DevRestartBanner } from "./DevRestartBanner";
-import { StandaloneBrowserControls } from "./StandaloneBrowserControls";
 import { RouteErrorBoundary } from "./RouteErrorBoundary";
 import { SidebarShell } from "./SidebarShell.production";
 import { SecondarySidebar } from "./SecondarySidebar.production";
@@ -159,7 +157,7 @@ export function Layout() {
   const mainContentRef = useRef<HTMLElement | null>(null);
   const scrollMemory = useRef(new NavigationScrollMemory());
   const activeScrollKey = useRef<string>(location.key);
-  const mobileNavVisible = useMobileNavVisibility(isMobile, location.pathname);
+  const composerVisible = useMobileNavVisibility(isMobile, location.pathname);
   const mobileViewportRef = useMobileVisualViewport(true);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const matchedCompany = useMemo(() => {
@@ -541,7 +539,6 @@ export function Layout() {
                   "sticky top-0 z-20 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/85",
               )}
             >
-              <StandaloneBrowserControls mobile={isMobile} />
               <BreadcrumbBar />
               {isMobile && isCompanySettingsRoute ? (
                 <div className="border-b border-border px-4 pb-3">
@@ -553,23 +550,16 @@ export function Layout() {
               <main
                 id="main-content"
                 ref={mainContentRef}
-                data-mobile-nav={isMobile ? (mobileNavVisible ? "visible" : "hidden") : undefined}
+                data-mobile-nav={isMobile ? (composerVisible ? "visible" : "hidden") : undefined}
                 tabIndex={-1}
-                // Publish the pinned-composer bottom offset to descendants
-                // (PAP-495): while the auto-hiding mobile nav is on screen, raise
-                // it to the nav height so a sticky composer clears the nav; drop
-                // it back to the safe-area dock when the nav hides. Desktop leaves
-                // the token at its :root default.
+                // Keep the scroll motion for the chat composer independently of page navigation.
                 style={
                   isMobile
                     ? ({
-                      "--tc-composer-bottom": mobileNavVisible
-                          ? "var(--tc-composer-visible-nav-offset)"
-                          : "var(--sz-calc-8)",
-                      "--mobile-nav-motion-duration": mobileNavVisible
+                      "--mobile-nav-motion-duration": composerVisible
                           ? "var(--motion-mobile-nav-enter)"
                           : "var(--motion-mobile-nav-exit)",
-                      "--mobile-nav-motion-ease": mobileNavVisible
+                      "--mobile-nav-motion-ease": composerVisible
                           ? "var(--motion-ease-out-expo)"
                           : "var(--motion-ease-standard)",
                       } as CSSProperties)
@@ -605,7 +595,6 @@ export function Layout() {
           </div>
           </OrbitWorkspace>
         </div>
-        {isMobile && <MobileBottomNav visible={mobileNavVisible} />}
         <CommandPalette />
         <BoardDialogs />
         <CloudTrialGate />

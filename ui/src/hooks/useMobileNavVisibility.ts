@@ -3,7 +3,7 @@ import { MobileNavScrollTracker } from "../lib/mobile-nav-scroll";
 
 /**
  * Opt-in marker for a nested scroll container that should drive the
- * auto-hiding mobile chrome (bottom nav and pinned composer). The value is the
+ * auto-hiding mobile composer. The value is the
  * container's resting edge: `"bottom"` for a chat thread that rests at its
  * latest message, so moving away from the bottom hides the chrome and moving
  * back toward it reveals the chrome again.
@@ -41,7 +41,7 @@ export function useMobileNavVisibility(enabled: boolean, pathname: string): bool
     // A bottom-anchored thread is measured from its latest message, so the
     // tracker's resting zone is the bottom of the thread instead of the top.
     // Tucking the chrome away grows the thread viewport at its bottom edge by
-    // the composer dock plus the nav offset. Measuring against that expanded
+    // the composer dock plus its bottom padding. Measuring against that expanded
     // viewport in both states keeps the reported position continuous across
     // the change: nothing hides until the reader is far enough back that the
     // growth cannot clamp them to the latest message, and once hidden,

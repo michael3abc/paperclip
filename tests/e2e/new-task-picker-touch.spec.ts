@@ -117,7 +117,8 @@ test("new-task assignee, model, and project sheets scroll by touch and retain th
     })),
   }));
   await page.goto(`/${company.issuePrefix}/dashboard`);
-  await page.getByRole("navigation", { name: "Mobile navigation" }).getByRole("button", { name: "New Task", exact: true }).tap();
+  await page.getByRole("button", { name: "Open sidebar", exact: true }).tap();
+  await page.getByRole("button", { name: /^New task$/i }).first().tap();
   const draft = page.getByRole("textbox", { name: "editable markdown" });
   await draft.fill("Keep this touch selection draft");
   const assigneeTrigger = page.getByRole("button", { name: "Select assignee", exact: true });

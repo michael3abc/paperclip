@@ -159,7 +159,9 @@ vi.mock("./AnnouncementWell", () => ({ AnnouncementWell: () => null }));
 vi.mock("./PluginAppShellOverlays", () => ({ PluginAppShellOverlays: () => null }));
 vi.mock("./WorktreeBanner", () => ({ WorktreeBanner: () => null }));
 vi.mock("./DevRestartBanner", () => ({ DevRestartBanner: () => null }));
-vi.mock("./StandaloneBrowserControls", () => ({ StandaloneBrowserControls: () => null }));
+vi.mock("./StandaloneBrowserControls", () => ({
+  StandaloneBrowserControls: () => <div data-testid="standalone-browser-controls" />,
+}));
 vi.mock("./SidebarAccountMenu", () => ({ SidebarAccountMenu: () => <div data-testid="account-menu" /> }));
 vi.mock("./BoardDialogs", () => ({ BoardDialogs: () => null }));
 vi.mock("./CloudTrialGate", () => ({ CloudTrialGate: () => null }));
@@ -204,7 +206,16 @@ describe("Layout mobile drawer & contextual navigation", () => {
     });
   }
 
-  it("renders inline mobile tabs on Agent Detail, opens drawer to global Workspace nav, and layers drawer backdrop above hidden MobileBottomNav", () => {
+  it("keeps the page header without mounting either mobile bar when the drawer is closed", () => {
+    mockSidebarState.sidebarOpen = false;
+    renderAt("/PAP/agents/codexcoder/overview");
+
+    expect(container.querySelector('[data-testid="breadcrumb-bar"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="standalone-browser-controls"]')).toBeNull();
+    expect(container.querySelector('[data-testid="mobile-bottom-nav"]')).toBeNull();
+  });
+
+  it("keeps inline Agent tabs and opens the Workspace drawer above its backdrop", () => {
     renderAt("/PAP/agents/codexcoder/overview");
 
     expect(container.querySelector('[data-testid="agent-contextual-mobile-nav"]')).not.toBeNull();
@@ -228,10 +239,9 @@ describe("Layout mobile drawer & contextual navigation", () => {
     const bottomNav = container.querySelector('[data-testid="mobile-bottom-nav"]');
     const backdrop = container.querySelector('[data-slot="mobile-drawer-backdrop"]');
     const drawer = container.querySelector('[data-mobile-drawer="true"]');
-    expect(bottomNav?.getAttribute("data-visible")).toBe("false");
+    expect(bottomNav).toBeNull();
     expect(backdrop).not.toBeNull();
     expect(drawer).not.toBeNull();
-    expect(Boolean(bottomNav!.compareDocumentPosition(backdrop!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(Boolean(backdrop!.compareDocumentPosition(drawer!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 

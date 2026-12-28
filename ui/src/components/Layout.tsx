@@ -29,10 +29,8 @@ import { KeyboardShortcutsCheatsheet } from "./KeyboardShortcutsCheatsheet";
 import { ToastViewport } from "./ToastViewport";
 import { AnnouncementWell } from "./AnnouncementWell";
 import { PluginAppShellOverlays } from "./PluginAppShellOverlays";
-import { MobileBottomNav } from "./MobileBottomNav";
 import { WorktreeBanner } from "./WorktreeBanner";
 import { DevRestartBanner } from "./DevRestartBanner";
-import { StandaloneBrowserControls } from "./StandaloneBrowserControls";
 import { RouteErrorBoundary } from "./RouteErrorBoundary";
 import { AgentConversationsSidebar } from "./AgentConversationsSidebar";
 import { useAgentChatEnabled } from "../hooks/useAgentChatEnabled";
@@ -178,7 +176,7 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
   const mainContentRef = useRef<HTMLElement | null>(null);
   const scrollMemory = useRef(new NavigationScrollMemory());
   const activeScrollKey = useRef<string>(location.key);
-  const mobileNavVisible = useMobileNavVisibility(isMobile, location.pathname);
+  const composerVisible = useMobileNavVisibility(isMobile, location.pathname);
   const mobileViewportRef = useMobileVisualViewport(true);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const matchedCompany = useMemo(() => {
@@ -606,7 +604,6 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
               isMobile && "sticky top-0 z-20 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/85",
             )}
           >
-            <StandaloneBrowserControls mobile={isMobile} />
             <BreadcrumbBar showPropertiesToggle={isAgentChatRoute} toolbarAction={chatListCollapsed ? <AgentConversationsSidebar compact /> : undefined} />
             {mobileContextualNav}
           </div>
@@ -635,32 +632,20 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
                 data-chat-inset-column={desktopAgentChat && useInsetTaskDetailHeader ? "" : undefined}
                 className={desktopAgentChat && useInsetTaskDetailHeader ? "flex min-h-0 min-w-0 flex-1 flex-col" : "contents"}
               >
-              {!isMobile && useInsetTaskDetailHeader ? (
-                <>
-                  <StandaloneBrowserControls mobile={false} />
-                  <BreadcrumbBar taskDetailLayout />
-                </>
-              ) : null}
+              {!isMobile && useInsetTaskDetailHeader ? <BreadcrumbBar taskDetailLayout /> : null}
               <main
               id="main-content"
               ref={mainContentRef}
-              data-mobile-nav={isMobile ? (mobileNavVisible ? "visible" : "hidden") : undefined}
+              data-mobile-nav={isMobile ? (composerVisible ? "visible" : "hidden") : undefined}
               tabIndex={-1}
-              // Publish the pinned-composer bottom offset to descendants
-              // (PAP-495): while the auto-hiding mobile nav is on screen, raise
-              // it to the nav height so a sticky composer clears the nav; drop
-              // it back to the safe-area dock when the nav hides. Desktop leaves
-              // the token at its :root default.
+              // Keep the scroll motion for the chat composer independently of page navigation.
               style={
                 isMobile
                   ? ({
-                      "--tc-composer-bottom": mobileNavVisible
-                        ? "var(--tc-composer-visible-nav-offset)"
-                        : "var(--tc-composer-hidden-nav-offset)",
-                      "--mobile-nav-motion-duration": mobileNavVisible
+                      "--mobile-nav-motion-duration": composerVisible
                         ? "var(--motion-mobile-nav-enter)"
                         : "var(--motion-mobile-nav-exit)",
-                      "--mobile-nav-motion-ease": mobileNavVisible
+                      "--mobile-nav-motion-ease": composerVisible
                         ? "var(--motion-ease-out-expo)"
                         : "var(--motion-ease-standard)",
                     } as CSSProperties)
@@ -701,7 +686,6 @@ export function Layout({ sidebarSections }: { sidebarSections?: ReactNode }) {
         </div>
         </OrbitWorkspace>
       </div>
-      {isMobile && <MobileBottomNav visible={mobileNavVisible && !sidebarOpen} />}
       {isMobile && sidebarOpen && (
         <button
           type="button"
