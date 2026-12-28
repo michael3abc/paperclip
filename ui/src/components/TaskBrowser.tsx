@@ -30,7 +30,7 @@ export function useOpenTaskBrowser(issueId: string, status: TaskBrowserStatusQue
   const queryKey = ["task-browser", issueId];
   const pending = useRef(false);
   const mutation = useMutation({
-    mutationFn: () => taskBrowserApi.open(issueId),
+    mutationFn: (desktop: string | undefined) => desktop ? taskBrowserApi.open(issueId, desktop) : taskBrowserApi.open(issueId),
     retry: false,
     onSuccess: async data => {
       await queryClient.cancelQueries({ queryKey, exact: true });
@@ -43,9 +43,14 @@ export function useOpenTaskBrowser(issueId: string, status: TaskBrowserStatusQue
     const data = status.data;
     if (pending.current || status.error || !data?.configured || !data.personalProfile || data.session || data.personalProfile.holder) return;
     pending.current = true;
-    mutation.mutate();
+    mutation.mutate(undefined);
   }
-  return { open, isPending: mutation.isPending, error: mutation.error };
+  function openAlternate(name: string, onSuccess: () => void, onError: (error: Error) => void) {
+    if (pending.current || status.error || !status.data?.configured || status.data.personalProfile?.alternate?.name !== name) return;
+    pending.current = true;
+    mutation.mutate(name, { onSuccess, onError });
+  }
+  return { open, openAlternate, isPending: mutation.isPending, error: mutation.error };
 }
 
 // Several surfaces (header button, dialog, side-panel tab and its auto-open

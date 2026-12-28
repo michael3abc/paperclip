@@ -15,8 +15,9 @@ export const taskBrowserControlResultSchema = z.object({
   ok: z.literal(true), lease: z.string().optional(), released: z.boolean().optional(),
 });
 export const taskBrowserViewerTicketRequestSchema = z.object({ viewerId: taskBrowserViewerIdSchema.optional() }).strict();
-export const taskBrowserOpenSchema = z.object({}).strict();
 export const taskBrowserProfileNameSchema = z.string().regex(/^[a-z0-9-]{1,40}$/);
+// Human-only selector. The companion decides which fixed desktops the user may open.
+export const taskBrowserOpenSchema = z.object({ desktop: taskBrowserProfileNameSchema.optional() }).strict();
 export const taskBrowserChromeDirectorySchema = z.string().max(40).regex(/^(?:Default|Profile [1-9][0-9]*)$/);
 export const TASK_BROWSER_PROFILE_LIMIT = 32;
 export const taskBrowserAgentProfileSchema = z.object({
@@ -71,6 +72,7 @@ export const taskBrowserStatusSchema = z.object({
   personalProfile: z.object({
     name: taskBrowserProfileNameSchema,
     holder: taskBrowserHolderSchema.nullable(),
+    alternate: z.object({ name: taskBrowserProfileNameSchema, label: z.string().min(1).max(120) }).optional(),
     label: z.string().default(TASK_BROWSER_LINUX_LABEL),
     backend: taskBrowserSessionSchema.shape.backend,
   }).nullable().default(null),

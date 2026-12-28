@@ -174,6 +174,11 @@ its label until it ends. The viewer shows offline and lock holder state and
 explains a refused takeover. An offline Tiny11 viewer reconnects to its own
 session. The same viewer-bound lease and handback rules apply to both backends.
 
+When the companion offers a second personal desktop, **+** lists both by name.
+Choosing the alternate opens the singleton tab after authorization succeeds.
+Close the current viewer before switching. Busy or unavailable desktops leave
+the other one untouched. No agent gains desktop access through this menu.
+
 HOM-1256: QEMU sends no cursor shape for the Tiny11 guest, so the Tiny11 viewer
 sets noVNC `showDotCursor`. A local dot follows the pointer in the same frame
 while the guest redraws. A visible guest cursor shape replaces the dot, and the

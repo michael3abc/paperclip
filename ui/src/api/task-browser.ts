@@ -8,7 +8,7 @@ export const taskBrowserApi = {
   // `fresh`: a read after a take must not join an older in-flight poll that predates it.
   status: (issueId: string) => api.get<unknown>(base(issueId), { cache: "no-store", fresh: true })
     .then(data => taskBrowserStatusSchema.parse(data)),
-  open: (issueId: string) => api.post<unknown>(base(issueId), {}).then(data => taskBrowserStatusSchema.parse(data)),
+  open: (issueId: string, desktop?: string) => api.post<unknown>(base(issueId), desktop ? { desktop } : {}).then(data => taskBrowserStatusSchema.parse(data)),
   /** One single-use VNC ticket for one mounted viewer; `viewerId` stays the same across its reconnects (HOM-1173). */
   ticket: (issueId: string, viewerId: string) =>
     api.post<TaskBrowserViewerTicket>(`${base(issueId)}/viewer-ticket`, { viewerId }),

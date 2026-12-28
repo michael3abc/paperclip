@@ -4,6 +4,7 @@ import { TaskAttachmentPanel } from "./TaskAttachmentPanel";
 import { focusPlanPane, scheduleTaskPaneScroll } from "./task-pane-focus";
 import { useQueryView } from "@/components/QueryView";
 import { useTaskBrowsers } from "@/hooks/useTaskBrowsers";
+import { useOptionalToastActions } from "@/context/ToastContext";
 import { TaskBrowserTabContent, isActiveTaskBrowserSession, useOpenTaskBrowser, useTaskBrowserStatus } from "@/components/TaskBrowser";
 import { claimTaskBrowserArrival } from "@/lib/task-browser-arrivals";
 import { notifyTaskPluginPanelClosed, taskPluginPanelActivationKey, taskPluginPanelId, type TaskPluginPanel } from "@/hooks/useTaskPluginPanels";
@@ -465,6 +466,7 @@ function TaskSidePanelForScope({
   const sessionLabel = taskBrowserSession?.label;
   const personalBrowserLabel = (personalSession ? sessionLabel : personalProfile?.holder?.label)
     ?? personalProfile?.label ?? TASK_BROWSER_LINUX_LABEL;
+  const desktopToast = useOptionalToastActions();
   const openTaskBrowser = useOpenTaskBrowser(issue.id, taskBrowserStatus);
   const taskBrowserTakeover = taskBrowserActive ? taskBrowserSession.takeoverRequest : null;
   useEffect(() => {
@@ -773,6 +775,12 @@ function TaskSidePanelForScope({
         searchText: `chrome browser 瀏覽器 ${personalProfile.backend} ${personalProfile.name}`,
         alreadyOpen: controller.tabs.some(tab => tab.payload.kind === "task-browser" && (personalSession || tab.payload.personal)) });
     }
+    const other = personalProfile?.alternate;
+    if (other) {
+      primary.push({ id: `personal-desktop:${other.name}`, label: other.label, icon: <Monitor />,
+        description: personalSession ? "請先關閉使用中的桌面分頁" : "可開啟",
+        searchText: `desktop 桌面 ${other.name}` });
+    }
     if (taskBrowserEnabled && taskBrowserActive && !personalSession) {
       primary.push({ id: TASK_BROWSER_TAB_ID, label: "瀏覽器", description: taskBrowserTakeover ? "Agent 請你接手" : taskBrowserSession?.pageTitle || "Agent 目前的瀏覽器", icon: <Monitor />, alreadyOpen: controller.tabs.some(tab => tab.id === TASK_BROWSER_TAB_ID) });
     }
@@ -844,7 +852,15 @@ function TaskSidePanelForScope({
 
   function selectLauncherItem(item: SidePanelLauncherItem) {
     markInteracted();
-    if (item.id === TASK_BROWSER_TAB_ID || item.id === "linux-chrome") {
+    if (item.id.startsWith("personal-desktop:")) {
+      // Do not mount the default desktop while the selected one is being authorized.
+      openTaskBrowser.openAlternate(item.id.slice("personal-desktop:".length), () => {
+        const tab = taskPanelTaskBrowserTab(true, item.label);
+        controller.openTab(tab);
+        controller.updateTab(tab.id, tab);
+      }, error => desktopToast?.pushToast({ title: `無法開啟 ${item.label}`, body: error.message, tone: "error" }));
+    }
+    else if (item.id === TASK_BROWSER_TAB_ID || item.id === "linux-chrome") {
       const personal = item.id === "linux-chrome";
       const tab = taskPanelTaskBrowserTab(personal, item.label);
       controller.openTab(tab);

@@ -502,6 +502,31 @@ describe("TaskSidePanel", () => {
       expect((await openLauncher()).some((item) => item.textContent?.includes("瀏覽器"))).toBe(false);
     });
 
+    it.each([null, "agent-1"])("opens only the selected alternate desktop for task/chat %s", async conversationAgentId => {
+      const alternate = { name: "shopee-e-tiny11", label: "Shopee-E Tiny11" };
+      const primary = { name: "shopee-windows", label: "Shopee-E Windows 桌面" };
+      taskBrowserFixture.status = { configured: true, session: null, personalProfile: {
+        ...primary, backend: "tiny11", alternate, holder: null,
+      } };
+      vi.mocked(taskBrowserApi.open).mockImplementation(async () => {
+        const status = { configured: true, personalProfile: { ...alternate, backend: "tiny11", holder: null, alternate: primary },
+          session: browserSession({ profile: alternate.name, consent: true, backend: "tiny11", label: alternate.label, backendStatus: null }) } as TaskBrowserStatus;
+        taskBrowserFixture.status = status;
+        return status;
+      });
+      await render(panel({ issue: issue({ conversationAgentId }), taskBrowserEnabled: true }));
+      await settle();
+      const items = await openLauncher();
+      expect(items.some(item => item.textContent?.includes(primary.label))).toBe(true);
+      expect(taskBrowserApi.open).not.toHaveBeenCalled();
+      await act(async () => items.find(item => item.textContent?.includes(alternate.label))!.click());
+      await settle();
+      expect(taskBrowserApi.open).toHaveBeenCalledExactlyOnceWith("task-1", alternate.name);
+      expect(selected()).toBe("task-browser");
+      expect(container.querySelector("#side-panel-tab-task-browser")?.textContent).toContain(alternate.label);
+      expect(tabIds().filter(id => id === "task-browser")).toHaveLength(1);
+    });
+
     it.each([
       { name: "owner-fixture", backend: "linux", label: "Linux Chrome" },
       { name: "tiny11", backend: "tiny11", label: "Tiny11 Chrome" },

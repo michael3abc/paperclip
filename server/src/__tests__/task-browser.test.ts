@@ -28,7 +28,7 @@ let session: Record<string, any> | null;
 let listedSessions: Record<string, unknown>[] | null;
 let openingError: { status: number; code: string } | null;
 let controlError: { status: number; code: string } | null;
-let profileChoice: { profile: string | null; label?: string | null; backend?: string };
+let profileChoice: { profile: string | null; label?: string | null; backend?: string; alternate?: { name: string; label: string } };
 let holderCompany: string;
 let calls: { method: string; path: string; body: unknown }[];
 let clients: InstanceType<typeof WebSocket>[];
@@ -92,7 +92,7 @@ beforeEach(async () => {
     }
     if (req.method === "POST" && req.url === "/v1/sessions") {
       if (openingError) { res.writeHead(openingError.status).end(JSON.stringify({ error: openingError.code })); return; }
-      res.end(JSON.stringify({ ...session, ...body, ...(body.policySelect ? { profile: profileChoice.profile } : {}) }));
+      res.end(JSON.stringify({ ...session, ...body, ...(body.policySelect ? { profile: body.desktop ?? profileChoice.profile } : {}) }));
       return;
     }
     if (req.url!.startsWith("/v1/novnc/")) { res.end("export default class RFB {}"); return; }
@@ -390,6 +390,26 @@ it("uses the companion's task policy for explicit opens and board-only company d
   expect((await editor.get(url)).body).toEqual({ profiles: [{ profile: "assigned-profile", chromeProfile: "Default", label: "Fixture user" }] });
 });
 
+it("passes only an offered personal desktop with the signed-in identity", async () => {
+  const api = request(app(owner, scopedBrowser));
+  const alternate = { name: "office-vm", label: "Office VM" };
+  profileChoice = { profile: "office-pc", label: "Office PC", backend: "tiny11", alternate };
+  listedSessions = [];
+  expect((await api.get(base)).body.personalProfile.alternate).toEqual(alternate);
+  expect(calls.some(c => c.path.startsWith("/v1/profiles/personal?") && c.path.includes("userId=owner"))).toBe(true);
+  expect((await api.post(base).send({ desktop: "unknown" })).status).toBe(403);
+  expect((await api.post(base).send({ desktop: alternate.name, userId: "owner" })).status).toBe(400);
+  expect(posts()).toEqual([]);
+  session = { ...session, backend: "tiny11", label: alternate.label };
+  const response = await api.post(base).send({ desktop: alternate.name });
+  expect(response.status).toBe(200);
+  expect(response.body.personalProfile.name).toBe(alternate.name);
+  expect(posts()).toEqual([{ ...scope, policySelect: true, consent: true, userId: "owner", desktop: alternate.name }]);
+  delete profileChoice.alternate;
+  expect((await api.post(base).send({ desktop: alternate.name })).status).toBe(403);
+  expect(posts()).toHaveLength(1);
+});
+
 it("projects the Tiny11 choice and the company-scoped holder or newly opened session", async () => {
   const api = request(app(owner, scopedBrowser));
   profileChoice = { profile: "tiny11", backend: "tiny11", label: "Tiny11 Chrome (fixture)" };
@@ -419,7 +439,7 @@ it("keeps the existing Linux consent session selected until it ends", async () =
   expect((await api.get(base)).body.personalProfile).toEqual({
     name: "owner-chrome", backend: "linux", label: "Linux Chrome", holder: null,
   });
-  expect(calls.map(call => call.path)).toEqual([`/v1/sessions?issueId=${issueId}&companyId=company`]);
+  expect(calls.map(call => call.path)).toEqual([`/v1/sessions?issueId=${issueId}&companyId=company&userId=owner`]);
   session = null;
   expect((await api.get(base)).body.personalProfile).toEqual({
     name: "tiny11", backend: "tiny11", label: "Tiny11 Chrome", holder: null,

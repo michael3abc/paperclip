@@ -7,12 +7,14 @@ import {
 } from "@paperclipai/shared";
 import { conflict, HttpError, notFound, tooManyRequests } from "../errors.js";
 
+const alternate = z.object({ name: taskBrowserProfileNameSchema, label: z.string().min(1).max(120) }).optional();
 const upstreamSession = taskBrowserSessionSchema.omit({ control: true }).extend({
+  alternate,
   id: z.string().min(1), issueId: z.string(), companyId: z.string(),
   control: z.object({ mode: z.enum(["agent", "human"]), userId: z.string().optional(), since: z.string() }),
 });
 const upstreamPersonalProfile = taskBrowserSessionSchema.pick({ profile: true, label: true, backend: true }).extend({
-  profile: taskBrowserProfileNameSchema.nullable(),
+  profile: taskBrowserProfileNameSchema.nullable(), alternate,
 });
 const upstreamError = z.object({ error: z.string(), profile: taskBrowserProfileNameSchema.optional() });
 const tiny11ControlErrors = {
@@ -21,6 +23,7 @@ const tiny11ControlErrors = {
   tiny11_unavailable: [503, "Tiny11 Chrome 目前離線（VM 或接手服務未執行），不會改用其他瀏覽器。"],
 } as const;
 const openErrors = {
+  viewer_forbidden: [403, "此帳號無法開啟指定的桌面。"],
   profile_in_use: [409, "此瀏覽器設定檔正在其他任務使用中。"],
   session_mode_conflict: [409, "此任務已有其他瀏覽器工作階段。請先關閉該瀏覽器。"],
   automation_profile: [409, "這個設定檔已有自動化瀏覽器資料，無法以同意模式開啟。"],
@@ -157,8 +160,8 @@ export class TaskBrowser {
     try { return z.array(upstreamSession).parse(await response.json()); }
     catch { throw new HttpError(502, "Task browser returned an invalid session list"); }
   }
-  async session(scope: BrowserScope) {
-    const sessions = await this.sessions({ issueId: scope.issueId, companyId: scope.companyId });
+  async session(scope: BrowserScope, userId?: string) {
+    const sessions = await this.sessions({ issueId: scope.issueId, companyId: scope.companyId, ...(userId && this.scopedProfiles ? { userId } : {}) });
     return sessions.find(session => session.issueId === scope.issueId && session.companyId === scope.companyId
       && session.state !== "closed") ?? null;
   }
@@ -180,23 +183,31 @@ export class TaskBrowser {
     });
     await response.body?.cancel();
   }
-  async resolvePersonalProfile(scope: BrowserScope) {
+  async resolvePersonalProfile(scope: BrowserScope, userId?: string) {
     if (!this.scopedProfiles) return this.personalProfile ? taskBrowserPersonalProfile(this.personalProfile) : null;
-    const response = await this.request(`/v1/profiles/personal?${new URLSearchParams(scope)}`);
+    const response = await this.request(`/v1/profiles/personal?${new URLSearchParams({ ...scope, ...(userId && { userId }) })}`);
     const parsed = upstreamPersonalProfile.safeParse(await response.json().catch(() => null));
     if (!parsed.success) throw new HttpError(502, "Task browser returned an invalid personal browser profile");
     const { profile, backend, label } = parsed.data;
-    return profile ? taskBrowserPersonalProfile(profile, backend, label) : null;
+    return profile ? { ...taskBrowserPersonalProfile(profile, backend, label), alternate: parsed.data.alternate } : null;
   }
-  async openPersonalProfile(scope: BrowserScope) {
+  async openPersonalProfile(scope: BrowserScope, userId?: string, desktop?: string) {
+    if (desktop) {
+      const choice = this.scopedProfiles && userId ? await this.resolvePersonalProfile(scope, userId) : null;
+      if (!choice || !("alternate" in choice) || !choice.alternate ||
+          (desktop !== choice.alternate.name && desktop !== choice.name)) {
+        throw new HttpError(403, "此帳號無法開啟指定的桌面。");
+      }
+    }
     const profile = this.personalProfile;
     if (!this.scopedProfiles && !profile) throw notFound("Personal browser profile is not configured");
     const response = await this.request("/v1/sessions", {
-      method: "POST", body: JSON.stringify({ ...scope, ...(this.scopedProfiles ? { policySelect: true } : { profile }), consent: true }),
+      method: "POST", body: JSON.stringify({ ...scope, ...(this.scopedProfiles ? { policySelect: true } : { profile }), ...(desktop && { desktop, userId }), consent: true }),
     });
     const parsed = upstreamSession.safeParse(await response.json().catch(() => null));
     if (!parsed.success || parsed.data.issueId !== scope.issueId || parsed.data.companyId !== scope.companyId
-      || !parsed.data.profile || (!this.scopedProfiles && parsed.data.profile !== profile)
+      || !parsed.data.profile || (desktop && (parsed.data.profile !== desktop || parsed.data.backend !== "tiny11"))
+      || (!this.scopedProfiles && parsed.data.profile !== profile)
       || !parsed.data.consent || parsed.data.state !== "ready") {
       throw new HttpError(502, "Task browser returned an invalid personal browser session");
     }

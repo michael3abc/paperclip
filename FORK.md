@@ -145,6 +145,10 @@ The local release line is `michael/main`; previous releases and consolidation me
 
 ## 2026-12-07 task browser viewer (HOM-1057 / HOM-1063 / HOM-1065)
 
+Branch `michael/shopee-e-tiny11-1228` adds explicit selection of an alternate
+personal desktop to the task and chat sidebar. The companion validates the
+owner and company and refuses switches while the first viewer is in use.
+
 Custom branch `michael/hom1057-task-browser` adds the opt-in task browser REST/WS
 proxy and IssueDetail noVNC viewer with takeover, release and close. Human cookie
 instance-admin plus active company membership is required; single-use viewer

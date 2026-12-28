@@ -62,13 +62,13 @@ export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
   router.get("/issues/:id/browser-session", async (req, res) => {
     if (!browser.configured) { res.json({ configured: false, session: null, personalProfile: null }); return; }
     const scope = res.locals.browserScope;
-    const session = await browser.session(scope);
+    const session = await browser.session(scope, req.actor.userId!);
     if (session) browser.observe(session);
     const sessionProfile = session?.consent && session.profile
-      ? taskBrowserPersonalProfile(session.profile, session.backend, session.label) : null;
+      ? { ...taskBrowserPersonalProfile(session.profile, session.backend, session.label), alternate: session.alternate } : null;
     const profile = session && browser.scopedProfiles ? sessionProfile
       : sessionProfile && sessionProfile.name === browser.personalProfile ? sessionProfile
-      : await browser.resolvePersonalProfile(scope);
+      : await browser.resolvePersonalProfile(scope, req.actor.userId!);
     res.json({
       configured: true,
       session: session ? browser.publicSession(session, req.actor.userId!) : null,
@@ -76,9 +76,10 @@ export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
     });
   });
   router.post("/issues/:id/browser-session", async (req, res) => {
-    if (!taskBrowserOpenSchema.safeParse(req.body).success) throw badRequest("Expected an empty JSON object");
+    const parsed = taskBrowserOpenSchema.safeParse(req.body);
+    if (!parsed.success) throw badRequest("Expected an optional personal desktop selection");
     const scope = res.locals.browserScope;
-    const session = await browser.openPersonalProfile(scope).catch(async (error: unknown) => {
+    const session = await browser.openPersonalProfile(scope, req.actor.userId!, parsed.data.desktop).catch(async (error: unknown) => {
       const details = error instanceof HttpError ? error.details as { code?: string; profile?: string } | undefined : undefined;
       if (error instanceof HttpError && details?.code === "profile_in_use") {
         const profile = details.profile ?? browser.personalProfile;
@@ -90,7 +91,7 @@ export function taskBrowserRoutes(db: Db, browser: TaskBrowser) {
     await logActivity(db, { companyId: scope.companyId, actorType: "user", actorId: req.actor.userId!,
       action: "task_browser.open", entityType: "issue", entityId: scope.issueId, details: { sessionId: session.id } });
     res.json({ configured: true, session: browser.publicSession(session, req.actor.userId!),
-      personalProfile: { ...taskBrowserPersonalProfile(session.profile, session.backend, session.label), holder: null } });
+      personalProfile: { ...taskBrowserPersonalProfile(session.profile, session.backend, session.label), alternate: session.alternate, holder: null } });
   });
   router.post("/issues/:id/browser-session/viewer-ticket", async (req, res) => {
     const parsed = taskBrowserViewerTicketRequestSchema.safeParse(req.body ?? {});

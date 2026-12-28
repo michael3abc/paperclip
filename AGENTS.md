@@ -1,5 +1,9 @@
 # AGENTS.md
 
+Keep alternate personal desktops bound to the signed-in person and company.
+Show only choices supplied by the companion. Never substitute another desktop
+on failure or expose personal desktop selectors to agents.
+
 Keep Orbit in the dark workspace and leave the user's theme choice intact.
 Keep wallpaper and accent preferences together per account. Clear portal styles
 when the workspace unmounts or its account changes.
