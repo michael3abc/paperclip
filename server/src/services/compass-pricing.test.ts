@@ -47,6 +47,8 @@ describe("Compass receipt pricing at the upstream vendor's list price", () => {
     expect(priceCompassReceipt(previous)).toBe(previous);
   });
   it.each([
+    ["claude-opus-5-6", "0.270291600"],
+    ["claude-sonnet-5-6", "0.135145800"],
     ["compass-opus5.6[1m]", "0.270291600"],
     ["compass-sonnet5.6", "0.135145800"],
   ])("prices %s and preserves its selector", (model, cost) => {
@@ -96,6 +98,7 @@ describe("Compass receipt pricing at the upstream vendor's list price", () => {
   });
   it("prices the Compass selectors added from the 2026-11-16 official list prices", () => {
     // terra: 900k*1 + 400k*0.05 + 100k*1.25 + 50k*5; long: 2*(0.9+0.02+0.125) + 1.5*0.25
+    expect(priceCompassReceipt({ ...codex, model: "gpt-6.1-terra" }).costUsdExact).toBe("1.295000000");
     expect(priceCompassReceipt({ ...codex, model: "compass-6.1-terra" }).costUsdExact).toBe("1.295000000");
     expect(priceCompassReceipt({ ...codex, model: "compass-6.1-terra", pricingContext: { contextTier: "long" } }).costUsdExact)
       .toBe("2.465000000");
