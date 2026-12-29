@@ -49,7 +49,7 @@ export async function checkWebPushDevice(publicKey: string): Promise<string | nu
     return "瀏覽器訂閱已失效。請按「修復此裝置」重新連接背景通知。";
   return null;
 }
-async function bindWorker(registration: ServiceWorkerRegistration, binding: PushBinding | null) {
+async function bindWorker(worker: ServiceWorker, binding: PushBinding | null) {
   await new Promise<void>((resolve, reject) => {
     const channel = new MessageChannel();
     const timer = setTimeout(() => { channel.port1.close(); reject(new Error("通知裝置同步逾時。")); }, 5000);
@@ -57,7 +57,7 @@ async function bindWorker(registration: ServiceWorkerRegistration, binding: Push
       clearTimeout(timer); channel.port1.close();
       if (event.data?.ok) resolve(); else reject(new Error("無法儲存通知裝置設定。"));
     };
-    registration.active!.postMessage({ type: "paperclip.push.bind", binding }, [channel.port2]);
+    worker.postMessage({ type: "paperclip.push.bind", binding }, [channel.port2]);
   });
 }
 export async function enableWebPush(userId: string, companyId: string, publicKey: string, name: string) {
@@ -93,7 +93,7 @@ export async function enableWebPush(userId: string, companyId: string, publicKey
       keys: { auth: json.keys.auth, p256dh: json.keys.p256dh }, name });
     assertCurrent();
     const binding = { userId, companyId, subscriptionId: device.id };
-    await bindWorker(registration, binding);
+    await bindWorker(registration.active!, binding);
     if (generation !== accountGeneration) { await clearLocalPush(); assertCurrent(); }
     localStorage.setItem(bindingKey, JSON.stringify(binding));
     return device;
@@ -108,7 +108,7 @@ async function revokeLocalPush() {
   if (!("serviceWorker" in navigator)) { localStorage.removeItem(bindingKey); return; }
   const registration = await navigator.serviceWorker.getRegistration("/");
   if (registration?.active) {
-    await bindWorker(registration, null);
+    await bindWorker(registration.active, null);
     for (const notification of await registration.getNotifications()) notification.close();
     const subscription = await registration.pushManager.getSubscription();
     if (subscription && !await subscription.unsubscribe()) throw new Error("無法停用此裝置的推播訂閱。");
@@ -136,12 +136,16 @@ export async function reconcilePushAccount(userId: string) {
 export async function refreshPushBinding(userId: string) {
   const binding = currentPushBinding();
   if (binding?.userId === userId && !clearing && !enrolling && "serviceWorker" in navigator) {
+    // A hidden page can freeze before getRegistration resolves. Hand the
+    // message to its current worker synchronously so event.waitUntil owns it.
+    const controller = navigator.serviceWorker.controller;
+    if (controller && (document.hidden || !document.hasFocus())) return bindWorker(controller, binding);
     const generation = accountGeneration;
     const registration = await navigator.serviceWorker.getRegistration("/");
     const current = currentPushBinding();
     if (generation !== accountGeneration || enrolling || clearing || current?.userId !== userId
       || current.subscriptionId !== binding.subscriptionId) return;
-    if (registration?.active) await bindWorker(registration, binding);
+    if (registration?.active) await bindWorker(registration.active, binding);
   }
 }
 

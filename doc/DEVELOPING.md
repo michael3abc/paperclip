@@ -4497,7 +4497,9 @@ the individual agent choices underneath it.
 
 An enrolled browser receives authorized pushes for the account, independent of
 the current company or the page's live feed. The app restores the existing device
-binding on sign-in, company changes, worker takeover and when the page hides.
+binding on sign-in, company changes, worker takeover, window blur and page hide.
+On blur or hide the page can hand the message directly to its controlling worker
+before Chrome suspends the page.
 It never requests permission or enrolls on these transitions. Settings checks
 local permission and the browser subscription against the server registration.
 A missing, expired or wrong-key subscription needs explicit device repair.
