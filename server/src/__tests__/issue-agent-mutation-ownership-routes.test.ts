@@ -450,6 +450,14 @@ function createRunContextDb(
               ? [{ id: "inbox-member" }] : []),
           })) };
         }
+        if (getTableName(table) === "heartbeat_runs" && Object.keys(selection).join() === "id") {
+          const query = buildQuery(selection);
+          return { ...query, where: vi.fn((condition: SQL) => {
+            // This fixture has no cancelled runs with comment non-delivery receipts.
+            if (new PgDialect().sqlToQuery(condition).sql.includes("commentNonDelivery")) return Promise.resolve([]);
+            return query.where(condition);
+          }) };
+        }
         if (getTableName(table) === "case_handoffs") return emptyCaseHandoffQuery();
         if (emptyWakeQueue && getTableName(table) === "agent_wakeup_requests") {
           return buildQuery({}, false, true);
