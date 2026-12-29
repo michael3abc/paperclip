@@ -21,6 +21,8 @@ export function PushAccountBinding() {
     const refresh = () => sync(refreshPushBinding(userId));
     const onVisibilityChange = () => { if (document.hidden) refresh(); };
     navigator.serviceWorker?.addEventListener("controllerchange", refresh);
+    // A desktop window can lose focus before (or without) being marked hidden.
+    window.addEventListener("blur", refresh);
     document.addEventListener("visibilitychange", onVisibilityChange);
     if (reconciled.current !== userId) {
       reconciled.current = userId;
@@ -29,6 +31,7 @@ export function PushAccountBinding() {
     return () => {
       attempt++;
       navigator.serviceWorker?.removeEventListener("controllerchange", refresh);
+      window.removeEventListener("blur", refresh);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [userId, settled, selectedCompanyId]);

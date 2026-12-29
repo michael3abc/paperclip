@@ -90,6 +90,24 @@ describe("browser push enrollment and account transitions", () => {
     expect(subscribe).toHaveBeenCalledOnce();
     expect(api.subscribe).toHaveBeenCalledWith("two", "alice", { ...json, name: "Desktop" });
   });
+  it("hands a hidden page's binding to its worker before the browser can freeze the page", async () => {
+    const binding = { userId: "alice", companyId: "one", subscriptionId: "device-a" };
+    localStorage.setItem("paperclip.push.device", JSON.stringify(binding));
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const getRegistration = vi.fn(async () => registration);
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true, value: { controller: { postMessage }, getRegistration },
+    });
+    try {
+      const pending = refreshPushBinding("alice");
+      // An async registration lookup cannot finish once the page freezes.
+      expect(postMessage).toHaveBeenCalledWith({ type: "paperclip.push.bind", binding }, expect.any(Array));
+      expect(getRegistration).not.toHaveBeenCalled();
+      await pending;
+      await refreshPushBinding("bob");
+      expect(postMessage).toHaveBeenCalledOnce();
+    } finally { hidden.mockRestore(); }
+  });
   it("never rebinds from a stale tab while another account takes over", async () => {
     localStorage.setItem("paperclip.push.device", JSON.stringify({ userId: "alice", companyId: "one", subscriptionId: "device-a" }));
     const syncing = refreshPushBinding("alice");

@@ -21,10 +21,11 @@ it("restores only the signed-in binding on company changes, minimizing and worke
     await act(async () => root.render(<PushAccountBinding />));
     fixture.company = "two";
     await act(async () => root.render(<PushAccountBinding />));
+    await act(async () => { window.dispatchEvent(new Event("blur")); });
     await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     await act(async () => { worker.dispatchEvent(new Event("controllerchange")); });
     expect(fixture.reconcile).toHaveBeenCalledExactlyOnceWith("alice");
-    expect(fixture.refresh.mock.calls).toEqual([["alice"], ["alice"], ["alice"]]);
+    expect(fixture.refresh.mock.calls).toEqual([["alice"], ["alice"], ["alice"], ["alice"]]);
   } finally {
     await act(async () => root.unmount());
     hidden.mockRestore();
@@ -32,5 +33,6 @@ it("restores only the signed-in binding on company changes, minimizing and worke
     vi.unstubAllGlobals();
   }
   worker.dispatchEvent(new Event("controllerchange"));
-  expect(fixture.refresh).toHaveBeenCalledTimes(3);
+  window.dispatchEvent(new Event("blur"));
+  expect(fixture.refresh).toHaveBeenCalledTimes(4);
 });
