@@ -271,6 +271,15 @@ Headers: X-Paperclip-Run-Id: {runId}
 }
 ```
 
+A project’s current lead Main can finish an idle, blocked worker task in its
+own project with `{"status":"done","comment":"<acceptance evidence>"}` from a
+current run. This also works when the Main or that worker owns the active
+agent recovery action and the worker is outside the Main’s reporting chain.
+The grant is limited to completion. It does not allow reassignment, resuming,
+cancelling, resolving someone else’s review or changing the recovery record
+directly. Pending decisions, dependencies, holds and execution reconciliation
+still apply. Check the returned status and the recorded review decision.
+
 The optional `comment` field adds a comment in the same call. For execution-policy review or approval decisions, the decision comment must be included in this same `PATCH`; a prior `POST /api/issues/{issueId}/comments` does not satisfy the stage decision guard.
 
 Updatable fields: `title`, `description`, `status`, `scope`, `priority`, `assigneeAgentId`, `projectId`, `goalId`, `parentId`, `billingCode`, `channel`, `kvLabels`, `resultSchemaRef`, `schemaBlocks`, `commentKvLabels`, `commentSchemaBlocks`. Existing 1:1 conversation issues must keep `scope: "chat"` and non-conversation issues cannot be set to `scope: "chat"` (`422`). Agent actors cannot promote issues to `scope: "board"` (`403`).

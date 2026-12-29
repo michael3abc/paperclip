@@ -7777,6 +7777,81 @@ export function issueRoutes(
     return false;
   }
 
+  // Shared workers need not report to the project lead. Finishing verified
+  // work grants neither control of a live checkout nor authority to retry it.
+  async function isCurrentProjectMain(reader: Db, companyId: string, projectId: string, agentId: string, runId: string) {
+    const [main] = await reader.select({
+      id: agents.id, companyId: agents.companyId, adapterType: agents.adapterType,
+      adapterConfig: agents.adapterConfig, status: agents.status, holds: agents.lifecycleHolds,
+    }).from(projects).innerJoin(agents, and(eq(agents.companyId, projects.companyId), eq(agents.id, projects.leadAgentId)))
+      .innerJoin(heartbeatRuns, and(eq(heartbeatRuns.companyId, projects.companyId),
+        eq(heartbeatRuns.agentId, agents.id), eq(heartbeatRuns.id, runId), eq(heartbeatRuns.status, "running")))
+      .where(and(eq(projects.companyId, companyId), eq(projects.id, projectId), eq(agents.id, agentId),
+        isNull(projects.pausedAt), isNull(projects.archivedAt), eq(agents.lifecycleState, "ready")))
+      .for("share");
+    return !!main && (main.status === "idle" || main.status === "running") && !main.holds.length
+      && mainAgentProjectId(main) === projectId;
+  }
+
+  // This exception is for an evidence-bearing completion only. All other
+  // writes keep the normal recovery-owner and source-owner checks.
+  async function projectMainCompletionGuard(
+    req: Request,
+    existing: NonNullable<Awaited<ReturnType<typeof svc.getById>>>,
+    observed: NonNullable<Awaited<ReturnType<typeof recoveryActionsSvc.getActiveForIssue>>>,
+  ) {
+    if (req.actor.type !== "agent" || req.actor.source !== "agent_jwt") return null;
+    const { agentId, runId } = req.actor;
+    if (!agentId || !runId || existing.status !== "blocked" || !existing.projectId || existing.conversationAgentId ||
+        !existing.assigneeAgentId || existing.assigneeUserId || existing.assigneeAgentId === agentId ||
+        existing.executionRunId || existing.checkoutRunId) return null;
+    if (req.body.status !== "done" || !req.body.comment?.trim() ||
+        Object.keys(req.body).some(key => !["status", "comment", "commentClientRequestId", "commentSchemaBlocks"].includes(key))) return null;
+
+    const recoveryOwner = observed.ownerAgentId;
+    if (observed.status !== "active" || observed.ownerType !== "agent" || observed.ownerUserId ||
+        !recoveryOwner || (recoveryOwner !== existing.assigneeAgentId && recoveryOwner !== agentId) ||
+        observed.nativeRunActivity || requiresExecutionReconciliation(observed.cause) ||
+        ["workspace_validation", "active_run_watchdog"].includes(observed.kind)) return null;
+    if (!await isCurrentProjectMain(db, existing.companyId, existing.projectId, agentId, runId)) return null;
+
+    // Recheck ownership and the inspected review under the task write lock.
+    return async (reader: Db, lockedIssue: typeof issueRows.$inferSelect) => {
+      const { companyId, projectId, id: issueId } = lockedIssue;
+      if (lockedIssue.status !== "blocked" || lockedIssue.statusVersion !== existing.statusVersion ||
+          !projectId || projectId !== existing.projectId || lockedIssue.assigneeAgentId !== existing.assigneeAgentId ||
+          lockedIssue.assigneeUserId || lockedIssue.conversationAgentId || lockedIssue.executionRunId || lockedIssue.checkoutRunId ||
+          !isDeepStrictEqual(lockedIssue.executionPolicy, existing.executionPolicy) ||
+          !isDeepStrictEqual(lockedIssue.executionState, existing.executionState) ||
+          !await isCurrentProjectMain(reader, companyId, projectId, agentId, runId)) {
+        throw conflict("The task or its project Main changed before completion");
+      }
+      const [current] = await reader.select({ id: issueRecoveryActions.id }).from(issueRecoveryActions).where(and(
+        eq(issueRecoveryActions.companyId, companyId), eq(issueRecoveryActions.sourceIssueId, issueId),
+        eq(issueRecoveryActions.id, observed.id), eq(issueRecoveryActions.status, "active"),
+        eq(issueRecoveryActions.ownerType, "agent"), eq(issueRecoveryActions.ownerAgentId, recoveryOwner),
+        eq(issueRecoveryActions.fingerprint, observed.fingerprint), eq(issueRecoveryActions.cause, observed.cause),
+        eq(issueRecoveryActions.kind, observed.kind), isNull(issueRecoveryActions.ownerUserId),
+      )).for("update");
+      if (!current || await getExecutionBlocker(reader, companyId, issueId) ||
+          !issueTreeControlFactory || await issueTreeControlFactory(reader).getActivePauseHoldGate(companyId, issueId) ||
+          (await svc.getDependencyReadiness(issueId, reader, { lockSources: true })).unresolvedBlockerCount) {
+        throw conflict("The task has a hold, an unresolved dependency or a changed recovery action");
+      }
+      await assertIssueReviewVerdictActorAllowed(reader, {
+        issue: lockedIssue, actor: { type: "agent", id: agentId },
+      });
+      const [interaction] = await reader.select({ id: issueThreadInteractions.id }).from(issueThreadInteractions)
+        .where(and(eq(issueThreadInteractions.companyId, companyId), eq(issueThreadInteractions.issueId, issueId),
+          eq(issueThreadInteractions.status, "pending"), activeIssueInteractionCondition())).limit(1);
+      const [approval] = await reader.select({ id: approvals.id }).from(issueApprovals)
+        .innerJoin(approvals, eq(approvals.id, issueApprovals.approvalId))
+        .where(and(eq(issueApprovals.companyId, companyId), eq(issueApprovals.issueId, issueId),
+          eq(approvals.companyId, companyId), inArray(approvals.status, [...ACTIVE_REVIEW_APPROVAL_STATUSES]))).limit(1);
+      if (interaction || approval) throw conflict("Resolve the pending decision before closing this task");
+    };
+  }
+
   async function requireRecoveryActionAuthority(
     req: Request,
     issue: { id: string; companyId: string; assigneeAgentId: string | null },
@@ -16236,7 +16311,10 @@ export function issueRoutes(
               existing.id,
             )
           : null;
-      if (recoveryRelevantSourceMutationRequested) {
+      const mainCompletion = activeRecoveryActionBeforeUpdate
+        ? await projectMainCompletionGuard(req, existing, activeRecoveryActionBeforeUpdate)
+        : null;
+      if (recoveryRelevantSourceMutationRequested && !mainCompletion) {
         await requireRecoveryActionAuthority(
           req,
           existing,
@@ -16549,6 +16627,10 @@ export function issueRoutes(
       }
 
       const nextStatus = updateFields.status ?? existing.status;
+      if (mainCompletion && (nextStatus !== "done" || deferredNativeStageApproval ||
+          updateFields.assigneeAgentId !== undefined || updateFields.assigneeUserId !== undefined)) {
+        throw conflict("The required review must finish before the project Main can close this blocked task");
+      }
       if (!(await assertAgentMayLeaveBlocked(req, res, existing, nextStatus))) return;
       const completesTaskOrFinalStage =
         (updateFields.status === "done" && existing.status !== "done") ||
@@ -17034,6 +17116,7 @@ export function issueRoutes(
                 lockedIssue: typeof issueRows.$inferSelect,
                 lockedPatch: Partial<typeof issueRows.$inferInsert>,
               ) => {
+                if (mainCompletion) await mainCompletion(tx as Db, lockedIssue);
                 if (validatedDescriptionOnlyFenceBlocks.length > 0) {
                   lockedPatch.schemaBlocks = dedupeSchemaBlocks([
                     ...(Array.isArray(lockedIssue.schemaBlocks)

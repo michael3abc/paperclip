@@ -152,6 +152,9 @@ describe("heartbeat task markdown rendering", () => {
       const ordinary = buildPaperclipTaskMarkdown({ issue: { ...chat, workMode } })!;
       expect(ordinary).toContain(AGENT_CHAT_DIRECTIVE.replaceAll("/<prefix>/", "/TEST/"));
       expect(ordinary).toContain("Put implementation and substantial execution into separate tasks.");
+      expect(main).toContain("idle blocked task in your own project");
+      expect(main).toContain("Honor Retry-only recovery");
+      expect(ordinary).not.toContain("idle blocked task in your own project");
     }
     // Every substitution must apply; a silent no-op would leave the handoff-only text.
     expect(MAIN_AGENT_CHAT_DIRECTIVE).toContain("When you do create an assigned task");
