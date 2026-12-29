@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { clearLocalPush, currentPushBinding, disableWebPush, enableWebPush, pushSupportMessage, reconcilePushAccount } from "./web-push";
+import { checkWebPushDevice, clearLocalPush, currentPushBinding, disableWebPush, enableWebPush, pushSupportMessage, reconcilePushAccount, refreshPushBinding, testLocalNotification } from "./web-push";
 const api = vi.hoisted(() => ({ remove: vi.fn(), subscribe: vi.fn() }));
 vi.mock("../api/push", () => ({ pushApi: api }));
 describe("browser push enrollment and account transitions", () => {
@@ -11,7 +11,8 @@ describe("browser push enrollment and account transitions", () => {
   const getSubscription = vi.fn(async () => subscription as typeof subscription | null);
   const subscribe = vi.fn(async () => subscription);
   const postMessage = vi.fn((_data, ports) => ports[0].other.onmessage({ data: { ok: true } }));
-  const registration = { active: { postMessage }, pushManager: { getSubscription, subscribe }, getNotifications: async () => [] };
+  const showNotification = vi.fn();
+  const registration = { showNotification, active: { postMessage }, pushManager: { getSubscription, subscribe }, getNotifications: async () => [] };
   beforeEach(() => {
     vi.clearAllMocks(); localStorage.clear();
     vi.stubGlobal("isSecureContext", true); vi.stubGlobal("PushManager", function () {});
@@ -69,6 +70,44 @@ describe("browser push enrollment and account transitions", () => {
     localStorage.setItem("paperclip.push.device", JSON.stringify({ userId: "alice", companyId: "company", subscriptionId: "device-a" }));
     await reconcilePushAccount("bob");
     expect(currentPushBinding()).toBeNull(); expect(unsubscribe).toHaveBeenCalledOnce(); expect(api.subscribe).not.toHaveBeenCalled();
+  });
+  it("detects missing, expired and blocked browser subscriptions without asking for permission", async () => {
+    vi.stubGlobal("Notification", { permission: "granted", requestPermission });
+    getSubscription.mockResolvedValueOnce(null);
+    expect(await checkWebPushDevice(btoa("key"))).toContain("訂閱已失效");
+    getSubscription.mockResolvedValueOnce({ ...subscription, ...{ expirationTime: Date.now() - 1 } });
+    expect(await checkWebPushDevice(btoa("key"))).toContain("訂閱已失效");
+    vi.stubGlobal("Notification", { permission: "default", requestPermission });
+    expect(await checkWebPushDevice(btoa("key"))).toContain("允許");
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(api.subscribe).not.toHaveBeenCalled();
+  });
+  it("replaces a stale subscription on explicit repair instead of submitting it again", async () => {
+    localStorage.setItem("paperclip.push.device", JSON.stringify({ userId: "alice", companyId: "one", subscriptionId: "device-a" }));
+    getSubscription.mockResolvedValueOnce({ ...subscription, ...{ options: { applicationServerKey: new Uint8Array([1]).buffer } } });
+    await enableWebPush("alice", "two", btoa("key"), "Desktop");
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(subscribe).toHaveBeenCalledOnce();
+    expect(api.subscribe).toHaveBeenCalledWith("two", "alice", { ...json, name: "Desktop" });
+  });
+  it("never rebinds from a stale tab while another account takes over", async () => {
+    localStorage.setItem("paperclip.push.device", JSON.stringify({ userId: "alice", companyId: "one", subscriptionId: "device-a" }));
+    const syncing = refreshPushBinding("alice");
+    localStorage.setItem("paperclip.push.device", JSON.stringify({ userId: "bob", companyId: "two", subscriptionId: "device-b" }));
+    await syncing;
+    await refreshPushBinding("alice");
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(unsubscribe).not.toHaveBeenCalled();
+  });
+  it("checks local system banners only on the current device without permission prompts or provider calls", async () => {
+    vi.stubGlobal("Notification", { permission: "granted", requestPermission });
+    localStorage.setItem("paperclip.push.device", JSON.stringify({ userId: "alice", companyId: "one", subscriptionId: "device-a" }));
+    await expect(testLocalNotification("alice", "device-b")).rejects.toThrow("已變更");
+    await testLocalNotification("alice", "device-a");
+    expect(showNotification).toHaveBeenCalledOnce();
+    expect(showNotification).toHaveBeenCalledWith("Paperclip 本機測試", expect.objectContaining({ requireInteraction: true }));
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(api.subscribe).not.toHaveBeenCalled();
   });
   it("a still-valid account binding is unchanged on normal visits", async () => {
     localStorage.setItem("paperclip.push.device", JSON.stringify({ userId: "alice", companyId: "company", subscriptionId: "device-a" }));

@@ -4489,7 +4489,23 @@ secret handling, initialization order and migration interfaces.
 
 ## Web Push
 
-Personal settings → Push notifications supports per-person company and agent mutes.
+Personal settings → Push notifications uses positive company and agent checkboxes.
+Checked enables notifications for that scope, subject to the account, category,
+company and device settings. Reads and writes invert the existing mute flags.
+Opening the page leaves stored choices untouched. Turning a company off preserves
+the individual agent choices underneath it.
+
+An enrolled browser receives authorized pushes for the account, independent of
+the current company or the page's live feed. The app restores the existing device
+binding on sign-in, company changes, worker takeover and when the page hides.
+It never requests permission or enrolls on these transitions. Settings checks
+local permission and the browser subscription against the server registration.
+A missing, expired or wrong-key subscription needs explicit device repair.
+The local test asks the browser to display a system notification directly.
+The separate provider test queues an actual push. A successful request to either
+cannot prove that Windows displayed a banner. Check site and OS permissions
+and Do Not Disturb if the local test is accepted but there is no banner.
+
 A company mute suppresses every category for that company on all the person's devices.
 An agent mute matches the event's author (comment author, interaction creator,
 decision origin, approval requester, run agent, or issue-event actor), plus the

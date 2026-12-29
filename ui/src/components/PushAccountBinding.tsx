@@ -1,16 +1,36 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAccountIdentity } from "../api/companies-query";
-import { reconcilePushAccount } from "../lib/web-push";
+import { useCompany } from "../context/CompanyContext";
+import { reconcilePushAccount, refreshPushBinding } from "../lib/web-push";
 
 export function PushAccountBinding() {
   const { userId, settled } = useAccountIdentity();
+  const { selectedCompanyId } = useCompany();
+  const reconciled = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!settled || !userId) return; // Expiry is not an explicit sign-out.
-    let cancelled = false;
-    void reconcilePushAccount(userId).then(() => { if (!cancelled) setError(null); },
-      reason => { if (!cancelled) setError(reason instanceof Error ? reason.message : "推播帳號同步失敗。"); });
-    return () => { cancelled = true; };
-  }, [userId, settled]);
+    let attempt = 0;
+    const sync = (work: Promise<void>) => {
+      const current = ++attempt;
+      void work.then(() => { if (current === attempt) setError(null); },
+        reason => { if (current === attempt) setError(reason instanceof Error ? reason.message : "推播帳號同步失敗。"); });
+    };
+    // The in-page feed disconnects in the background and follows one company.
+    // Keep the independent, account-wide worker ready at those transitions.
+    const refresh = () => sync(refreshPushBinding(userId));
+    const onVisibilityChange = () => { if (document.hidden) refresh(); };
+    navigator.serviceWorker?.addEventListener("controllerchange", refresh);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    if (reconciled.current !== userId) {
+      reconciled.current = userId;
+      sync(reconcilePushAccount(userId));
+    } else refresh();
+    return () => {
+      attempt++;
+      navigator.serviceWorker?.removeEventListener("controllerchange", refresh);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [userId, settled, selectedCompanyId]);
   return error ? <p role="alert" className="p-2 text-sm text-destructive">{error}</p> : null;
 }

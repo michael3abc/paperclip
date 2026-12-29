@@ -3,6 +3,7 @@ const bindingKey = "paperclip.push.device";
 let accountGeneration = 0;
 let activeAccount: string | null = null;
 let enrolling = false;
+let clearing = 0;
 export interface PushBinding { userId: string; subscriptionId: string; companyId: string; }
 export function currentPushBinding(): PushBinding | null {
   const raw = localStorage.getItem(bindingKey);
@@ -24,6 +25,29 @@ async function pushRegistration() {
   const registration = await navigator.serviceWorker.getRegistration("/");
   if (!registration?.active) throw new Error("通知服務尚未就緒，請重新整理後再試。");
   return registration;
+}
+function applicationKey(publicKey: string) {
+  return Uint8Array.from(atob(publicKey.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+}
+function needsRenewal(subscription: PushSubscription, key: Uint8Array) {
+  if (subscription.expirationTime != null && subscription.expirationTime <= Date.now()) return true;
+  const registered = subscription.options?.applicationServerKey;
+  if (!registered) return false;
+  const bytes = new Uint8Array(registered);
+  return bytes.length !== key.length || bytes.some((value, i) => value !== key[i]);
+}
+
+// A server device row alone cannot tell whether this browser still receives push.
+// Never prompt, subscribe or re-enable a remotely revoked device during a check.
+export async function checkWebPushDevice(publicKey: string): Promise<string | null> {
+  const unsupported = pushSupportMessage();
+  if (unsupported) return unsupported;
+  if (Notification.permission !== "granted") return "請允許此瀏覽器顯示通知，再修復此裝置。";
+  const registration = await pushRegistration();
+  const subscription = await registration.pushManager.getSubscription();
+  if (!subscription || needsRenewal(subscription, applicationKey(publicKey)))
+    return "瀏覽器訂閱已失效。請按「修復此裝置」重新連接背景通知。";
+  return null;
 }
 async function bindWorker(registration: ServiceWorkerRegistration, binding: PushBinding | null) {
   await new Promise<void>((resolve, reject) => {
@@ -55,12 +79,12 @@ export async function enableWebPush(userId: string, companyId: string, publicKey
     if (previous && previous.userId !== userId) { await clearLocalPush(); generation = accountGeneration; }
     let subscription = await registration.pushManager.getSubscription();
     assertCurrent();
-    if (subscription && !currentPushBinding()) {
+    const bytes = applicationKey(publicKey);
+    if (subscription && (!currentPushBinding() || needsRenewal(subscription, bytes))) {
       if (!await subscription.unsubscribe()) throw new Error("無法停用舊訂閱，請稍後再試。");
       subscription = null;
     }
     assertCurrent();
-    const bytes = Uint8Array.from(atob(publicKey.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
     subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
     assertCurrent();
     const json = subscription.toJSON();
@@ -77,6 +101,10 @@ export async function enableWebPush(userId: string, companyId: string, publicKey
 }
 export async function clearLocalPush() {
   accountGeneration++;
+  clearing++;
+  try { await revokeLocalPush(); } finally { clearing--; }
+}
+async function revokeLocalPush() {
   if (!("serviceWorker" in navigator)) { localStorage.removeItem(bindingKey); return; }
   const registration = await navigator.serviceWorker.getRegistration("/");
   if (registration?.active) {
@@ -100,10 +128,34 @@ export async function reconcilePushAccount(userId: string) {
   if (activeAccount !== userId) { activeAccount = userId; accountGeneration++; }
   const binding = currentPushBinding();
   if (binding && binding.userId !== userId) { await clearLocalPush(); return; }
-  // Self-heal: the worker's IndexedDB copy can be lost (storage eviction,
-  // reinstall) while this enrollment remains; re-send it on every app start.
-  if (binding && "serviceWorker" in navigator) {
-    const registration = await navigator.serviceWorker.getRegistration("/").catch(() => undefined);
-    if (registration?.active) await bindWorker(registration, binding).catch(() => undefined);
+  await refreshPushBinding(userId);
+}
+
+// Only restore the existing account binding. An enrollment company is audit
+// context, not a filter on where the browser can receive a notification.
+export async function refreshPushBinding(userId: string) {
+  const binding = currentPushBinding();
+  if (binding?.userId === userId && !clearing && !enrolling && "serviceWorker" in navigator) {
+    const generation = accountGeneration;
+    const registration = await navigator.serviceWorker.getRegistration("/");
+    const current = currentPushBinding();
+    if (generation !== accountGeneration || enrolling || clearing || current?.userId !== userId
+      || current.subscriptionId !== binding.subscriptionId) return;
+    if (registration?.active) await bindWorker(registration, binding);
   }
+}
+
+// A local check isolates browser/OS banner settings from provider delivery.
+// Use no task data, permission prompt, server request or persistent preference.
+export async function testLocalNotification(userId: string, subscriptionId: string) {
+  const registration = await pushRegistration();
+  const binding = currentPushBinding();
+  if (binding?.userId !== userId || binding.subscriptionId !== subscriptionId || clearing || enrolling)
+    throw new Error("通知裝置已變更，請重新整理後再試。");
+  if (Notification.permission !== "granted") throw new Error("請先允許此瀏覽器顯示通知。");
+  await registration.showNotification("Paperclip 本機測試", {
+    body: "這則通知由此瀏覽器直接顯示，未經推播服務。",
+    tag: "paperclip:local-test", requireInteraction: true,
+    data: { url: new URL("/company/settings/instance/profile", window.location.origin).href, subscriptionId },
+  });
 }

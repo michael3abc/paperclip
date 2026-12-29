@@ -17,7 +17,9 @@ describe("Web Push Service Worker in Chromium", () => {
     });
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-    browser = await chromium.launch({ headless: true, channel: "chromium" });
+    // The context's UA override does not reach a background service worker.
+    browser = await chromium.launch({ headless: true, channel: "chromium", executablePath: process.env.CHROME_PATH || undefined,
+      args: ["--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/141.0"] });
     const context = await browser.newContext();
     await context.grantPermissions(["notifications"], { origin });
     page = await context.newPage(); await page.goto(origin);
@@ -84,14 +86,35 @@ describe("Web Push Service Worker in Chromium", () => {
   });
   it("a real Service Worker update preserves account binding independently of asset caches", async () => {
     await bind("device-a"); revision++;
-    const nextWorker = page.context().waitForEvent("serviceworker");
-    await page.evaluate(async () => {
+    const [nextWorker] = await Promise.all([page.context().waitForEvent("serviceworker"), page.evaluate(async () => {
       const changed = new Promise<void>(resolve => navigator.serviceWorker.addEventListener("controllerchange", () => resolve(), { once: true }));
       await (await navigator.serviceWorker.ready).update(); await changed;
-    });
-    worker = await nextWorker;
+    })]);
+    worker = nextWorker;
     await push({ title: "Updated", body: "Enrollment retained", url: "/PUSH/issues/PUSH-1", tag: "updated", subscriptionId: "device-a" });
     expect((await notifications())[0].body).toBe("Enrollment retained");
     await bind(null); expect(await notifications()).toHaveLength(0);
+  }, 30_000);
+  it("shows Windows system notifications across companies and while the page is frozen", async () => {
+    await bind("device-a");
+    await page.evaluate(() => history.pushState(null, "", "/OTHER/issues/OTHER-2"));
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      for (const state of ["active", "frozen"] as const) {
+        await cdp.send("Page.setWebLifecycleState", { state });
+        await push({ title: "Reply", body: "Ready", url: "/PUSH/chats/main", tag: state, subscriptionId: "device-a" });
+        const shown = await worker.evaluate(async tag => {
+          const reg = (self as unknown as { registration: ServiceWorkerRegistration }).registration;
+          const [item] = await reg.getNotifications({ tag: "paperclip:" + tag });
+          const result = item && { title: item.title, silent: item.silent === true, url: item.data.url };
+          item?.close();
+          return result;
+        }, state);
+        expect(shown).toEqual({ title: "Reply", silent: false, url: origin + "/PUSH/chats/main" });
+      }
+    } finally {
+      await cdp.send("Page.setWebLifecycleState", { state: "active" });
+      await cdp.detach();
+    }
   });
 });
