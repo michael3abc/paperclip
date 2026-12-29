@@ -244,6 +244,37 @@ a state directory between instances. Keep the DB, WAL, Git control clone,
 workspaces and diagnostics together in the private operator home. Back up
 that directory while stopped before changing versions.
 
+### Snapshot workers (pstack 0.2.0)
+
+For a snapshot-only binding, an operator sets `workerCommand` in the
+owner-only target to an absolute argv array, for example
+`["/opt/runtime/node","/opt/roles.mjs","project"]`. Keep the old binding
+until the local package is upgraded. No credential, path, worker command,
+or deployment permission comes from the browser. No service port or new
+plugin capability is needed. The command must be available to the worker
+under its existing account.
+
+The command receives one JSON object on stdin. The project and spec panels
+use `read`, `save` and `reset` with a server-resolved `scope` (company/project),
+optional immutable `revision`, and the previous opaque `version` for writes.
+A save carries `workers`, keyed by the stable workspace slots `gpt` (A),
+`gemini` (B) and `claude` (read-only review). A slot holds a worker,
+model, route, effort and speed. The command returns `workers`, `menu`,
+`version` and `custom`. The menu describes each allowed provider/model,
+efforts, speeds and routes, plus an optional quota preview. It must reject
+stale or incompatible choices. The controller requires a bound owner,
+checks the latest spec on edits and rejects delivery actions on this target.
+
+Choose a worker to swap it with the current occupant of the other slot.
+Save the project defaults or override only the open spec revision. A reset
+removes the override. The project main starts the snapshot runner with the
+document revision and gets a local patch. A later save applies to new jobs.
+The runner checks the actual route at launch. Only a verified subscription
+usage limit permits a switch to Compass. Keep credentials out of workspaces.
+Test a slot swap, stale saves, revision isolation and blocked publication
+before activation. Back up the resolver journal separately and retain the
+prior release and target for rollback.
+
 ### Bind one project
 
 An operator puts one entry per company/project pair in

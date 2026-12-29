@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, readFileSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { digest } from "./workspace.mjs";
+import { command, digest } from "./workspace.mjs";
 import { requireThat, client, cancelOwnMerge } from "./gitlab.mjs";
 import { policy, defaults, execute, makeJob, summary } from "./pipeline.mjs";
 
@@ -193,6 +193,54 @@ export function controller(
       );
       const { scope, task, target, projectId } = await lookup(companyId, params.projectId, params.issueId);
       requireThat(target?.owners.includes(actor.userId), "Project binding or owner authorization missing");
+      // The local snapshot runner has no publication gate. Never pass its actions to GitLab.
+      if (target.workerCommand) {
+        const action = params.action;
+        requireThat(
+          ["read", "save", "reset"].includes(action),
+          "Snapshot only. Start from the project main.",
+        );
+        const doc = task && (await ctx.issues.documents.get(task.id, "spec", companyId));
+        if (task && action !== "read")
+          requireThat(
+            doc?.latestRevisionId && doc.latestRevisionId === params.revision,
+            "規格已更新，請重新讀取",
+          );
+        const request = {
+          action,
+          scope,
+          revision: doc?.latestRevisionId,
+          workers: params.workers,
+          version: params.version,
+        };
+        const response = await command(
+          root,
+          target.workerCommand,
+          AbortSignal.timeout(25000),
+          JSON.stringify(request),
+          {},
+          24000,
+        );
+        let result;
+        try {
+          result = JSON.parse(response.out);
+        } catch {
+          throw Error("無法連線至 Worker 設定服務");
+        }
+        requireThat(
+          response.code === 0 && result?.workers && Array.isArray(result.menu),
+          result?.error || "無法確認 Worker 設定，請重新讀取",
+        );
+        return {
+          snapshot: true,
+          config: defaults,
+          repository: target.repository,
+          branch: target.branch,
+          revision: doc?.latestRevisionId,
+          number: doc?.latestRevisionNumber,
+          selection: result,
+        };
+      }
       const config = db.config(scope);
       if (params.action === "save") {
         requireThat(!task, "Configure from project only");

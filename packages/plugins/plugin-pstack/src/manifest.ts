@@ -3,7 +3,7 @@ import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
 const manifest: PaperclipPluginManifestV1 = {
   id: "paperclip.pstack",
   apiVersion: 1,
-  version: "0.1.0",
+  version: "0.2.0",
   displayName: "pstack Automation",
   author: "Paperclip",
   description: "Parallel development, independent review and revision-bound GitLab delivery",

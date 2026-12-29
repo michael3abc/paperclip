@@ -1,3 +1,4 @@
+import { Workers, type Selection } from "./Workers.js";
 import React, { useState, useEffect, useRef } from "react";
 import { usePluginAction, type PluginDetailTabProps } from "@paperclipai/plugin-sdk/ui";
 
@@ -41,6 +42,8 @@ type Job = {
 };
 type View = {
   config: Config;
+  snapshot?: boolean;
+  selection?: Selection;
   policyHash?: string;
   number?: number;
   revision?: string;
@@ -62,20 +65,26 @@ function Panel({ context, project }: { context: PluginDetailTabProps["context"];
   const companyId = context.companyId;
   const args = project ? { companyId, projectId: id } : { companyId, issueId: id };
   const generation = useRef(0);
-  async function act(action: string) {
+  async function act(action: string, workers?: Selection["workers"]) {
     const request = ++generation.current;
     if (action !== "read") lock(true);
     try {
-      if (action !== "read")
-        await latest.current({
-          ...args,
-          action,
-          revision: data?.revision,
-          policyHash: data?.policyHash,
-          number: data?.job?.number,
-          config: draft,
-        });
-      const view = (await latest.current({ ...args, action: "read" })) as View;
+      const result =
+        action !== "read"
+          ? await latest.current({
+              workers,
+              version: data?.selection?.version,
+              ...args,
+              action,
+              revision: data?.revision,
+              policyHash: data?.policyHash,
+              number: data?.job?.number,
+              config: draft,
+            })
+          : undefined;
+      const view = (
+        data?.snapshot && result ? result : await latest.current({ ...args, action: "read" })
+      ) as View;
       if (request !== generation.current) return;
       set(view);
       fail("");
@@ -120,14 +129,30 @@ function Panel({ context, project }: { context: PluginDetailTabProps["context"];
   );
   return (
     <section style={{ display: "grid", gap: 10, padding: 12, fontSize: 13 }}>
-      <strong>pstack · GPT ＋ Gemini 開發 · Claude 獨立驗收</strong>
+      <strong>pstack · 平行開發與獨立驗收</strong>
+      {data?.snapshot && data.selection && (
+        <>
+          <div>
+            {data.repository} → {data.branch}
+            {!project && data.number ? " · 規格第 " + data.number + " 版" : ""}
+          </div>
+          <Workers
+            key={data.selection.version}
+            value={data.selection}
+            project={project}
+            busy={busy}
+            disabled={!project && !data.revision}
+            save={(action, rows) => void act(action, rows)}
+          />
+        </>
+      )}
       {error && (
         <div role="alert">
           {error} {button("read", "重新讀取")}
         </div>
       )}
       {!data && !error && "正在讀取…"}
-      {project && draft && (
+      {project && !data?.snapshot && draft && (
         <>
           <div>
             {data?.repository} → {data?.branch}
@@ -169,7 +194,7 @@ function Panel({ context, project }: { context: PluginDetailTabProps["context"];
           {button("save", "儲存專案設定")}
         </>
       )}
-      {!project && data && (
+      {!project && data && !data.snapshot && (
         <>
           <div>
             {data.revision ? "規格第 " + data.number + " 版" : "請先建立 spec 文件"} ·{" "}

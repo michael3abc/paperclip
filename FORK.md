@@ -1,5 +1,9 @@
 # Paperclip fork
 
+The pstack 0.2.0 local package adds per-project and per-spec worker selection
+for snapshot-only targets. It uses the installed CC Pocket catalog and quota
+resolver. No new grants, server restart or host database migration.
+
 `michael/main-finish-blocked-1229` lets each project Main close verified,
 idle worker tasks with an agent-owned recovery action. Preserve review and
 human gates. See `docs/api/issues.md`. Server release without a migration.
