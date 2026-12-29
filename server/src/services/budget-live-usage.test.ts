@@ -14,6 +14,23 @@ const anthropic: AdapterUsageCheckpoint = {
 };
 
 describe("live run budget pricing", () => {
+  it.each([
+    ["compass-opus5.6[1m]", "27.0291600"],
+    ["claude-opus-5-6", "27.0291600"],
+    ["compass-sonnet5.6", "13.5145800"],
+    ["claude-sonnet-5-6", "13.5145800"],
+  ])("projects new Compass %s usage only with eligible counters and tiers", (model, cents) => {
+    const receipt = { ...anthropic, biller: "compass", model };
+    expect(liveRunUsageCostCents(receipt)).toBe(cents);
+    expect(liveRunUsageCostCents({ ...receipt, pricingContext: { serviceTier: "fast" } })).toBeNull();
+    expect(liveRunUsageCostCents({ ...receipt, usage: { inputTokens: 3, outputTokens: 1 } })).toBeNull();
+    expect(receipt.complete).toBe(false);
+  });
+
+  it.each(["gpt-6.1-terra", "compass-6.1-terra"])("projects %s at the Compass rate", (model) => {
+    expect(liveRunUsageCostCents({ ...openai, biller: "compass", model })).toBe("0.6050000");
+  });
+
   it.each([["gpt-6.2-astra", "4.8400000"], ["gpt-6.2-sol", "1.2100000"]])(
     "projects partial %s usage from its Standard rate card", (model, cents) => {
       const receipt = { ...openai, model };

@@ -1,5 +1,5 @@
 import { resolveReceiptPricingContext } from "./receipt-pricing-context.js";
-import { priceCompassReceipt } from "./compass-pricing.js";
+import { hasLiveCompassCard, priceCompassReceipt } from "./compass-pricing.js";
 import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
 import { priceAnthropicReceipt } from "./anthropic-pricing.js";
 import { knownRunCostCents } from "./budget-exposure.js";
@@ -15,7 +15,7 @@ export function liveRunUsageCostCents(receipt: AdapterUsageCheckpoint): string |
   const pricingContext = resolveReceiptPricingContext(receipt);
   if (!pricingContext) return null;
   const candidate = { ...receipt, pricingContext, complete: true };
-  const projection = receipt.model === "compass-6.3-astra"
+  const projection = receipt.biller === "compass" && hasLiveCompassCard(receipt.model)
     ? priceCompassReceipt(candidate)
     : priceAnthropicReceipt(priceCodexReceipt(candidate));
   return knownRunCostCents({ ...projection, usageSource: projection.usageBasis });

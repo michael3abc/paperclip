@@ -108,7 +108,9 @@ New direct and Compass Claude 5.6 receipts use the 2026-12-29 cards. Five-minute
 and one-hour cache writes cost 5 and 8 for Opus, 2.50 and 4 for Sonnet. Existing
 cache duration rules apply. The direct OpenAI card now includes GPT-6.1 Terra
 with 1.25 for cache writes, doubled input and cache rates and 1.5× output for
-explicit long context. Existing Compass receipts keep their original costs.
+explicit long context. Live and final Compass estimates recognize both the
+picker aliases and served IDs `claude-opus-5-6`, `claude-sonnet-5-6` and
+`gpt-6.1-terra`. Existing Compass receipts keep their original costs.
 
 ### Compass rate card
 

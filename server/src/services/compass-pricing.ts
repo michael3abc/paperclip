@@ -35,6 +35,25 @@ const MODELS: Record<string, { vendor: Vendor; upstream: string; rates: Rates; c
   "compass-6-luna": { vendor: "openai", upstream: "gpt-6-luna", rates: ["0.1", "0.01", "0.125", "0.5"] },
 };
 
+// The gateway can report the served vendor ID instead of the picker alias.
+// Match only observed IDs, preserve the receipt's original model and biller.
+const SERVED_MODELS = new Map([
+  ["claude-opus-5-6", "compass-opus5.6"],
+  ["claude-sonnet-5-6", "compass-sonnet5.6"],
+  ["gpt-6.1-terra", "compass-6.1-terra"],
+]);
+
+function compassCardKey(model: string) {
+  const base = model.replace(/\[1m\]$/i, "");
+  return SERVED_MODELS.get(base) ?? base;
+}
+
+const LIVE_CARDS = new Set(["compass-6.3-astra", "compass-6.1-terra", "compass-opus5.6", "compass-sonnet5.6"]);
+
+export function hasLiveCompassCard(model: string | null | undefined): boolean {
+  return !!model && LIVE_CARDS.has(compassCardKey(model));
+}
+
 const SOURCES: Record<Vendor, string> = {
   openai: "https://developers.openai.com/api/docs/pricing",
   anthropic: "https://platform.claude.com/docs/en/about-claude/pricing",
@@ -68,7 +87,7 @@ export function priceCompassReceipt(
   // the whole window at one tier, so it uses the base model's card. OpenAI models
   // have no such suffix and stay exact-match only.
   const oneMillion = /\[1m\]$/i.test(model);
-  const base = oneMillion ? model.slice(0, -4) : model;
+  const base = compassCardKey(model);
   const found = Object.hasOwn(MODELS, base) ? MODELS[base] : undefined;
   const card = found && (!oneMillion || found.vendor === "anthropic") ? found : undefined;
   if (!card) return receipt;
