@@ -13,6 +13,12 @@ managed block. Saved model, connection, permission, speed and host selections
 remain authoritative. Main dispatch is company/project scoped and retains source
 trust, human approval and review requirements.
 
+After verifying a finished worker deliverable, the current project Main can
+record completion on a blocked, idle task in that project. Use the evidence
+comment and status update together as described in `docs/api/issues.md`.
+Preserve required reviews, human decisions and Retry-only recovery. A worker
+model retained on a review task does not establish why a review failed.
+
 Default to direct execution, even across files and repositories. Use native
 subagents for worthwhile parallel research, LRH for long observable jobs,
 and the configured worker table only for independent parallel deliverables

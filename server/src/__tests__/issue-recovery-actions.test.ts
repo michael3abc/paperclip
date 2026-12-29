@@ -31,6 +31,8 @@ import {
   issueThreadInteractions,
   workspaceOperations,
   issues,
+  projects,
+  issueExecutionDecisions,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -211,6 +213,7 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     await db.delete(issueInboxArchives);
     await db.delete(issues);
     await db.delete(agentRuntimeState);
+    await db.delete(projects);
     await db.delete(agents);
     await db.delete(companies);
     await db.delete(authUsers);
@@ -3387,6 +3390,104 @@ describeEmbeddedPostgres("issue recovery actions", () => {
       source: "source_revalidation",
       trigger: "comment",
       recoveryActionId: action.id,
+    });
+  });
+
+  describe("project Main completion", () => {
+    async function setupBlockedTask(options: { review?: boolean; owner?: "main" | "worker" | "user" } = {}) {
+      const { companyId, managerId, coderId, sourceIssueId } = await seedCompany();
+      const projectId = randomUUID(), runId = randomUUID(), stageId = randomUUID();
+      await db.update(agents).set({ adapterType: "ccpocket_bridge", adapterConfig: { role: "main", projectId } })
+        .where(eq(agents.id, managerId));
+      // A shared worker is not a direct report of any one project's Main.
+      await db.update(agents).set({ reportsTo: null }).where(eq(agents.id, coderId));
+      await db.insert(projects).values({ id: projectId, companyId, name: "Approved project", leadAgentId: managerId });
+      await seedHeartbeatRun({ companyId, agentId: managerId, runId });
+      const participant = { type: "agent" as const, agentId: managerId, userId: null };
+      const worker = { type: "agent" as const, agentId: coderId, userId: null };
+      await db.update(issues).set({
+        status: "blocked", projectId, createdByAgentId: managerId, assigneeAgentId: options.review ? managerId : coderId,
+        assigneeAdapterOverrides: { workerSelectionId: randomUUID() },
+        ...(options.review ? {
+          executionPolicy: { mode: "normal", commentRequired: true, stages: [
+            { id: stageId, type: "review", approvalsNeeded: 1, participants: [participant] },
+          ] },
+          executionState: { status: "pending", currentStageId: stageId, currentStageIndex: 0, currentStageType: "review",
+            currentParticipant: participant, returnAssignee: worker, reviewRequest: null, completedStageIds: [],
+            lastDecisionId: null, lastDecisionOutcome: null },
+        } : {}),
+      }).where(eq(issues.id, sourceIssueId));
+      const action = await issueRecoveryActionService(db).upsertSourceScoped({
+        companyId, sourceIssueId, kind: "issue_graph_liveness", cause: "issue_graph_liveness",
+        ownerType: options.owner === "user" ? "user" : "agent",
+        ownerAgentId: options.owner === "user" ? null : options.owner === "main" ? managerId : coderId,
+        fingerprint: "stalled-review", nextAction: "Record the verified outcome.",
+      });
+      const app = createApp({ type: "agent", agentId: managerId, companyId, runId, source: "agent_jwt" });
+      const patch = (body: Record<string, unknown>) => request(app).patch(`/api/issues/${sourceIssueId}`).send(body);
+      return { companyId, managerId, coderId, sourceIssueId, projectId, patch, action, runId };
+    }
+
+    const completion = { status: "done", comment: "Reviewed the merged change and verified the acceptance tests." };
+    it.each(["worker", "main"] as const)("can finish a verified idle task with %s-owned recovery", async owner => {
+      const { patch, sourceIssueId, coderId, companyId } = await setupBlockedTask({ owner });
+      const res = await patch(completion);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(res.body).toMatchObject({ status: "done", assigneeAgentId: coderId });
+      expect(await issueRecoveryActionService(db).getActiveForIssue(companyId, sourceIssueId)).toBeNull();
+      expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, coderId))).toHaveLength(0);
+    });
+
+    it.each(["other project", "not lead", "ordinary agent", "human recovery", "human review", "pending confirmation",
+      "paused project", "inactive run", "worker running", "open dependency", "missing evidence", "reassign",
+      "resume", "cancel", "execution hold"] as const)(
+      "does not extend the completion grant to %s", async reason => {
+        const { patch, managerId, coderId, projectId, companyId, sourceIssueId, action, runId } =
+          await setupBlockedTask({ owner: reason === "human recovery" ? "user" : "worker" });
+        if (reason === "other project" || reason === "ordinary agent") {
+          await db.update(agents).set({ adapterConfig: reason === "ordinary agent" ? {} : { role: "main", projectId: randomUUID() } })
+            .where(eq(agents.id, managerId));
+        }
+        if (reason === "not lead" || reason === "paused project") {
+          await db.update(projects).set(reason === "not lead" ? { leadAgentId: coderId } : { pausedAt: new Date() })
+            .where(eq(projects.id, projectId));
+        }
+        if (reason === "inactive run") await db.update(heartbeatRuns).set({ status: "succeeded" }).where(eq(heartbeatRuns.id, runId));
+        if (reason === "worker running") {
+          const workerRunId = randomUUID();
+          await seedHeartbeatRun({ companyId, agentId: coderId, runId: workerRunId, issueId: sourceIssueId });
+          await db.update(issues).set({ executionRunId: workerRunId }).where(eq(issues.id, sourceIssueId));
+        }
+        if (reason === "open dependency") {
+          const blockerId = randomUUID();
+          await db.insert(issues).values({ companyId, id: blockerId, title: "Not delivered", status: "todo" });
+          await db.insert(issueRelations).values({ companyId, issueId: blockerId, relatedIssueId: sourceIssueId, type: "blocks" });
+        }
+        if (reason === "human review") await db.update(issues).set({ reviewPolicy: "human_only" }).where(eq(issues.id, sourceIssueId));
+        if (reason === "pending confirmation") await db.insert(issueThreadInteractions).values({
+          companyId, issueId: sourceIssueId, kind: "request_confirmation", status: "pending", createdByAgentId: coderId,
+          payload: { version: 1, prompt: "Confirm the next step." },
+        });
+        if (reason === "execution hold") await db.update(issueRecoveryActions).set({ cause: "native_session_retry_exhausted" })
+          .where(eq(issueRecoveryActions.id, action.id));
+        const res = await patch(reason === "missing evidence" ? { status: "done" }
+          : reason === "reassign" ? { ...completion, assigneeAgentId: managerId }
+          : reason === "resume" ? { status: "todo" }
+          : reason === "cancel" ? { status: "cancelled" } : completion);
+        expect([403, 409], JSON.stringify(res.body)).toContain(res.status);
+        expect((await db.select().from(issues).where(eq(issues.id, sourceIssueId)))[0])
+          .toMatchObject({ status: "blocked", assigneeAgentId: coderId });
+        expect((await issueRecoveryActionService(db).getActiveForIssue(companyId, sourceIssueId))?.id).toBe(action.id);
+      },
+    );
+
+    it("records the assigned Main's decision on a blocked review without rerunning the worker", async () => {
+      const { patch, sourceIssueId, managerId } = await setupBlockedTask({ review: true });
+      const res = await patch(completion);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(res.body).toMatchObject({ status: "done", assigneeAgentId: managerId });
+      const decisions = await db.select().from(issueExecutionDecisions).where(eq(issueExecutionDecisions.issueId, sourceIssueId));
+      expect(decisions).toMatchObject([{ outcome: "approved", actorAgentId: managerId, body: completion.comment }]);
     });
   });
 

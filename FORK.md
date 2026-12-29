@@ -1,5 +1,9 @@
 # Paperclip fork
 
+`michael/main-finish-blocked-1229` lets each project Main close verified,
+idle worker tasks with an agent-owned recovery action. Preserve review and
+human gates. See `docs/api/issues.md`. Server release without a migration.
+
 `michael/pstack-orchestration-1228` adds the opt-in `plugin-pstack` package.
 Build its SDK and worker from the same tree. Install the package separately
 on an approved Linux operator host. No server migration, automatic company
