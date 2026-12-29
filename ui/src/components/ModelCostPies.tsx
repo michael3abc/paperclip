@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@/lib/router";
@@ -46,6 +47,7 @@ interface PieSlice {
   color: string;
   models: string[];
   amount: string;
+  breakdown?: { key: string; label: string; amount: string }[];
 }
 
 function sliceTitle(slice: PieSlice, valueLabel: string): string {
@@ -90,18 +92,36 @@ function SharePie({ slices, empty, valueLabel, ariaLabel }: { slices: PieSlice[]
         )}
       </svg>
       <ul className="min-w-0 flex-1 space-y-1">
-        {slices.map((slice) => (
-          <li
-            key={slice.key}
-            className="flex items-center gap-2 text-xs"
-            title={slice.models.join(", ")}
-          >
-            <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: slice.color }} />
-            <span className="min-w-0 flex-1 truncate">{slice.label}</span>
-            <span className="tabular-nums text-muted-foreground">{percent(slice.share)}</span>
-            <span className="tabular-nums">{slice.amount}</span>
-          </li>
-        ))}
+        {slices.map((slice) => {
+          const legend = (
+            <>
+              <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: slice.color }} />
+              <span className="min-w-0 flex-1 truncate">{slice.label}</span>
+              <span className="tabular-nums text-muted-foreground">{percent(slice.share)}</span>
+              <span className="tabular-nums">{slice.amount}</span>
+            </>
+          );
+          return (
+            <li key={slice.key} className="text-xs" title={slice.models.join(", ")}>
+              {slice.breakdown ? (
+                <details>
+                  <summary className="group flex cursor-pointer items-center gap-2">
+                    {legend}
+                    <ChevronRight aria-hidden="true" className="size-3 shrink-0 group-open:rotate-90" />
+                  </summary>
+                  <ul className="mt-1 space-y-1 pl-4">
+                    {slice.breakdown.map((item) => (
+                      <li key={item.key} className="flex items-center justify-between gap-2">
+                        <span className="truncate">{item.label}</span>
+                        <span className="tabular-nums">{item.amount}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : <div className="flex items-center gap-2">{legend}</div>}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
@@ -116,7 +136,10 @@ export function ModelCostPie({ whole, valueLabel, ariaLabel, formatAmount = form
 }) {
   return (
     <SharePie
-      slices={whole.slices.map((slice) => ({ ...slice, amount: formatAmount(slice.cents) }))}
+      slices={whole.slices.map((slice) => ({
+        ...slice, amount: formatAmount(slice.cents),
+        breakdown: slice.breakdown?.map((item) => ({ ...item, amount: formatAmount(item.value) })),
+      }))}
       empty="No priced usage in this period"
       valueLabel={valueLabel}
       ariaLabel={ariaLabel}
@@ -127,7 +150,10 @@ export function ModelCostPie({ whole, valueLabel, ariaLabel, formatAmount = form
 export function ModelTokenPie({ whole, ariaLabel }: { whole: ModelTokenWhole; ariaLabel: string }) {
   return (
     <SharePie
-      slices={whole.slices.map((slice) => ({ ...slice, amount: formatTokens(slice.tokens) }))}
+      slices={whole.slices.map((slice) => ({
+        ...slice, amount: formatTokens(slice.tokens),
+        breakdown: slice.breakdown?.map((item) => ({ ...item, amount: formatTokens(item.value) })),
+      }))}
       empty="No token usage in this period"
       valueLabel="tokens"
       ariaLabel={ariaLabel}

@@ -1,5 +1,10 @@
 # Paperclip fork
 
+`michael/price-new-models-1229` prices Claude 5.6 and GPT-6.1 Terra on new
+receipts, separates 5.6 from 5.5 on the dashboard and fills gaps in subscription
+estimates, including Gemini. Existing charges stay intact. Restore the preceding
+release to roll back. See `docs/guides/board-operator/costs-and-budgets.md`.
+
 `michael/desktop-notifications-1229` presents enabled company and agent
 notifications, restores the account binding on background transitions, and
 checks the local browser subscription. UI overlay only. Keep the previous UI

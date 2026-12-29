@@ -4,7 +4,8 @@ import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
 // Immutable, reviewed rate card. Existing receipts retain their selected rates.
 // https://developers.openai.com/api/docs/pricing (GPT-6.2 retrieved 2026-12-04; prior models 2026-09-30)
 // GPT-6.3 Astra reviewed 2026-12-17: https://developers.openai.com/api/docs/models/gpt-6.3-astra
-const VERSION = "openai-standard-2026-12-17";
+// GPT-6.1 Terra reviewed 2026-12-29: https://developers.openai.com/api/docs/pricing
+const VERSION = "openai-standard-2026-12-29";
 // USD per million tokens: [input, cache read, 30-minute cache write, output].
 const RATES: Record<string, readonly [string, string, string, string]> = {
   "gpt-6.3-astra": ["8", "0.4", "10", "40"],
@@ -12,6 +13,7 @@ const RATES: Record<string, readonly [string, string, string, string]> = {
   "gpt-6.2-sol": ["2", "0.1", "2.5", "10"],
   "gpt-6-astra": ["10", "1", "12.5", "50"],
   "gpt-6-sol": ["2", "0.2", "2.5", "10"],
+  "gpt-6.1-terra": ["1", "0.05", "1.25", "5"],
   "gpt-6.1-sol": ["2", "0.1", "2.5", "10"],
   "gpt-6-luna": ["0.1", "0.01", "0.125", "0.5"],
   "gpt-5.6-sol": ["4", "0.4", "5", "20"],
@@ -48,7 +50,7 @@ export function priceCodexReceipt(
   ];
   if (counts.some((n) => !Number.isSafeInteger(n) || n < 0)) return receipt;
   const context = receipt.pricingContext;
-  if (model === "gpt-6.3-astra" && (context?.serviceTier === "flex" ||
+  if ((model === "gpt-6.3-astra" || model === "gpt-6.1-terra") && (context?.serviceTier === "flex" ||
     (context?.contextTier && !["short", "long"].includes(context.contextTier)))) return receipt;
   if (
     context?.serviceTier &&

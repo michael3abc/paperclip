@@ -28,8 +28,10 @@ interface Family {
 const ASTRA_63_FAMILY = { key: "gpt-6.3-astra", label: "GPT-6.3 Astra" };
 
 const FAMILIES: ReadonlyArray<{ test: RegExp } & Family> = [
-  { test: /opus/i, key: "opus", label: "Opus 5.5" },
-  { test: /sonnet/i, key: "sonnet", label: "Sonnet 5.5" },
+  { test: /(?:^|\/)(?:claude-opus-5-6|compass-opus5\.6)(?:\[1m\])?$/i, key: "opus-5.6", label: "Opus 5.6" },
+  { test: /(?:^|\/)(?:claude-sonnet-5-6|compass-sonnet5\.6)(?:\[1m\])?$/i, key: "sonnet-5.6", label: "Sonnet 5.6" },
+  { test: /opus(?!-?5[.-](?!5\b))/i, key: "opus", label: "Opus 5.5" },
+  { test: /sonnet(?!-?5[.-](?!5\b))/i, key: "sonnet", label: "Sonnet 5.5" },
   { test: /haiku/i, key: "haiku", label: "Haiku 4.5" },
   { test: /^(?:fable|claude-fable-5-2|compass-fable5\.2)(?:\[1m\])?$/i, key: "fable-5.2", label: "Fable 5.2" },
   { test: /(^|[-/])(gpt-)?6\.3-astra$/i, ...ASTRA_63_FAMILY },
@@ -39,16 +41,26 @@ const FAMILIES: ReadonlyArray<{ test: RegExp } & Family> = [
   { test: /(^|[-/])(gpt-)?6\.1-sol$/i, key: "gpt-6.1-sol", label: "GPT-6.1 Sol" },
   { test: /(^|[-/])(gpt-)?6-sol$/i, key: "gpt-6-sol", label: "GPT-6 Sol" },
   { test: /(^|[-/])(gpt-)?6-luna$/i, key: "gpt-6-luna", label: "GPT-6 Luna" },
+  { test: /(^|[-/])(gpt-)?6\.1-terra$/i, key: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
+  { test: /gemini-3\.8-flash/i, key: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
   { test: /gemini-4-hydrogen/i, key: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
   { test: /gemini-4-argon/i, key: "gemini-4-argon", label: "Gemini 4 Argon" },
 ];
 
 // Family matching controls grouping and color only. Prices require a known,
 // exact model or current Bridge alias; future/unknown family members stay unpriced.
-// Standard list prices checked 2026-12-17 at https://platform.claude.com/docs/en/about-claude/pricing
+// Standard list prices checked 2026-12-29 at https://platform.claude.com/docs/en/about-claude/pricing
 // and https://developers.openai.com/api/docs/pricing. The 1M Fable selector uses the same rate.
 const FABLE_52: Rates = [8, 0.2, 40];
 const ASTRA_63: Rates = [8, 0.4, 40];
+const OPUS_55_56: Rates = [4, 0.2, 20];
+const SONNET_55_56: Rates = [2, 0.1, 10];
+const TERRA_61: Rates = [1, 0.05, 5];
+// https://ai.google.dev/gemini-api/docs/pricing and https://cloud.google.com/model-garden/pricing
+const HYDROGEN: Rates = [1.5, 0.075, 7.5];
+const ARGON: Rates = [4, 0.2, 20];
+const FLASH_38: Rates = [1.5, 0.15, 7.5];
+const FLASH_38_PROMO: Rates = [0.75, 0.075, 3.75];
 const SUBSCRIPTION_RATES: Readonly<Record<string, Rates>> = {
   fable: FABLE_52,
   "fable[1m]": FABLE_52,
@@ -58,20 +70,39 @@ const SUBSCRIPTION_RATES: Readonly<Record<string, Rates>> = {
   "compass-fable5.2[1m]": FABLE_52,
   "gpt-6.3-astra": ASTRA_63,
   "compass-6.3-astra": ASTRA_63,
-  opus: [4, 0.2, 20],
-  "opus[1m]": [4, 0.2, 20],
-  "claude-opus-5-5": [4, 0.2, 20],
-  "compass-opus5.5": [4, 0.2, 20],
-  "compass-opus5.5[1m]": [4, 0.2, 20],
-  sonnet: [2, 0.1, 10],
-  "sonnet[1m]": [2, 0.1, 10],
-  "claude-sonnet-5-5": [2, 0.1, 10],
-  "compass-sonnet5.5": [2, 0.1, 10],
-  "compass-sonnet5.5[1m]": [2, 0.1, 10],
+  opus: OPUS_55_56,
+  "opus[1m]": OPUS_55_56,
+  "claude-opus-5-5": OPUS_55_56,
+  "compass-opus5.5": OPUS_55_56,
+  "compass-opus5.5[1m]": OPUS_55_56,
+  "claude-opus-5-5-high": OPUS_55_56,
+  "claude-opus-5-6": OPUS_55_56,
+  "compass-opus5.6": OPUS_55_56,
+  "compass-opus5.6[1m]": OPUS_55_56,
+  sonnet: SONNET_55_56,
+  "sonnet[1m]": SONNET_55_56,
+  "claude-sonnet-5-5": SONNET_55_56,
+  "compass-sonnet5.5": SONNET_55_56,
+  "compass-sonnet5.5[1m]": SONNET_55_56,
+  "claude-sonnet-5-5-high": SONNET_55_56,
+  "claude-sonnet-5-6": SONNET_55_56,
+  "compass-sonnet5.6": SONNET_55_56,
+  "compass-sonnet5.6[1m]": SONNET_55_56,
   "claude-sonnet-5": [2, 0.2, 10],
   haiku: [1, 0.1, 5],
   "haiku[1m]": [1, 0.1, 5],
   "claude-haiku-4-5": [1, 0.1, 5],
+  "claude-haiku-4-5-20251001": [1, 0.1, 5],
+  "gemini-4-hydrogen": HYDROGEN,
+  "gemini-4-hydrogen-high": HYDROGEN,
+  "gemini-4-hydrogen-xhigh": HYDROGEN,
+  "gemini-4-argon": ARGON,
+  "gemini-4-argon-high": ARGON,
+  "gemini-3.8-flash": FLASH_38,
+  "gemini-3.8-flash-low": FLASH_38,
+  "gemini-3.8-flash-high": FLASH_38,
+  "gpt-6.1-terra": TERRA_61,
+  "compass-6.1-terra": TERRA_61,
   // GPT-6.2 Standard rates retrieved 2026-12-04 from https://developers.openai.com/api/docs/pricing.
   "gpt-6.2-astra": [8, 0.4, 40],
   "compass-6.2-astra": [8, 0.4, 40],
@@ -88,13 +119,20 @@ const SUBSCRIPTION_RATES: Readonly<Record<string, Rates>> = {
   "gpt-5.6-sol": [4, 0.4, 20],
 };
 
-function subscriptionRates(model: string): Rates | null {
-  return Object.hasOwn(SUBSCRIPTION_RATES, model) ? SUBSCRIPTION_RATES[model]! : null;
+function subscriptionRates(model: string, asOf: number): Rates | null {
+  if (!Object.hasOwn(SUBSCRIPTION_RATES, model)) return null;
+  const rates = SUBSCRIPTION_RATES[model]!;
+  // Period aggregates have no request dates. Quote the whole period at today's list price.
+  return rates === FLASH_38 && asOf < Date.UTC(2027, 0, 1) ? FLASH_38_PROMO : rates;
 }
 
 /** Fixed color slot per family: color follows the model, never its rank. */
 const FAMILY_SLOTS: Record<string, number> = {
   opus: 1,
+  "opus-5.6": 7,
+  "sonnet-5.6": 3,
+  "gpt-6.1-terra": 6,
+  "gemini-3.8-flash": 2,
   "fable-5.2": 7,
   "gpt-6.3-astra": 8,
   "gpt-6-astra": 2,
@@ -174,7 +212,11 @@ function astraTrialUsage(row: CostByProviderModel) {
   return cents > 0 ? { cents, legacyEvents: 0, subsetEvents: usage.events } : null;
 }
 
-export interface ModelCostSlice {
+interface SliceBreakdown {
+  breakdown?: { key: string; label: string; value: number }[];
+}
+
+export interface ModelCostSlice extends SliceBreakdown {
   key: string;
   label: string;
   cents: number;
@@ -230,7 +272,7 @@ interface Bucket {
   unpricedModels: Set<string>;
 }
 
-interface ShareItem {
+interface ShareItem extends SliceBreakdown {
   key: string;
   label: string;
   value: number;
@@ -251,6 +293,7 @@ function topSlices(items: ShareItem[]): { total: number; slices: (ShareItem & { 
       key: OTHER_SLICE_KEY,
       label: "Other",
       value,
+      breakdown: tail.map(({ key, label, value }) => ({ key, label, value })),
       models: tail.flatMap((item) => item.models).sort(),
       share: total > 0 ? value / total : 0,
       color: "var(--chart-series-other)",
@@ -298,7 +341,7 @@ function bucketFor(buckets: Map<string, Bucket>, family: Family): Bucket {
   return bucket;
 }
 
-export function splitModelCosts(rows: readonly CostByProviderModel[]): ModelCostSplit {
+export function splitModelCosts(rows: readonly CostByProviderModel[], asOf = Date.now()): ModelCostSplit {
   const compass = new Map<string, Bucket>();
   const subscription = new Map<string, Bucket>();
   let astraCents = 0;
@@ -310,7 +353,7 @@ export function splitModelCosts(rows: readonly CostByProviderModel[]): ModelCost
     if (isSubscriptionRow(row)) {
       if (tokens <= 0) continue;
       const bucket = bucketFor(subscription, family);
-      const rates = subscriptionRates(row.model);
+      const rates = subscriptionRates(row.model, asOf);
       if (rates) {
         bucket.models.add(row.model);
         bucket.priced = true;
@@ -361,7 +404,7 @@ export function splitModelCosts(rows: readonly CostByProviderModel[]): ModelCost
   };
 }
 
-export interface ModelTokenSlice {
+export interface ModelTokenSlice extends SliceBreakdown {
   key: string;
   label: string;
   tokens: number;

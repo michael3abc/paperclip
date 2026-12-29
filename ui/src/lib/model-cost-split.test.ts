@@ -200,15 +200,14 @@ describe("splitModelCosts", () => {
     expect(split.compass.totalCents).toBe(5000);
     expect(split.compass.slices.map((s) => [s.key, s.cents])).toEqual([["opus", 4000], ["gpt-6-astra", 1000]]);
     expect(split.compass.slices[0]!.share).toBeCloseTo(0.8);
-    expect(split.subscription.totalCents).toBe(2900);
+    expect(split.subscription.totalCents).toBe(3050);
     expect(split.subscription.slices.map((s) => [s.key, s.cents])).toEqual([
       ["opus", 2500],
       ["gpt-6.1-sol", 400],
+      ["gemini-4-hydrogen", 150],
     ]);
-    expect(split.subscription.slices[0]!.share).toBeCloseTo(2500 / 2900);
-    expect(split.subscription.unpriced).toEqual([
-      { key: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", tokens: 1_000_000, events: 0 },
-    ]);
+    expect(split.subscription.slices[0]!.share).toBeCloseTo(2500 / 3050);
+    expect(split.subscription.unpriced).toEqual([]);
     // A subscription row never leaks into Compass even if the model name is a Compass alias.
     expect(splitModelCosts([row({ billingType: "subscription_included", model: "compass-opus5.5[1m]", outputTokens: 1_000_000 })]).compass.slices).toEqual([]);
   });
@@ -238,7 +237,7 @@ describe("splitModelCosts", () => {
 
   it("keeps unknown subscription models unpriced rather than reporting free usage", () => {
     const { subscription } = splitModelCosts([
-      row({ provider: "google", biller: "google", billingType: "subscription_included", model: "gemini-4-argon-high", inputTokens: 40, cachedInputTokens: 20, outputTokens: 10 }),
+      row({ provider: "google", biller: "google", billingType: "subscription_included", model: "gemini-4-argon-preview", inputTokens: 40, cachedInputTokens: 20, outputTokens: 10 }),
       row({ biller: "vendor_subscription", billingType: "subscription_included", model: "vendor/new-model", inputTokens: 100 }),
     ]);
     expect(subscription.slices).toEqual([]);
@@ -353,5 +352,47 @@ describe("modelCostPeriodStartIso", () => {
     expect(modelCostPeriodStartIso("week", now)).toBe(new Date(2026, 10, 9).toISOString());
     expect(modelCostPeriodStartIso("week", new Date(2026, 10, 9, 0, 0))).toBe(new Date(2026, 10, 9).toISOString());
     expect(modelCostPeriodStartIso("today", now)).toBe(new Date(2026, 10, 15).toISOString());
+  });
+});
+
+describe("December subscription list prices", () => {
+  it.each([
+    ["claude-opus-5-6", "Opus 5.6", 2420],
+    ["claude-sonnet-5-6", "Sonnet 5.6", 1210],
+    ["claude-opus-5-5-high", "Opus 5.5", 2420],
+    ["claude-sonnet-5-5-high", "Sonnet 5.5", 1210],
+    ["claude-haiku-4-5-20251001", "Haiku 4.5", 610],
+    ["gpt-6.1-terra", "GPT-6.1 Terra", 605],
+    ["gemini-4-hydrogen-high", "Gemini 4 Hydrogen", 907.5],
+    ["gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen", 907.5],
+    ["gemini-4-argon-high", "Gemini 4 Argon", 2420],
+    ["gemini-3.8-flash-low", "Gemini 3.8 Flash", 457.5],
+  ] as const)("prices %s once with separate cached reads", (model, label, cents) => {
+    const usage = row({ model, billingType: "subscription_included",
+      inputTokens: 1_000_000, cachedInputTokens: 1_000_000, outputTokens: 1_000_000 });
+    const split = splitModelCosts([usage], Date.UTC(2026, 11, 29));
+    expect(split.subscription.totalCents).toBeCloseTo(cents);
+    expect(split.subscription.slices[0]?.label).toBe(label);
+    expect(split.subscription.unpriced).toEqual([]);
+    expect(split.compass.totalCents).toBe(0);
+  });
+
+  it("uses the published Flash price after the promotion ends", () => {
+    const usage = row({ model: "gemini-3.8-flash-low", billingType: "subscription_included", inputTokens: 1_000_000 });
+    expect(splitModelCosts([usage], Date.UTC(2027, 0, 1)).subscription.totalCents).toBe(150);
+  });
+
+  it("separates 5.6 in both charts and leaves unknown versions and past charges alone", () => {
+    const rows = [
+      row({ model: "compass-opus5.5", costCents: 100, inputTokens: 200 }),
+      row({ model: "compass-opus5.6[1m]", costCents: 30, inputTokens: 100, unpricedEventCount: 1 }),
+      row({ model: "claude-opus-5-6-preview", billingType: "subscription_overage", inputTokens: 200 }),
+    ];
+    const split = splitModelCosts(rows);
+    expect(split.compass.totalCents).toBe(130);
+    expect(split.compass.slices.map((s) => s.label)).toEqual(["Opus 5.5", "Opus 5.6"]);
+    expect(split.compass.unpriced[0]?.events).toBe(1);
+    expect(split.subscription.unpriced[0]?.tokens).toBe(200);
+    expect(splitModelTokens(rows).compass.slices.map((s) => s.label)).toEqual(["Opus 5.5", "Opus 5.6"]);
   });
 });

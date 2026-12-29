@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import type { CostByProviderModel } from "@paperclipai/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelCostPie, ModelCostPies, PeriodPicker } from "./ModelCostPies";
-import type { ModelCostWhole } from "../lib/model-cost-split";
+import { splitModelCosts, type ModelCostWhole } from "../lib/model-cost-split";
 
 const query = vi.hoisted(() => ({ data: [] as CostByProviderModel[], error: undefined as Error | undefined }));
 vi.mock("@tanstack/react-query", () => ({ useQuery: ({ queryKey }: { queryKey: readonly unknown[] }) =>
@@ -43,6 +43,22 @@ function render(whole: ModelCostWhole) {
 }
 
 describe("ModelCostPie", () => {
+  it("reveals both smaller 5.6 amounts inside Other without adding pie slices", () => {
+    const models = ["opus", "sonnet", "gpt-6.3-astra", "gpt-6.2-sol", "haiku", "claude-opus-5-6", "claude-sonnet-5-6"];
+    const rows = models.map((model, index) => ({
+      billingType: "subscription_included", model, inputTokens: index < 5 ? 10_000_000 : 1_000_000,
+      cachedInputTokens: 0, outputTokens: 0,
+    } as CostByProviderModel));
+    render(splitModelCosts(rows).subscription);
+    expect(container.querySelectorAll("svg[aria-label] path")).toHaveLength(6);
+    const details = container.querySelector("details")!;
+    expect(details.querySelector("summary")?.textContent).toContain("$6.00");
+    details.querySelector("summary")!.click();
+    expect(details.open).toBe(true);
+    expect(details.textContent).toContain("Opus 5.6$4.00");
+    expect(details.textContent).toContain("Sonnet 5.6$2.00");
+  });
+
   it("keeps project usage available when model costs fail", () => {
     query.error = new Error("unavailable");
     flushSync(() => root.render(<ModelCostPies companyId="test-company" />));
@@ -102,7 +118,7 @@ describe("ModelCostPie", () => {
     query.data = [
       subscription("opus[1m]", 1_000_000),
       subscription("gpt-6-luna", 1_000_000),
-      subscription("gemini-4-hydrogen-high", 1_000_000),
+      subscription("gemini-4-hydrogen-preview", 1_000_000),
     ];
     flushSync(() => root.render(<ModelCostPies companyId="test-company" />));
     const section = [...container.querySelectorAll("section")].find((item) => item.querySelector("h4")?.textContent === "Subscription")!;
@@ -133,7 +149,7 @@ describe("ModelCostPie", () => {
 
   it("labels an unknown-only subscription total unpriced instead of $0", () => {
     query.data = [{
-      provider: "google", biller: "google", billingType: "subscription_included", model: "gemini-4-hydrogen-high",
+      provider: "google", biller: "google", billingType: "subscription_included", model: "gemini-4-hydrogen-preview",
       costCents: 0, inputTokens: 100, cachedInputTokens: 0, outputTokens: 0,
       apiRunCount: 0, subscriptionRunCount: 1, subscriptionInputTokens: 100,
       subscriptionCachedInputTokens: 0, subscriptionOutputTokens: 0,
@@ -186,7 +202,7 @@ describe("ModelCostPie", () => {
     });
     query.data = [
       usage({ model: "compass-opus5.5[1m]", costCents: 500, inputTokens: 1_000_000, cachedInputTokens: 2_000_000 }),
-      usage({ provider: "google", biller: "google", billingType: "subscription_included", model: "gemini-4-hydrogen-high", inputTokens: 3_000_000 }),
+      usage({ provider: "google", biller: "google", billingType: "subscription_included", model: "gemini-4-hydrogen-preview", inputTokens: 3_000_000 }),
       usage({ biller: "anthropic_subscription", billingType: "subscription_included", model: "claude-sonnet-5-5", outputTokens: 1_000_000 }),
     ];
     flushSync(() => root.render(<ModelCostPies companyId="test-company" />));
