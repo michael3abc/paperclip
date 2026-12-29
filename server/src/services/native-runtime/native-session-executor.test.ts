@@ -6186,7 +6186,7 @@ describe("remote runner build metadata", () => {
   });
 
   it.each([undefined, [], ["unlimited_runtime"], ["connection_lease_renewal"]])(
-    "rejects a contract-v2 image without current durable session capabilities: %j",
+    "rejects a contract-v2 image without current durable session capabilities (case %#): %j",
     (durableSessionCapabilities) => {
       expect(() => assertRemoteRunnerBuildMetadata({ ...current, durableSessionCapabilities }, "listen_ws"))
         .toThrow("runner_remote_session_capability_missing:");
@@ -19353,7 +19353,7 @@ describe("runnerd provider runtime wiring", () => {
     { PAPERCLIP_NATIVE_MCP_NAME: "paperclip-assigned" },
     { PAPERCLIP_NATIVE_MCP_URL: "http://127.0.0.1:3217/mcp/gateways/test" },
     { PAPERCLIP_NATIVE_MCP_TOKEN: "private-run-token" },
-  ])("rejects partial remote assigned MCP bindings", async (runnerEnvironment) => {
+  ])("rejects partial remote assigned MCP bindings (case %#)", async (runnerEnvironment) => {
     const prepareRunnerEnvironment = vi.fn(async () => runnerEnvironment);
     await expect(createRunnerdBackend({
       db: leaseDb(execution), execution, runnerInstanceId: "runner-partial-mcp", runnerEnvironment, prepareRunnerEnvironment,
