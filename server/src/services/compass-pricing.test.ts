@@ -15,13 +15,14 @@ describe("Compass receipt pricing at the upstream vendor's list price", () => {
     // 12*2 + 208218*0.1 + 22450*4 + 2450*10 per million tokens
     expect(priced.costUsdExact).toBe("0.135145800");
     expect(priced.costStatus).toBe("estimated");
-    expect(priced.pricingProvenance).toMatchObject({ source: "rate_card", version: "compass-official-2026-12-17",
+    expect(priced.pricingProvenance).toMatchObject({ source: "rate_card", version: "compass-official-2026-12-29",
       serviceTier: "standard", contextTier: "short" });
     expect(priced.pricingProvenance?.evidence).toContain("one-hour rate");
     expect(priced.usage).toBe(claude.usage);
     expect(claude.costStatus).toBe("unpriced");
   });
   it.each([
+    ["compass-opus5.6", "6.500000000"], ["compass-sonnet5.6", "3.250000000"],
     ["compass-opus5.5", "6.500000000"], ["compass-sonnet5.5", "3.250000000"],
     ["compass-fable5.2", "13.000000000"], ["compass-fable5", "16.250000000"],
     ["compass-opus5", "8.125000000"],
@@ -45,6 +46,14 @@ describe("Compass receipt pricing at the upstream vendor's list price", () => {
       version: "compass-official-2026-11-16" }, usage: { ...claude.usage!, cacheWrite1hTokens: 0 } };
     expect(priceCompassReceipt(previous)).toBe(previous);
   });
+  it.each([
+    ["compass-opus5.6[1m]", "0.270291600"],
+    ["compass-sonnet5.6", "0.135145800"],
+  ])("prices %s and preserves its selector", (model, cost) => {
+    const priced = priceCompassReceipt({ ...claude, model });
+    expect(priced).toMatchObject({ model, costUsdExact: cost, costStatus: "estimated" });
+    expect(priceCompassReceipt(priced)).toBe(priced);
+  });
   it("uses the Opus 5.5 rates for compass-opus5.5", () => {
     expect(priceCompassReceipt({ ...claude, model: "compass-opus5.5" }).costUsdExact).toBe("0.270291600");
   });
@@ -67,12 +76,12 @@ describe("Compass receipt pricing at the upstream vendor's list price", () => {
     ["compass-6.3-astra", "gpt-6.3-astra", "10.360000000", ["800.0000000", "40.0000000", "1000.0000000", "4000.0000000"]],
     ["compass-6.2-astra", "gpt-6.2-astra", "10.360000000", ["800.0000000", "40.0000000", "1000.0000000", "4000.0000000"]],
     ["compass-6.2-sol", "gpt-6.2-sol", "2.590000000", ["200.0000000", "10.0000000", "250.0000000", "1000.0000000"]],
-  ] as const)("prices %s at the 2026-12-17 Standard card with 30m cache writes", (model, upstream, cost, rates) => {
+  ] as const)("prices %s at the 2026-12-29 Standard card with 30m cache writes", (model, upstream, cost, rates) => {
     const priced = priceCompassReceipt({ ...codex, model });
     expect(priced.costUsdExact).toBe(cost);
     expect(priced.costStatus).toBe("estimated");
     expect(priced.pricingProvenance).toMatchObject({
-      version: "compass-official-2026-12-17", inputCentsPerMillion: rates[0],
+      version: "compass-official-2026-12-29", inputCentsPerMillion: rates[0],
       cachedInputCentsPerMillion: rates[1], cacheWriteCentsPerMillion: rates[2], outputCentsPerMillion: rates[3],
     });
     expect(priced.pricingProvenance?.evidence).toContain(`Compass billed at ${upstream} list price`);

@@ -12,6 +12,15 @@ const receipt: AdapterUsageCheckpoint = { complete: true, usageBasis: "per_run",
   billingType: "metered_api", model: "claude-sonnet-5", costUsd: null, costStatus: "unpriced",
   usage: { inputTokens: 22462, cachedInputTokens: 208218, cacheWriteTokens: 22450, outputTokens: 2450 } };
 describe("complete Anthropic receipt pricing", () => {
+  it.each([
+    ["claude-opus-5-6", "0.270291600"],
+    ["claude-sonnet-5-6", "0.135145800"],
+  ])("uses the exact 5.6 card for %s", (model, cost) => {
+    const priced = priceAnthropicReceipt({ ...receipt, model });
+    expect(priced).toMatchObject({ model, costUsdExact: cost, costStatus: "estimated",
+      pricingProvenance: { version: "anthropic-standard-2026-12-29" } });
+    expect(priceAnthropicReceipt(priced)).toBe(priced);
+  });
   it("prices Opus 5.5 cache writes at the one-hour upper rate", () => {
     const priced = priceAnthropicReceipt({ ...receipt, model: "claude-opus-5-5" });
     expect(priced.costUsdExact).toBe("0.270291600");

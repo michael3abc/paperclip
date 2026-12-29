@@ -6,9 +6,9 @@ import type { AdapterUsageCheckpoint } from "@paperclipai/adapter-utils";
 // the vendor model it fronts. A rate change is a new VERSION and a new table;
 // receipts already priced keep the rates they were issued with.
 // OpenAI:    https://developers.openai.com/api/docs/pricing (GPT-6.2 retrieved 2026-12-04; prior models 2026-11-16)
-// Anthropic: https://platform.claude.com/docs/en/about-claude/pricing (retrieved 2026-11-16)
+// Anthropic: https://platform.claude.com/docs/en/about-claude/pricing (Opus and Sonnet 5.6 reviewed 2026-12-29)
 // GPT-6.3 Astra reviewed 2026-12-17: https://developers.openai.com/api/docs/models/gpt-6.3-astra
-const VERSION = "compass-official-2026-12-17";
+const VERSION = "compass-official-2026-12-29";
 
 type Vendor = "openai" | "anthropic";
 /** USD per million tokens: [input, cache read, cache write, output]. */
@@ -18,7 +18,9 @@ const MODELS: Record<string, { vendor: Vendor; upstream: string; rates: Rates; c
   // These Anthropic models bill the full 1M window at standard pricing (no
   // long-context tier). The main tuple retains the conservative one-hour rate;
   // the five-minute rate applies only with a reported one-hour subset.
+  "compass-opus5.6": { vendor: "anthropic", upstream: "Claude Opus 5.6", cacheWrite5m: "5", rates: ["4", "0.2", "8", "20"] },
   "compass-opus5.5": { vendor: "anthropic", upstream: "Claude Opus 5.5", cacheWrite5m: "5", rates: ["4", "0.2", "8", "20"] },
+  "compass-sonnet5.6": { vendor: "anthropic", upstream: "Claude Sonnet 5.6", cacheWrite5m: "2.5", rates: ["2", "0.1", "4", "10"] },
   "compass-sonnet5.5": { vendor: "anthropic", upstream: "Claude Sonnet 5.5", cacheWrite5m: "2.5", rates: ["2", "0.1", "4", "10"] },
   "compass-fable5.2": { vendor: "anthropic", upstream: "Claude Fable 5.2", cacheWrite5m: "10", rates: ["8", "0.2", "16", "40"] },
   "compass-fable5": { vendor: "anthropic", upstream: "Claude Fable 5", cacheWrite5m: "12.5", rates: ["10", "1", "20", "50"] },

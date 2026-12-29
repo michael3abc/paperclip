@@ -82,6 +82,34 @@ The API calls a budget a budget policy. Each one has these settings:
 
 In the UI you can change the amount, the reserve per run, and the unpriced-usage setting. To change `warnPercent`, `hardStopEnabled`, or `notifyEnabled`, use the API.
 
+### Cost by Model
+
+Open **Other** in either chart to see the individual model families and their
+amounts or tokens. The subscription chart applies current Standard list prices
+to the selected period's aggregate token counts. This is an API equivalent.
+Actual subscription fees, existing charges and budget usage stay unchanged.
+The chart separates Claude Opus and Sonnet 5.6 from 5.5 and recognizes the
+5.5 High selectors and dated Haiku 4.5 ID. Only known identifiers qualify.
+
+Rates checked 2026-12-29 in USD per million ordinary input, cached input and
+output tokens, respectively:
+
+| Model | Input | Cache read | Output |
+| --- | ---: | ---: | ---: |
+| [Claude Opus 5.6](https://platform.claude.com/docs/en/about-claude/pricing) | 4 | 0.20 | 20 |
+| [Claude Sonnet 5.6](https://platform.claude.com/docs/en/about-claude/pricing) | 2 | 0.10 | 10 |
+| [GPT-6.1 Terra](https://developers.openai.com/api/docs/pricing) | 1 | 0.05 | 5 |
+| [Gemini 4 Hydrogen](https://ai.google.dev/gemini-api/docs/pricing) | 1.50 | 0.075 | 7.50 |
+| [Gemini 4 Argon](https://cloud.google.com/model-garden/pricing) | 4 | 0.20 | 20 |
+| [Gemini 3.8 Flash through 2026-12-31](https://ai.google.dev/gemini-api/docs/pricing) | 0.75 | 0.075 | 3.75 |
+| Gemini 3.8 Flash from 2027-01-01 UTC | 1.50 | 0.15 | 7.50 |
+
+New direct and Compass Claude 5.6 receipts use the 2026-12-29 cards. Five-minute
+and one-hour cache writes cost 5 and 8 for Opus, 2.50 and 4 for Sonnet. Existing
+cache duration rules apply. The direct OpenAI card now includes GPT-6.1 Terra
+with 1.25 for cache writes, doubled input and cache rates and 1.5× output for
+explicit long context. Existing Compass receipts keep their original costs.
+
 ### Compass rate card
 
 Compass usage is priced with the versioned card in
