@@ -22,7 +22,6 @@ export const policySchema = z
   .object({
     companyId: z.string().uuid(),
     image: z.string().regex(/^sha256:[0-9a-f]{64}$/),
-    network: z.string().regex(/^collaborator-[a-z0-9-]+$/),
     openai: z.array(z.string().min(1)),
     anthropic: z.array(z.string().min(1)),
     models,

@@ -37,7 +37,6 @@ const choice = randomUUID();
 const policy: Policy = {
   companyId,
   image: "sha256:" + "0".repeat(64),
-  network: "collaborator-fixture",
   models: { [selector]: "gpt-fixture" },
   instructions: { [mainId]: "main", [workerId]: "worker", [otherId]: "restricted", [nextId]: "follow up" },
   openai: ["org-1"],
@@ -491,7 +490,10 @@ describe("restricted company collaboration", () => {
     });
     expect(await verifySubscription(policy, bob.email, "anthropic", "fixture", claude)).toBe("fixture");
     await expect(verifySubscription(policy, alice.email, "anthropic", "fixture", claude)).rejects.toThrow();
-    const args = containerArgs(policy, "fixture");
+    const args = containerArgs(policy, "fixture", "openai");
+    expect(args[args.indexOf("--network") + 1]).toBe("none");
+    expect(args).toContain("chatgpt.com:127.0.0.1");
+    expect(args).not.toContain("api.anthropic.com:127.0.0.1");
     expect(args).toContain("--read-only");
     expect(args).not.toContain("--volume");
     expect(args).not.toContain("--env");

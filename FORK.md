@@ -2,7 +2,9 @@
 
 Restricted collaborators have company-specific invitations, per-person agent
 grants and isolated subscription turns. The feature is off unless the operator
-configures one company. Migration `0535_collaborator_seats` is additive.
+configures one company. Each turn has a loopback-only network namespace
+and a provider-specific TLS relay over Docker stdio. The operator policy
+rejects network overrides. Migration `0535_collaborator_seats` is additive.
 Deploy the server and UI together after isolated verification. Disable the
 policy to withdraw access while keeping history. See
 `doc/connections/AI-CONNECTIONS.md` for prerequisites and acceptance.

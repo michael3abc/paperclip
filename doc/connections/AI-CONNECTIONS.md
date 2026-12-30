@@ -52,22 +52,36 @@ A new invitation creates an independent seat.
      docker image import -
    ```
 
-3. Provide a dedicated Docker network named `collaborator-<suffix>` with
-   egress limited to the required provider domains. Block peers, host services,
-   local routers, private addresses and metadata endpoints. Verify those rules
-   separately. A network name alone does not establish egress restrictions.
-   The server must already have permission to use the local Docker runtime.
-   Validate both CLIs offline as UID 65532 on read-only root with temporary
-   writable `/work` and `/tmp`. No host volumes, inherited sign-ins, API keys,
-   shared Bridge process, alternate providers or interactive tools are used.
+3. Each invocation uses Docker's `--network none` with only loopback.
+   The server needs access to local Docker and direct IPv4 connectivity to
+   the selected provider on port 443. The trusted CLI sees one local host
+   entry for `chatgpt.com` (Codex) or `api.anthropic.com` (Claude).
+   The launcher forwards TLS bytes through Docker's standard streams to
+   the selected provider. It resolves that name once per invocation, rejects
+   local, private and reserved addresses and pins the validated destination.
+   The CLI still authenticates the server certificate. The relay does not
+   accept a destination from the container. Other domains, external DNS,
+   proxy settings, peer containers, host services and alternate routes are
+   unavailable in the container. A provider that needs an additional domain
+   or login refresh during execution can fail. Reconnect before retrying.
+   This isolation applies to model calls. Browser login and quota checks run
+   separately on the trusted server.
+
+   Before enabling access, verify both CLIs as UID 65532 on read-only root
+   with temporary writable `/work` and `/tmp`. Check that the namespace
+   permits the unprivileged loopback listener on 443, that the selected
+   provider passes a TLS handshake and that private, metadata, host and
+   other-provider connections fail. No host volumes, inherited sign-ins,
+   shared Bridge process, API keys or interactive tools are used.
 4. Keep `PAPERCLIP_COLLABORATOR_POLICY` unset until isolated acceptance. Its
    value is a single JSON object provided by the operator outside the repository.
-   Supply `companyId` (one UUID), `image` (local `sha256:` image ID), `network`,
+   Supply `companyId` (one UUID), `image` (local `sha256:` image ID),
    `openai` (array of approved work account IDs), `anthropic` (approved
    organization IDs), `models` (map existing exact Bridge selectors to native
    subscription model names), and `instructions` (map approved agent UUIDs to
    reviewed member-safe instructions). An empty provider list disables that
-   provider. Missing configuration, invalid configuration and other companies
+   provider. A policy containing a network override is invalid.
+   Missing configuration, invalid configuration and other companies
    have no collaborator entry. An existing selector only authorizes a native
    model. It never selects a shared account or backup route.
 5. Verify owner plus two separate member sessions in a staging company.
