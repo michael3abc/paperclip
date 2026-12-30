@@ -76,6 +76,40 @@ describe("collaborator portal", () => {
     act(() => boxes()[0]!.click());
     expect(boxes()[1]!.checked).toBe(false);
   });
+  async function mountFailedTurn(accounts: string[]) {
+    api.get.mockResolvedValue({
+      company: "Example",
+      email: "a@example.test",
+      agents,
+      accounts,
+      turns: [
+        { id: "t", mainId: "first", prompt: "question", steps: [], result: "Stopped", status: "failed" },
+      ],
+    });
+    await mount(<CollaboratorPage />, "Retry this task");
+    return Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Retry this task")!;
+  }
+  it.each([{ accounts: [] }, { accounts: ["anthropic"] }])(
+    "blocks a retry before the first step without the main subscription ($accounts)",
+    async ({ accounts }) => {
+      const retry = await mountFailedTurn(accounts);
+      expect(retry.disabled).toBe(true);
+      act(() => retry.click());
+      expect(api.post).not.toHaveBeenCalled();
+    },
+  );
+  it("retries with a valid request ID when a LAN browser lacks randomUUID", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    api.post.mockResolvedValue(undefined);
+    const retry = await mountFailedTurn(["openai"]);
+    await act(async () => retry.click());
+    expect(api.post).toHaveBeenCalledExactlyOnceWith("/collaboration/team/turns", {
+      requestId: expect.stringMatching(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/),
+      mainId: "first",
+      retryOf: "t",
+      prompt: "question",
+    });
+  });
   it("requires both personal subscriptions to delegate and retains completed steps on failure", async () => {
     api.get.mockResolvedValue({
       company: "Example",

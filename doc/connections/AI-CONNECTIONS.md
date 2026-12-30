@@ -19,6 +19,9 @@ step. Supply a Claude authorization code only through that private form.
 A connection belongs to one user and seat and is installed for the currently
 granted agents of that provider. Reconnect after adding an agent. A seat never
 becomes a company default, shared subscription or ordinary board membership.
+Retry requires a personal connection. If no step was saved, connect the
+original main's provider first. The server checks each remaining step against
+the original assignment and the member's current permissions and subscription.
 The user's work runs in the restricted text workspace. See
 [Main agents and shared workers](../../docs/agents/main-agents.md).
 

@@ -10,6 +10,7 @@ import type {
 import { api } from "@/api/client";
 import { authApi } from "@/api/auth";
 import { useParams } from "@/lib/router";
+import { createUuid } from "@/lib/uuid";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Input } from "@/components/ui/input";
@@ -149,7 +150,7 @@ function Workspace({ base, userId }: { base: string; userId: string }) {
       if (!mainId) throw new Error("Choose a main agent.");
       await api.post(base + "/turns", {
         mainId,
-        requestId: crypto.randomUUID(),
+        requestId: createUuid(),
         prompt: retry?.prompt ?? prompt,
         ...(retry ? { retryOf: retry.id } : workerIds.length ? { workerIds, review } : {}),
       });
@@ -239,7 +240,12 @@ function Workspace({ base, userId }: { base: string; userId: string }) {
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={running || send.isPending}
+                      disabled={
+                        running ||
+                        send.isPending ||
+                        data.accounts.length === 0 ||
+                        (t.steps.length === 0 && !data.accounts.includes(main.provider))
+                      }
                       onClick={() => send.mutate(t)}
                     >
                       Retry this task
