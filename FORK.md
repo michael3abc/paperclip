@@ -126,6 +126,9 @@ Group UI defaults to asking all available members. Publish that follow-up as
 a T1 UI overlay with the previous UI retained. See docs/api/issues.md.
 
 HOM-1710 keeps Bridge main Harness, model, effort and Fast personal to a Chat.
+HOM-265 synchronizes the editor's Chat 1 on Codex/Claude main harness changes.
+Keep compatible selections, secondary tabs, other users and prepared turns intact.
+Advance the inherited revision under the main and Chat locks to reject stale writes.
 HOM-411 keeps the effective Harness fixed in the composer model picker, including
 when reverting or restoring main defaults. Preserve saved billing selections.
 In Chat, list Claude Opus 5.6 and Sonnet 5.6 fallback families first and omit

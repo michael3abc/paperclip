@@ -55,6 +55,13 @@ the live dispatch. Switching harnesses starts a fresh native session with bounde
 history from the current generation. Returning to an earlier provider also starts
 fresh. Settings writes leave messages, handoffs and Stop receipts intact.
 
+When a person switches a Bridge main between Codex and Claude, their open Chat 1
+inherits the new defaults unless its saved choice already matches the new host
+and harness. The configuration transaction advances the Chat revision when
+restoring inheritance, including for an already inherited Chat. This rejects
+delayed picker saves. Changes within a harness preserve personal choices.
+Other people, secondary tabs and pinned turns keep their settings.
+
 Every Bridge main (`ccpocket_bridge`, `adapterConfig.role=main`, with or without
 projectId) supports personal Chat 1, Chat 2, ... tabs. Their cap is the main's
 `heartbeat.maxConcurrentRuns`, defaulting to `AGENT_DEFAULT_MAX_CONCURRENT_RUNS`.

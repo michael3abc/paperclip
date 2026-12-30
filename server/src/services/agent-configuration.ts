@@ -13,7 +13,7 @@ import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notificatio
 import { notifyExternalConversationSettlement } from "./external-conversation-settlement-notifications.js";
 import { and, eq } from "drizzle-orm";
 import { assets, agentConfigRevisions, agentTaskSessions, agentRuntimeState, type Db, agents, issues } from "@paperclipai/db";
-import { normalizeAgentUrlKey, agentRuntimeConfigSchema, extractAgentMentionIds } from "@paperclipai/shared";
+import { normalizeAgentUrlKey, agentRuntimeConfigSchema, extractAgentMentionIds, isMultiChatAgent } from "@paperclipai/shared";
 import { normalizePaperclipRunnerAdapterConfig } from "@paperclipai/adapter-utils/server-utils";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { agentRecordQueries, type UpdateAgentOptions, type AgentConfigurationPatch, type AgentConfigurationRecord, isPlainRecord, buildConfigSnapshot,
@@ -21,6 +21,7 @@ import { agentRecordQueries, type UpdateAgentOptions, type AgentConfigurationPat
 import { CEO_HIRING_DENIAL_KEY, ceoHiringDenial, normalizeAgentPermissions } from "../lib/agent-permissions.js";
 import type { ActivityPublication } from "../types/activity-publication.js";
 import { logActivity } from "./activity-log.js";
+import { defaultChatModel, readChatModel, validateChatModel } from "./chat-model.js";
 import { secretService, assertClaudeOAuthBindingInvariant } from "./secrets.js";
 import { agentCredentialService } from "./agent-credentials.js";
 import { clearPrimaryAgent } from "./primary-agent.js";
@@ -159,8 +160,37 @@ export async function prepareAgentConfiguration(db: Db, existing: AgentConfigura
   return normalizedPatch;
 }
 
+async function syncFirstChatHarness(tx: Db, existing: AgentConfigurationRecord, updated: AgentConfigurationRecord,
+  userId: string, publications: ActivityPublication[]) {
+  if (!isMultiChatAgent(existing) || !isMultiChatAgent(updated)) return;
+  const before = defaultChatModel(existing.adapterConfig);
+  const after = defaultChatModel(updated.adapterConfig);
+  if (!before || !after || before.provider === after.provider) return;
+
+  const [chat] = await tx.select({ id: issues.id, overrides: issues.assigneeAdapterOverrides }).from(issues).where(and(
+    eq(issues.companyId, updated.companyId), eq(issues.conversationAgentId, updated.id),
+    eq(issues.assigneeAgentId, updated.id), eq(issues.conversationUserId, userId), eq(issues.conversationSlot, 1),
+  )).for("update");
+  if (!chat) return;
+  const choice = readChatModel(chat.overrides)?.selection;
+  if (choice?.provider === after.provider && choice.model.startsWith(updated.adapterConfig.hostId + "/")) return;
+
+  // Advance even an inherited revision so an older picker cannot restore the previous harness.
+  const chatModel = await validateChatModel(updated, null);
+  await tx.update(issues).set({ assigneeAdapterOverrides: { ...chat.overrides, chatModel },
+    updatedAt: updated.updatedAt }).where(eq(issues.id, chat.id));
+  await logActivity(tx, { companyId: updated.companyId, actorType: "user", actorId: userId,
+    action: "issue.updated", entityType: "issue", entityId: chat.id,
+    details: { source: "chat_model", agentId: updated.id, conversationUserId: userId, conversationSlot: 1, chatModel },
+  }, publications);
+}
+
 export async function completeAgentConfiguration(txDb: Db, existing: AgentConfigurationRecord, updated: AgentConfigurationRecord, normalizedPatch: AgentConfigurationPatch, options: UpdateAgentOptions | undefined, publications: ActivityPublication[]) {
   const id = updated.id;
+  const editor = options?.recordRevision;
+  if (normalizedPatch.adapterConfig && editor?.createdByUserId && !editor.createdByAgentId) {
+    await syncFirstChatHarness(txDb, existing, updated, editor.createdByUserId, publications);
+  }
   if (existing.name !== updated.name) {
     const renamed = await txDb.update(issues).set({ title: `Chat with ${updated.name}`, updatedAt: updated.updatedAt }).where(and(
       eq(issues.companyId, updated.companyId), eq(issues.conversationAgentId, id),

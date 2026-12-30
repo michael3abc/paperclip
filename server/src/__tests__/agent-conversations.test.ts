@@ -1,4 +1,4 @@
-import { chatTurnConfig } from "../services/chat-model.js";
+import { chatTurnConfig, readChatModel } from "../services/chat-model.js";
 import { registerServerAdapter, unregisterServerAdapter } from "../adapters/index.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createLocalAgentJwt } from "../agent-auth-jwt.js";
@@ -44,6 +44,7 @@ import { runCommentIds } from "../lib/queued-comment-context.js";
 import { selectOwnerRetryInput } from "../services/owner-retry-input.js";
 import { readQueuedRunInputInvalidity } from "../services/issue-queued-comment-authority.js";
 import { issueService } from "../services/issues.js";
+import { agentService } from "../services/agents.js";
 import { documentService } from "../services/documents.js";
 import { getTaskPlanContext } from "../services/task-plan-context.js";
 import { terminalizeLegacyExecution, LEGACY_RECOVERY_CAUSE } from "../services/legacy-execution-recovery.js";
@@ -202,6 +203,60 @@ import {
       expect((await request(app).post(route)).status).toBe(409);
       expect((await request(app).get(route)).body.projectId).toBe(foreignProjectId);
     });
+    it("switches the editor's Chat 1 with the main harness and rejects delayed picker writes", async () => {
+      const mainId = randomUUID();
+      const codex = { provider: "codex", model: "fixture/codex/gpt-test", effort: "high", serviceTier: "fast" };
+      const claude = { provider: "claude", model: "fixture/claude/sonnet", effort: "high", serviceTier: "standard" };
+      const config = { role: "main", hostId: "fixture", ...codex };
+      await db.insert(agents).values({ id: mainId, companyId, name: "Switch fixture", status: "idle",
+        adapterType: "ccpocket_bridge", adapterConfig: config });
+      const createChat = async (userId: string, slot: number) => {
+        const [chat] = await db.insert(issues).values({ companyId, title: "Chat with Switch fixture",
+          conversationAgentId: mainId, assigneeAgentId: mainId, conversationUserId: userId, conversationSlot: slot,
+          conversationState: "waiting", status: "in_review", assigneeAdapterOverrides: { useProjectWorkspace: true,
+            chatModel: { revision: randomUUID(), selection: codex } } }).returning();
+        return chat;
+      };
+      const first = await createChat("local-board", 1);
+      const stale = readChatModel(first.assigneeAdapterOverrides)!;
+      const second = await createChat("local-board", 2);
+      const other = await createChat(randomUUID(), 1);
+      const read = async (id: string) => (await db.select().from(issues).where(eq(issues.id, id)))[0];
+      const change = (model: typeof codex) => agentService(db).update(mainId, { adapterConfig: { ...config, ...model } },
+        { recordRevision: { createdByUserId: "local-board", source: "patch" } });
+      const turn = async () => {
+        const [run] = await db.insert(heartbeatRuns).values({ companyId, agentId: mainId, status: "running",
+          contextSnapshot: { issueId: first.id, taskKey: first.id } }).returning();
+        return prepareConversationTurn(db, run);
+      };
+      await change({ ...codex, effort: "low" });
+      expect(await read(first.id)).toEqual(first);
+      expect((await turn()).context).toMatchObject({ chatTurnModel: codex });
+      const active = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, mainId));
+      await change(claude);
+      const overrides = (await read(first.id)).assigneeAdapterOverrides;
+      expect(overrides).toEqual({ useProjectWorkspace: true, chatModel: { selection: null, revision: expect.any(String) } });
+      expect(readChatModel(overrides)?.revision).not.toBe(stale.revision);
+      expect(await read(second.id)).toEqual(second);
+      expect(await read(other.id)).toEqual(other);
+      expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.agentId, mainId))).toEqual(active);
+      expect((await turn()).context).toMatchObject({ chatTurnModel: claude });
+      const app = express(); app.use(express.json());
+      app.use((req, _res, next) => {
+        req.actor = { type: "board", userId: "local-board", source: "local_implicit", companyIds: [companyId] } as never;
+        next();
+      });
+      app.use("/api", issueRoutes(db, { wakeup: async () => { throw new Error("Unexpected wake"); } } as never));
+      app.use(errorHandler);
+      const path = `/api/companies/${companyId}/chats/${mainId}/1/model`;
+      await request(app).patch(path).send({ issueId: first.id, ...stale }).expect(409);
+      await change(codex);
+      expect((await read(first.id)).assigneeAdapterOverrides?.chatModel).not.toEqual(overrides?.chatModel);
+      expect((await turn()).context).toMatchObject({ chatTurnModel: codex });
+      expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, mainId))).toHaveLength(0);
+      await db.update(heartbeatRuns).set({ status: "cancelled" }).where(eq(heartbeatRuns.agentId, mainId));
+    });
+
     it("HOM-1710 isolates Chat models, binds interactions, and rejects stale or unauthorized writes", async () => {
       const mainId = randomUUID();
       const hostId = "fixture-host";

@@ -979,6 +979,11 @@ Chat use `PATCH /api/companies/:companyId/chats/:agentId/:slot/model` with the m
 UUID and `{ issueId, revision, selection }`. Read `assigneeAdapterOverrides.chatModel`
 for the returned `{ revision, selection }`. Use null for the initial revision.
 A null selection restores live inheritance and advances the revision to prevent stale writes.
+Switching a Bridge main between Codex and Claude also advances the editor's open
+Chat 1 revision and restores inheritance in the same transaction, except when its
+selection already belongs to the destination host and harness. A stale model
+write returns 409. Reload the Chat before choosing again. This leaves other
+people's Chats, secondary slots and prepared turns unchanged.
 A selection contains only `provider` (codex or claude), the fully qualified `model`,
 `effort` (empty means default) and `serviceTier` (standard or Codex fast).
 The server checks the saved host, catalog and capabilities. Invalid options return

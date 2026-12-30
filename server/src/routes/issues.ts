@@ -21269,14 +21269,15 @@ export function issueRoutes(
     const chatModel = await validateChatModel(agent, selection, previous?.selection);
     const publications: ActivityPublication[] = [];
     await db.transaction(async tx => {
+      // Main configuration also locks the agent before updating the editor's Chat 1.
+      const [main] = await tx.select().from(agents).where(and(eq(agents.companyId, companyId), eq(agents.id, agentRef))).for("share");
+      if (!main || !isMultiChatAgent(main) || !isDeepStrictEqual(main.adapterConfig, agent.adapterConfig))
+        throw conflict("Main settings changed. Reload and choose again.");
       const [current] = await tx.select().from(issueRows).where(and(eq(issueRows.companyId, companyId),
         eq(issueRows.id, issueId), eq(issueRows.conversationAgentId, agentRef), eq(issueRows.conversationSlot, slot),
         eq(issueRows.conversationUserId, userId), eq(issueRows.assigneeAgentId, agentRef))).for("update");
       if (!current || (readChatModel(current.assigneeAdapterOverrides)?.revision ?? null) !== revision)
         throw conflict("Chat closed or model changed. Reload and choose again.");
-      const [main] = await tx.select().from(agents).where(and(eq(agents.companyId, companyId), eq(agents.id, agentRef))).for("share");
-      if (!main || !isMultiChatAgent(main) || !isDeepStrictEqual(main.adapterConfig, agent.adapterConfig))
-        throw conflict("Main settings changed. Reload and choose again.");
       await tx.update(issueRows).set({ assigneeAdapterOverrides: { ...current.assigneeAdapterOverrides, chatModel },
         updatedAt: new Date() }).where(eq(issueRows.id, issueId));
       await logActivity(tx as unknown as Db, { companyId, actorType: "user", actorId: userId,
