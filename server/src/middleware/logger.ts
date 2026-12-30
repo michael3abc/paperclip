@@ -21,6 +21,9 @@ import {
   stripSecretBearingUrlParts,
 } from "./redact-sensitive.js";
 
+function isPrivateCollaboration(url: unknown) {
+  return typeof url === "string" && /^\/(?:api\/)?collaboration(?:\/|$)/i.test(url);
+}
 function isPrivateHostHttpRequest(url: string | undefined) {
   return isPrivateHostClaudeHttpRequest(url) || isPrivateHostTerminalHttpRequest(url);
 }
@@ -126,6 +129,7 @@ function requestLogUrl(req: {
   originalUrl?: unknown;
   url?: unknown;
 }) {
+  if (isPrivateCollaboration(requestClassificationUrl(req))) return "/api/collaboration/:companyId";
   if (isPrivateHostHttpRequest(requestClassificationUrl(req))) return privateHostLogUrl(requestClassificationUrl(req));
   if(isPrivateDotPrincipalHttpRequest(requestClassificationUrl(req)))return "/mcp/runner/oauth/cloud-principal";
   if(isPrivateMuseHttpRequest(requestClassificationUrl(req)))return "/api/muse/:protocol";
@@ -145,6 +149,7 @@ export function createHttpLogger(baseLogger: Logger) {
     logger: baseLogger,
     serializers: {
       req(req: Record<string, unknown> & { url?: unknown }) {
+        if (isPrivateCollaboration(req.url)) return { id: req.id, method: req.method, url: "/api/collaboration/:companyId" };
         if (isPrivateHostHttpRequest(typeof req.url === "string" ? req.url : undefined)) return { id: req.id, method: req.method, url: privateHostLogUrl(typeof req.url === "string" ? req.url : undefined) };
         if (isPrivateAgentObservabilityHttpRequest(typeof req.url === "string" ? req.url : undefined)) {
           return { id: req.id, method: req.method, url: "/api/companies/:companyId/observability" };
@@ -196,7 +201,7 @@ export function createHttpLogger(baseLogger: Logger) {
       ) {
         // A provider error may also be reflected in response headers. Keep the
         // same content-free contract on both sides of a webhook request.
-        return res.raw?.req && (isPrivateWebhook(res.raw.req) || isPrivateDotPrincipalHttpRequest(requestClassificationUrl(res.raw.req)) || isPrivateMuseHttpRequest(requestClassificationUrl(res.raw.req)) || isPrivateAgentCommentaryHttpRequest(requestClassificationUrl(res.raw.req)) || (isPrivateAgentObservabilityHttpRequest(requestClassificationUrl(res.raw.req)) || isPrivateHostHttpRequest(requestClassificationUrl(res.raw.req))))
+        return res.raw?.req && (isPrivateCollaboration(requestClassificationUrl(res.raw.req)) || isPrivateWebhook(res.raw.req) || isPrivateDotPrincipalHttpRequest(requestClassificationUrl(res.raw.req)) || isPrivateMuseHttpRequest(requestClassificationUrl(res.raw.req)) || isPrivateAgentCommentaryHttpRequest(requestClassificationUrl(res.raw.req)) || (isPrivateAgentObservabilityHttpRequest(requestClassificationUrl(res.raw.req)) || isPrivateHostHttpRequest(requestClassificationUrl(res.raw.req))))
           ? { statusCode: res.statusCode }
           : res;
       },
@@ -233,6 +238,7 @@ export function createHttpLogger(baseLogger: Logger) {
       if ((isPrivateAgentObservabilityHttpRequest(requestClassificationUrl(req)) || isPrivateHostHttpRequest(requestClassificationUrl(req)))) {
         return { ...value, err: { type: "Error", message: "Agent observability request failed" } };
       }
+      if (isPrivateCollaboration(requestClassificationUrl(req))) return { ...value, err: { type: "Error", message: "Collaborator request failed" } };
       if(isPrivateDotPrincipalHttpRequest(requestClassificationUrl(req)))return {...value,err:{type:"Error",message:"Dot principal request failed"}};
       if (isPrivateMuseHttpRequest(requestClassificationUrl(req)))return {...value,err:{type:"Error",message:"External agent request failed"}};
       if (isPrivateAgentCommentaryHttpRequest(requestClassificationUrl(req))) {
@@ -253,7 +259,7 @@ export function createHttpLogger(baseLogger: Logger) {
         if (/^\/mcp\/(?:oauth|paperclip)(?:\/|$)/.test(requestClassificationUrl(req) ?? "")) {
           return { reqBody: "[REDACTED]", ...(ctx ? { errorContext: { name: "Error" } } : {}) };
         }
-        if (isPrivateWebPushHttpRequest(requestClassificationUrl(req)) || isPrivateWebhook(req) || isPrivateDotPrincipalHttpRequest(requestClassificationUrl(req)) || isPrivateMuseHttpRequest(requestClassificationUrl(req)) || isPrivateAgentCommentaryHttpRequest(requestClassificationUrl(req)) || (isPrivateAgentObservabilityHttpRequest(requestClassificationUrl(req)) || isPrivateHostHttpRequest(requestClassificationUrl(req)))) {
+        if (isPrivateCollaboration(requestClassificationUrl(req)) || isPrivateWebPushHttpRequest(requestClassificationUrl(req)) || isPrivateWebhook(req) || isPrivateDotPrincipalHttpRequest(requestClassificationUrl(req)) || isPrivateMuseHttpRequest(requestClassificationUrl(req)) || isPrivateAgentCommentaryHttpRequest(requestClassificationUrl(req)) || (isPrivateAgentObservabilityHttpRequest(requestClassificationUrl(req)) || isPrivateHostHttpRequest(requestClassificationUrl(req)))) {
           // Omit, rather than recursively redact, the entire provider payload.
           // This applies equally before/after parsing and with/without context.
           return {

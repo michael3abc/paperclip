@@ -1,3 +1,4 @@
+import { CollaboratorAccess } from "@/components/access/CollaboratorAccess";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -312,6 +313,7 @@ export function CompanyAccess() {
           />
         )}
         <TabsContent value="members" className="min-w-0 max-w-full space-y-8">
+          {selectedCompanyId && access?.currentUserRole === "owner" && <CollaboratorAccess key={selectedCompanyId} companyId={selectedCompanyId} />}
 
       {access && !access.currentUserRole && (
         <div className="rounded-xl bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
@@ -594,6 +596,7 @@ export function CompanyAccess() {
         </TabsContent>
         {!hideInvitesTab && (
           <TabsContent value="invites" className="min-w-0 max-w-full">
+            {selectedCompanyId && access?.currentUserRole === "owner" && <CollaboratorAccess key={selectedCompanyId} companyId={selectedCompanyId} invite />}
             <InvitesSection />
           </TabsContent>
         )}

@@ -271,3 +271,23 @@ describe.skipIf(process.platform === "win32")("local browser subscription login"
     expect(login.authorizationUrl).toBeUndefined();
   });
 });
+
+describe("restricted browser subscription login", () => {
+  it("uses a clean CLI home for full company Claude sign-in and never imports ambient tokens", async () => {
+    const url = "https://claude.com/cai/oauth/authorize?client_id=cli&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&response_type=code&scope=user%3Aprofile+user%3Ainference&state=fixture&code_challenge=abc&code_challenge_method=S256";
+    const home = await fakeCli("claude", [
+      'test "$*" = "auth login --claudeai" || exit 1',
+      'test "$HOME" = "$PWD" && test "$HOME" = "$CLAUDE_CONFIG_DIR" || exit 2',
+      'test -z "$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN$ANTHROPIC_BASE_URL" || exit 3',
+      'echo "' + url + '"',
+      'read -r value && test "$value" = "example#fixture" || exit 4',
+    ].join("\n"));
+    for (const name of ["ANTHROPIC_API_KEY","CLAUDE_CODE_OAUTH_TOKEN","ANTHROPIC_BASE_URL"]) vi.stubEnv(name, "host-only");
+    const login = startLocalBrowserLogin("anthropic", home, true);
+    try {
+      await vi.waitFor(() => expect(login.authorizationUrl).toBe(url));
+      login.submitCode?.("example#fixture");
+      await vi.waitFor(() => expect(login.outcome).toBe("success"));
+    } finally { await login.abort(); }
+  });
+});

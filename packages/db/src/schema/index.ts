@@ -320,3 +320,4 @@ export {
 export { channels, channelAccessMembers } from "./channels.js";
 export { companySchemas } from "./company_schemas.js";
 export { boardEvents, scheduledBoardPosts, issueBatchIdempotencyKeys } from "./headless_board.js";
+export { collaboratorSeats, collaboratorTurns } from "./collaborators.js";

@@ -6,7 +6,7 @@ import { withAccountHomeSecretMutationLock } from "@paperclipai/adapter-codex-lo
 import { syncConnectionCredentialBindings } from "./connection-credential-bindings.js";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import {
   type Db,
   authUsers,
@@ -15,6 +15,7 @@ import {
   agents,
   heartbeatRuns,
   companyMemberships,
+  collaboratorSeats,
   companySecrets,
   userSecretDefinitions,
   connectionGrants,
@@ -65,10 +66,17 @@ function canUseCredential(
   );
 }
 
-export function aiConnectionService(db: Db) {
+export function aiConnectionService(db: Db, seatId?: string) {
   const secrets = secretService(db);
   async function membership(companyId: string, userId: string | null) {
     if (!userId) return false;
+    if (seatId) {
+      const [seat] = await db.select({id: collaboratorSeats.id}).from(collaboratorSeats).where(and(
+        eq(collaboratorSeats.companyId, companyId), eq(collaboratorSeats.id, seatId),
+        eq(collaboratorSeats.userId, userId), isNull(collaboratorSeats.revokedAt),
+      ));
+      return Boolean(seat);
+    }
     return Boolean(
       (
         await db
@@ -101,6 +109,8 @@ export function aiConnectionService(db: Db) {
         and(
           eq(toolConnections.companyId, companyId),
           eq(toolConnections.connectionPurpose, "ai"),
+          seatId ? sql`${toolConnections.config}->>'collaboratorSeatId' = ${seatId}`
+            : sql`${toolConnections.config}->>'collaboratorSeatId' is null`,
         ),
       );
   }
@@ -282,6 +292,9 @@ export function aiConnectionService(db: Db) {
     binding: AiConnectionBinding;
   }) {
     const { companyId, userId, agentId, binding } = input;
+    if (seatId && (!userId || binding.mode !== "delegated" || binding.method !== "subscription"
+      || input.allowUninstalledPersonal || input.allowUninstalledShared || input.allowLegacyValidation))
+      throw forbidden("Restricted seats require a personal subscription.");
     // The grant-kind checks below cover only these three modes. Callers parse
     // the binding first, but an unknown mode must never skip those checks.
     if (binding.mode !== "responsible_user" && binding.mode !== "shared" && binding.mode !== "delegated")
@@ -332,6 +345,9 @@ export function aiConnectionService(db: Db) {
       throw aiConnectionConfigurationFailure("ai_connection_missing", "The selected AI connection is unavailable");
     const { connection, grant } = row;
     const metadata = aiConnectionMetadataSchema.safeParse(connection.config.ai);
+    if (seatId && (connection.config.collaboratorSeatId !== seatId || grant.subjectUserId !== userId ||
+      grant.createdByUserId !== userId || connection.createdByUserId !== userId || metadata.data?.routing))
+      throw forbidden("Subscription owner mismatch.");
     if (
       !metadata.success ||
       metadata.data.provider !== binding.provider ||
@@ -402,6 +418,8 @@ export function aiConnectionService(db: Db) {
           ),
         ),
       );
+    if (seatId && (!installs.length || installs.some(i => i.targetType !== "agent")))
+      throw forbidden("Subscription is not installed for this agent.");
     if (
       !installs.length &&
       !(
@@ -641,6 +659,9 @@ export function aiConnectionService(db: Db) {
   ) {
     await managementContext?.reauthorize();
     const routing = "routing" in input ? input.routing : undefined;
+    if (seatId && (input.ownership !== "personal" || input.method !== "subscription" || routing ||
+      !loginSession || input.allAgents || !input.agentIds.length || !["openai", "anthropic"].includes(input.provider)))
+      throw forbidden("Use an isolated personal subscription sign-in.");
     if (!(await membership(companyId, userId)))
       throw forbidden("An active company member must own this connection");
     const reconnect = input.connectionId
@@ -865,6 +886,7 @@ export function aiConnectionService(db: Db) {
             healthStatus: "ok",
             config: {
               sourceTemplateKey: source,
+              ...(seatId ? { collaboratorSeatId: seatId } : {}),
               ai: { provider: input.provider, method: input.method, ...(routing ? { routing } : {}) },
               aiIsolatedSubscription: input.method === "subscription" && input.provider !== "anthropic",
             },
@@ -934,10 +956,13 @@ export function aiConnectionService(db: Db) {
         .from(toolConnections)
         .where(eq(toolConnections.id, id));
       await syncConnectionCredentialBindings(tx, savedConnection, refs);
-      if (input.ownership === "personal" && !routing) {
+      if (!seatId && input.ownership === "personal" && !routing) {
         await tx.insert(aiProviderDefaults).values({ companyId, userId, provider: input.provider, grantId }).onConflictDoNothing();
       }
-      if (!reconnect) {
+      if (seatId && reconnect) {
+        await tx.delete(toolConnectionInstalls).where(and(eq(toolConnectionInstalls.companyId, companyId), eq(toolConnectionInstalls.connectionId, id)));
+      }
+      if (!reconnect || seatId) {
         const installs = input.allAgents
           ? [{ targetType: "company" as const, targetId: companyId }]
           : input.agentIds.map((targetId) => ({

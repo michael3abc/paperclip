@@ -67,8 +67,18 @@ registerIdleLocalWorkProbe(() => browserRetirements.size || deferredRetirements.
 
 /** Local sign-ins share the durable attempt/credential lifecycle, but never seed
  * their home from the operator's rotating CLI credential. */
-export function localAiLoginService(db: Db) {
+export function localAiLoginService(db: Db, restricted?: {
+  seatId: string;
+  revision: number;
+  verify: (intent: AiConnectionLoginIntent, credential: string) => Promise<void>;
+}) {
   const scope = databaseWorkScopeKey(db);
+  // Bind the attempt to a particular grant revision without introducing a
+  // client-writable field into the public login intent.
+  const stamp = restricted ? restricted.seatId + "/" + restricted.revision : undefined;
+  function matchesSeat(value: AiConnectionLoginIntent | null | undefined) {
+    return (value && "collaboratorRevision" in value ? value.collaboratorRevision : undefined) === stamp;
+  }
   function retirementReady(id: string) {
     const retained = deferredRetirements.get(id);
     if (!retained || retained.scope !== scope || retained.ready) return;
@@ -152,7 +162,7 @@ export function localAiLoginService(db: Db) {
   }
   function ensureBrowserLogin(id: string, provider: string) {
     if (provider === "xai" || provider === "antigravity" || browserLogins.has(id)) return;
-    browserLogins.set(id, startLocalBrowserLogin(provider as "anthropic" | "openai" | "google", loginHome(id)));
+    browserLogins.set(id, startLocalBrowserLogin(provider as "anthropic" | "openai" | "google", loginHome(id), Boolean(restricted)));
   }
   async function reapExpired() {
     // Waiting native owners have a completion wake, not a retry deadline. The
@@ -229,7 +239,7 @@ export function localAiLoginService(db: Db) {
       )).for("update");
       if (existing) {
         if (!restart && existing.connectionMethod === LOCAL_LOGIN_METHOD && existing.status === "waiting_for_user" &&
-            existing.aiConnection && sameTarget(existing.aiConnection, intent) &&
+            existing.aiConnection && matchesSeat(existing.aiConnection) && sameTarget(existing.aiConnection, intent) &&
             existing.expiresAt && existing.expiresAt.getTime() > Date.now()) {
           await prepareHome(existing.id, intent.provider);
           return presentAttempt(existing.id, existing.expiresAt, intent.provider);
@@ -271,7 +281,7 @@ export function localAiLoginService(db: Db) {
         await tx.insert(adapterAuthSessions).values({
           id, publicSessionId: id, companyId, environmentId: environment.id,
           adapterType,
-          startedByUserId: userId, aiConnection: intent,
+          startedByUserId: userId, aiConnection: stamp ? Object.assign({}, intent, { collaboratorRevision: stamp }) : intent,
           connectionMethod: LOCAL_LOGIN_METHOD, status: "waiting_for_user", expiresAt,
         });
         await logActivity(tx as unknown as Db, {
@@ -305,7 +315,7 @@ export function localAiLoginService(db: Db) {
         eq(adapterAuthSessions.startedByUserId, userId),
         eq(adapterAuthSessions.connectionMethod, LOCAL_LOGIN_METHOD),
       ));
-      if (!session?.aiConnection || !sameTarget(session.aiConnection, intent))
+      if (!session?.aiConnection || !matchesSeat(session.aiConnection) || !sameTarget(session.aiConnection, intent))
         throw notFound("Local sign-in attempt not found for this connection.");
       if (session.status === "authenticated" || session.connectionId)
         return { status: "expired", error: "This sign-in already connected the account." };
@@ -316,6 +326,7 @@ export function localAiLoginService(db: Db) {
       directory = loginHome(id);
     }
     try {
+      if (restricted && browserLogins.get(id!)?.outcome !== "success") throw new Error("Sign-in is incomplete");
       if (intent.provider === "google" && browserLogins.get(id!)?.outcome !== "success") throw new Error("Google sign-in is incomplete");
       const verified = await readVerifiedLocalAiCredentialDetails(intent.provider, directory);
       return { status: "ready", ...(verified.accountLabel ? { accountLabel: verified.accountLabel } : {}) };
@@ -343,7 +354,7 @@ export function localAiLoginService(db: Db) {
       eq(adapterAuthSessions.id, id), eq(adapterAuthSessions.companyId, companyId),
       eq(adapterAuthSessions.startedByUserId, userId), eq(adapterAuthSessions.connectionMethod, LOCAL_LOGIN_METHOD),
     ));
-    if (!existing) throw notFound("Local sign-in attempt not found.");
+    if (!existing || !matchesSeat(existing.aiConnection)) throw notFound("Local sign-in attempt not found.");
     const isClaude = existing.adapterType === "claude_local";
     const isGoogle = existing.adapterType === "paperclip_runner" && existing.aiConnection?.provider === "google";
     if (!isClaude && !isGoogle) throw notFound("Local sign-in attempt not found.");
@@ -436,13 +447,14 @@ export function localAiLoginService(db: Db) {
         // Successful completion replaces connectionMethod with subscription.
         sql`${adapterAuthSessions.providerLeaseId} is null`,
       )).for("update");
-      if (!session || !session.aiConnection || !sameTarget(session.aiConnection, intent))
+      if (!session || !session.aiConnection || !matchesSeat(session.aiConnection) || !sameTarget(session.aiConnection, intent))
         throw notFound("Local sign-in attempt not found for this connection.");
       if (session.connectionId && session.connectionGrantId)
         return { connectionId: session.connectionId, grantId: session.connectionGrantId };
       if (session.connectionMethod !== LOCAL_LOGIN_METHOD || session.status !== "waiting_for_user" ||
           !session.expiresAt || session.expiresAt.getTime() <= Date.now())
         throw unprocessable("This sign-in attempt has expired or was cancelled. Start sign-in again.");
+      if (restricted && browserLogins.get(id)?.outcome !== "success") throw unprocessable("Sign-in is incomplete.");
       if (intent.provider === "google" && browserLogins.get(id)?.outcome !== "success")
         throw unprocessable("Finish Google browser sign-in before connecting. If the server restarted, start sign-in again.");
       const verified = await readVerifiedLocalAiCredentialDetails(intent.provider, loginHome(id));
@@ -450,7 +462,8 @@ export function localAiLoginService(db: Db) {
         .where(eq(adapterAuthSessions.id, id));
       // Nested transaction is a savepoint on this same connection. Holding the
       // attempt lock makes completion/cancellation/restart retries idempotent.
-      const saved = await aiConnectionService(tx as unknown as Db)
+      if (restricted) await restricted.verify(intent, verified.credential);
+      const saved = await aiConnectionService(tx as unknown as Db, restricted?.seatId)
         .save(companyId, userId, intent, verified.credential, { id }, session.createdAt, managementContext, verified.accountLabel);
       await tx.update(adapterAuthSessions).set({
         status: "authenticated", connectionMethod: LOCAL_LOGIN_METHOD,
@@ -471,7 +484,7 @@ export function localAiLoginService(db: Db) {
       eq(adapterAuthSessions.id, id), eq(adapterAuthSessions.companyId, companyId),
       eq(adapterAuthSessions.startedByUserId, userId), eq(adapterAuthSessions.connectionMethod, LOCAL_LOGIN_METHOD),
     ));
-    if (!owned) throw notFound("Local sign-in attempt not found.");
+    if (!owned || !matchesSeat(owned.aiConnection)) throw notFound("Local sign-in attempt not found.");
     await retireOwnedAttempt(companyId, userId, id, managementContext);
     await db.transaction(async (tx) => {
       const [session] = await tx.select().from(adapterAuthSessions).where(and(

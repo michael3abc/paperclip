@@ -1,5 +1,24 @@
 # Main agents and shared workers
 
+## Restricted collaboration
+
+The company owner can grant individual mains and workers under Members.
+Collaborators enter through their private invitation or bookmarked workspace.
+Each main keeps an independent conversation for the signed-in person.
+A text task can go to up to three workers in order and back to the main for
+review. The server intersects each grant with the main's current worker policy,
+the host, the provider, the lifecycle state and the operator's approved model
+mapping. A changed seat invalidates pending handoffs. An explicit retry resumes
+from saved outputs with the original task and worker order. A stale or failed
+attempt has no automatic replacement.
+
+The shared agent identity supplies the name and delegation policy. Collaborator
+instructions are separately reviewed for disclosure. The portal has no board
+task permissions, persistent native session, source checkout, host tools or
+access to the ordinary agent's files. A reply or delegated result stays in the
+initiating person's seat. See `doc/connections/AI-CONNECTIONS.md` for setup.
+
+
 Binding execution policy: /home/michael/services/docs/agents/liveness-first.md.
 
 A project main is a ccpocket_bridge agent with adapterConfig.role=main and a

@@ -1,5 +1,18 @@
 # Database
 
+Migration `0535_collaborator_seats` adds `collaborator_seats` and
+`collaborator_turns`. A seat is a restricted company role outside the board
+role enum. A board membership could otherwise give the invitee operator
+capabilities on older servers. The server consumes the email-bound digest
+once, checks the seat revision for every handoff and keeps old seat histories
+separate after revocation. The company and seat form a composite foreign key.
+Create the referenced unique index first. A per-seat request ID prevents
+duplicate dispatch. Turns contain private text, ordered worker IDs and
+completed outputs. Treat backups as sensitive. Credentials stay in the existing
+user vault. No role, active task or existing connection is backfilled.
+Run the migration on an isolated copy before activation and check that the
+published journal prefix is unchanged. Keep both tables on rollback.
+
 Migration `0534_dispatch_read_indexes` runs three top-level concurrent index
 builds. Two partial indexes cover independent historical issue bindings on
 runs carrying a redaction registry. Keep the literal JSON key-existence

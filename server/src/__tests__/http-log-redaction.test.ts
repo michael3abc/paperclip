@@ -1032,3 +1032,15 @@ describe("HTTP logger redaction", () => {
     expect(output).toContain('"galleryKey":"github"');
   });
 });
+
+it("keeps collaborator invitations and private task prompts out of failure logs", async () => {
+  const chunks: string[] = [];
+  const stream = new Writable({ write(chunk, _encoding, callback) { chunks.push(chunk.toString()); callback(); } });
+  const app = express();
+  app.use(createHttpLogger(pino({ redact: [...HTTP_LOG_REDACT_PATHS] }, stream)));
+  app.use(express.json());
+  app.use((_req, _res, next) => next(new HttpError(500, "No access")));
+  app.use(errorHandler);
+  await request(app).post("/api/collaboration/company/accept").send({ token: "invite-canary", prompt: "private-canary" });
+  expect(chunks.join("")).not.toMatch(/invite-canary|private-canary/);
+});

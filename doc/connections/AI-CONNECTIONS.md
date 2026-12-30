@@ -1,5 +1,102 @@
 # AI Connections
 
+## Restricted collaborators
+
+Use **Company settings → Members → Invites → Invite a collaborator**. This
+section is visible only to the company owner in the enabled company. Choose a
+work email and one or more mains. Selecting a main shows its eligible workers.
+A new invitation has no grants until the owner selects them. Send the private
+link directly to the named person through an approved channel. The link is
+single-use, valid for 72 hours and carries its secret in a browser fragment.
+The server stores only the digest. Grant the person access at the external
+identity gateway separately. Keep normal board invitations for board users.
+
+Open the link, sign in to Paperclip with the invited address and accept the
+invitation. Bookmark the resulting private page. In **Apps · Personal
+subscriptions**, sign in with the corresponding company account for every
+provider needed. Choose **Check sign-in** when the browser asks for the next
+step. Supply a Claude authorization code only through that private form.
+A connection belongs to one user and seat and is installed for the currently
+granted agents of that provider. Reconnect after adding an agent. A seat never
+becomes a company default, shared subscription or ordinary board membership.
+The user's work runs in the restricted text workspace. See
+[Main agents and shared workers](../../docs/agents/main-agents.md).
+
+Use **Members → Collaborators** to edit or revoke access. The revision check
+rejects stale saves. Revocation denies new requests and subsequent handoffs.
+An already submitted provider call can finish and incur usage. Revoking access
+does not erase chat history or revoke the user's provider login at the provider.
+A new invitation creates an independent seat.
+
+### Operator prerequisites and rollback
+
+1. Use an authenticated installation, trusted login host and an active company.
+   Require individual identity at the gateway and distribute invitation links
+   privately. The sign-in service needs a working isolated browser-code flow,
+   Python 3 and the provider CLIs. Do not enable a provider that cannot return
+   an authenticated work email, approved account or organization and quota.
+   Claude needs a full subscription login with profile and inference scope.
+   A CLI that supplies only a local callback or an inference-only token is
+   incompatible. Quota exhaustion, failure to authenticate or a changed
+   identity stops processing. The user can reconnect after expiry.
+2. Build a private image on a Linux host with pinned, trusted standalone ELF
+   executables. The packager uses `ldd`, so verify the three inputs first.
+   The image contains the executables, required system libraries, public CA
+   bundle and a non-root account. Never add a CLI profile or runtime secrets.
+   Keep the printed local image ID for configuration.
+
+   ```sh
+   set -o pipefail
+   python3 docker/agent-runtime/collaborator-rootfs.py \
+     --node "$NODE_BINARY" --codex "$CODEX_BINARY" --claude "$CLAUDE_BINARY" |
+     docker image import -
+   ```
+
+3. Provide a dedicated Docker network named `collaborator-<suffix>` with
+   egress limited to the required provider domains. Block peers, host services,
+   local routers, private addresses and metadata endpoints. Verify those rules
+   separately. A network name alone does not establish egress restrictions.
+   The server must already have permission to use the local Docker runtime.
+   Validate both CLIs offline as UID 65532 on read-only root with temporary
+   writable `/work` and `/tmp`. No host volumes, inherited sign-ins, API keys,
+   shared Bridge process, alternate providers or interactive tools are used.
+4. Keep `PAPERCLIP_COLLABORATOR_POLICY` unset until isolated acceptance. Its
+   value is a single JSON object provided by the operator outside the repository.
+   Supply `companyId` (one UUID), `image` (local `sha256:` image ID), `network`,
+   `openai` (array of approved work account IDs), `anthropic` (approved
+   organization IDs), `models` (map existing exact Bridge selectors to native
+   subscription model names), and `instructions` (map approved agent UUIDs to
+   reviewed member-safe instructions). An empty provider list disables that
+   provider. Missing configuration, invalid configuration and other companies
+   have no collaborator entry. An existing selector only authorizes a native
+   model. It never selects a shared account or backup route.
+5. Verify owner plus two separate member sessions in a staging company.
+   Confirm distinct personal grants, correct provider usage and absence of
+   traffic to owner or backup accounts. Test unauthorized IDs, quota, expiry,
+   revocation, a worker handoff and explicit retry. Back up the database,
+   validate the additive migration on an isolated copy and publish the paired
+   build. Enable only the named company. Disable the policy and restart the
+   service to turn off the feature. Retain the tables and user vault. Before
+   reverting to a build without the seat filter, disable the isolated
+   connections and verify that ordinary resolvers cannot select them.
+
+### HTTP contract
+
+`/api/collaboration/:companyId` accepts authenticated browser sessions.
+Owner-only `GET/POST /manage` and `PATCH /manage/:seatId` list, invite,
+change and revoke seats. The server derives the user from the session on
+`POST /accept`, `GET /me`, `POST /login/:provider` and `POST /turns`.
+The request schema contains the main, ordered workers, optional review,
+prompt, client request ID and optional retry reference. Permission, model,
+approver and account overrides are rejected. A turn returns 202. Poll the
+personal view while running. After five minutes without a saved step the
+view marks it interrupted. Retry is explicit and bound to the same seat,
+revision, original input and ordered targets. A completed step is reused.
+A provider call interrupted before saving its output may have consumed quota.
+
+
+## Board connections
+
 Pending AI authentication requests belong to the task's effective execution
 configuration. Canonical task/card/attention reads and continuation checks expire
 a request when task closure, reassignment, incompatible harness/provider or a

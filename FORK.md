@@ -1,5 +1,12 @@
 # Paperclip fork
 
+Restricted collaborators have company-specific invitations, per-person agent
+grants and isolated subscription turns. The feature is off unless the operator
+configures one company. Migration `0535_collaborator_seats` is additive.
+Deploy the server and UI together after isolated verification. Disable the
+policy to withdraw access while keeping history. See
+`doc/connections/AI-CONNECTIONS.md` for prerequisites and acceptance.
+
 `michael/price-new-models-1229` prices Claude 5.6 and GPT-6.1 Terra on new
 receipts, separates 5.6 from 5.5 on the dashboard and fills gaps in subscription
 estimates, including Gemini. Existing charges stay intact. Restore the preceding

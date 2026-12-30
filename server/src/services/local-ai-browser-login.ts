@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { open } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
-import { runSetupTokenLogin } from "@paperclipai/adapter-claude-local/server";
+import { runSetupTokenLogin, SETUP_TOKEN_AUTH_URLS, SETUP_TOKEN_REDIRECT_URI } from "@paperclipai/adapter-claude-local/server";
 import { runDeviceLogin } from "@paperclipai/adapter-codex-local/server";
 import { ensureCommandResolvable, resolveCommandForLogs } from "@paperclipai/adapter-utils/server-utils";
 import { resolveCodexCommand, startAntigravityBrowserLogin } from "../vendor/paperclip-runner/index.js";
@@ -55,7 +55,7 @@ sys.exit(os.waitstatus_to_exitcode(status))
 `;
 
 /** Run the same browser-code login used by sandbox connections on the local host. */
-export function startLocalBrowserLogin(provider: "anthropic" | "openai" | "google", home: string): LocalBrowserLoginState {
+export function startLocalBrowserLogin(provider: "anthropic" | "openai" | "google", home: string, restricted = false): LocalBrowserLoginState {
   if (provider === "google") {
     return startAntigravityBrowserLogin(home, {
       onFailure: (reason) => {
@@ -71,7 +71,7 @@ export function startLocalBrowserLogin(provider: "anthropic" | "openai" | "googl
     child?.kill("SIGTERM");
     return exited && Promise.race([exited, refused]);
   } };
-  const args = provider === "anthropic" ? ["setup-token"] : ["login", "--device-auth"];
+  const args = provider === "anthropic" ? (restricted ? ["auth", "login", "--claudeai"] : ["setup-token"]) : ["login", "--device-auth"];
   let child: ChildProcessWithoutNullStreams | null = null;
   const driver = {
     async start(_command: string, onData: (chunk: string) => void): Promise<{ exitCode: number | null }> {
@@ -94,7 +94,7 @@ export function startLocalBrowserLogin(provider: "anthropic" | "openai" | "googl
         }
       }
       if (controller.signal.aborted) throw new Error("Local sign-in cancelled before launch");
-      const env = { ...process.env,
+      const env = restricted ? { HOME: home, PATH: process.env.PATH, LANG: "C.UTF-8", BROWSER:"true", CLAUDE_CONFIG_DIR: home, CODEX_HOME: home } : { ...process.env,
         ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "",
         OPENAI_API_KEY: "", CODEX_API_KEY: "",
         CLAUDE_CONFIG_DIR: provider === "anthropic" ? home : process.env.CLAUDE_CONFIG_DIR,
@@ -102,7 +102,7 @@ export function startLocalBrowserLogin(provider: "anthropic" | "openai" | "googl
         BROWSER: "true",
       };
       return new Promise((resolve, reject) => {
-        child = spawn("python3", ["-u", "-c", PYTHON_PTY_BRIDGE, executable, ...args], { env, stdio: ["pipe", "pipe", "pipe"] });
+        child = spawn("python3", ["-u", "-c", PYTHON_PTY_BRIDGE, executable, ...args], { env, ...(restricted ? {cwd:home} : {}), stdio: ["pipe", "pipe", "pipe"] });
         const running = child;
         exited = new Promise<void>((settled) => { running.once("close", () => settled()); });
         child.stdout.on("data", (bytes: Buffer) => onData(bytes.toString("utf8")));
@@ -120,7 +120,40 @@ export function startLocalBrowserLogin(provider: "anthropic" | "openai" | "googl
     async dispose() { child?.kill("SIGTERM"); },
     async readFile(file: string) { const { readLocalAiCredentialFile } = await import("./local-ai-credential-file.js"); return Buffer.from(await readLocalAiCredentialFile(file)); },
   };
-  if (provider === "anthropic") {
+  if (provider === "anthropic" && restricted) {
+    // A setup token can lack user:profile. Full CLI sign-in writes its own
+    // isolated credentials file. Only relay a complete vendor code-flow URL.
+    let buffer = "";
+    const timer = setTimeout(() => driver.stop(), 15 * 60_000);
+    void driver.start("claude auth login --claudeai", (chunk) => {
+      if (state.authorizationUrl) return;
+      buffer = (buffer + chunk).slice(-65536);
+      const links = buffer.match(/https:\/\/[^\s\x00-\x1f]+(?=[\r\n])/g) ?? [];
+      for (const link of links) {
+        if (!SETUP_TOKEN_AUTH_URLS.some(base => link.startsWith(base + "?")) || link.includes("#")) continue;
+        const query = new URL(link).searchParams;
+        const nonce = query.get("state");
+        const scopes = query.get("scope")?.split(/\s+/);
+        if (new Set(query.keys()).size !== query.size || !nonce || !query.get("client_id") ||
+          !query.get("code_challenge") || query.get("code_challenge_method") !== "S256" ||
+          query.get("redirect_uri") !== SETUP_TOKEN_REDIRECT_URI || query.get("response_type") !== "code" ||
+          !scopes?.includes("user:profile") || !scopes.includes("user:inference")) continue;
+        state.authorizationUrl = link;
+        state.submitCode = (code) => {
+          if (code.includes("#") && code.split("#")[1] !== nonce) {
+            state.error = "The code belongs to a different sign-in. Cancel and start again.";
+            driver.stop();
+            return;
+          }
+          driver.write(code + "\r");
+        };
+        buffer = "";
+        break;
+      }
+    }).then(({exitCode}) => { state.outcome = exitCode === 0 ? "success" : "failure"; })
+      .catch(() => { state.outcome = "failure"; })
+      .finally(() => { clearTimeout(timer); buffer = ""; });
+  } else if (provider === "anthropic") {
     let deliverCode: ((code: string) => void) | undefined;
     const codeReady = new Promise<string>((resolve) => { deliverCode = resolve; });
     state.submitCode = (code) => { deliverCode?.(code); deliverCode = undefined; };

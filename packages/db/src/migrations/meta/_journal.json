@@ -3732,6 +3732,13 @@
       "when": 1798167375594,
       "tag": "0534_dispatch_read_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 533,
+      "version": "7",
+      "when": 1798625134695,
+      "tag": "0535_collaborator_seats",
+      "breakpoints": true
     }
   ]
 }
