@@ -1,6 +1,6 @@
 import { RunCancelButton } from "../RunCancelButton";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, CheckCircle2, CircleDashed, CircleX, Loader2, Wrench } from "lucide-react";
 import type { HeartbeatRun } from "@paperclipai/shared";
 import { activityApi } from "@/api/activity";
@@ -12,6 +12,7 @@ import { useLiveRunTranscripts, type RunTranscriptSource } from "@/components/tr
 import { deriveMainAgentWork, runtimeIdentityLabel, type MainAgentSubagent, type MainAgentWorkStatus } from "@/lib/main-agent-work";
 import { useVisibilityRefetchInterval } from "@/lib/polling";
 import { queryKeys } from "@/lib/queryKeys";
+import { nativeChatWaitKey, precedingTurnLabel } from "@/lib/native-chat-wait";
 import { Link } from "@/lib/router";
 import { cn, formatDurationMs, formatTokens, relativeTime } from "@/lib/utils";
 
@@ -148,17 +149,22 @@ export function MainAgentLiveWorkPanel({ companyId, agentId, issueId, renderSlot
   });
 
   const active = !!run && ACTIVE_STATUSES.has(run.status);
-  const elapsed = useElapsed(toIso(run?.startedAt), run?.status === "running", toIso(run?.finishedAt));
+  const wait = useQuery<boolean>({
+    queryKey: nativeChatWaitKey(companyId, issueId, run?.id),
+    queryFn: skipToken,
+  });
+  const waitingForTurn = active && wait.data === true;
+  const elapsed = useElapsed(toIso(run?.startedAt), run?.status === "running" && !waitingForTurn, toIso(run?.finishedAt));
   const place = (working: ReactNode, finished: ReactNode = null) => renderSlots ? renderSlots({ working, finished }) : working ?? finished;
   if (runsQuery.isPending) return place(<p role="status" className="text-sm text-muted-foreground">Loading agent activity…</p>);
   if (runsQuery.isError && !run) return place(<p role="alert" className="text-sm text-destructive">Could not load agent activity.</p>);
   if (!run) return place(null);
 
   const issue = issueQuery.data;
-  const doing = active
+  const doing = waitingForTurn ? precedingTurnLabel : active
     ? work.currentStep ?? run.currentStatusMessage ?? (work.lastToolName ? `Using ${work.lastToolName}` : "Working…")
     : work.lastAssistantText ?? run.error ?? null;
-  const lastTool = active ? run.currentToolName ?? work.lastToolName : null;
+  const lastTool = active && !waitingForTurn ? run.currentToolName ?? work.lastToolName : null;
   const doneSteps = work.steps.filter((step) => step.status === "completed").length;
   const runningSubagents = work.subagents.filter((subagent) => subagent.status === "running").length;
 
@@ -172,7 +178,7 @@ export function MainAgentLiveWorkPanel({ companyId, agentId, issueId, renderSlot
           <Bot className="h-3.5 w-3.5" />
           <span className="font-medium uppercase tracking-(--tracking-caps)">{active ? "Now" : "Last run"}</span>
           <span>Main agent</span>
-          <StatusBadge status={run.status} />
+          {!waitingForTurn && <StatusBadge status={run.status} />}
           {(active || Boolean(run.stopSettlement) || ["cancelled", "timed_out"].includes(run.status)) &&
             <RunCancelButton key={run.id} runId={run.id} issueId={run.issueId} companyId={companyId}
               agentId={agentId} finishCancellation={(Boolean(run.stopSettlement) || ["cancelled", "timed_out"].includes(run.status))} resultJson={run.resultJson} settlement={run.stopSettlement} />}

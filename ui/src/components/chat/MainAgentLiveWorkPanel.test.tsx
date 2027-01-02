@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TranscriptEntry } from "@/adapters";
 import { MainAgentLiveWorkPanel, pickMainAgentRun } from "./MainAgentLiveWorkPanel";
 import { queryKeys } from "@/lib/queryKeys";
+import { nativeChatWaitKey } from "@/lib/native-chat-wait";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -86,6 +87,24 @@ describe("MainAgentLiveWorkPanel", () => {
     });
     for (let i = 0; i < 3; i += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   }
+
+  it("only hides stale activity for the exact turn awaiting delivery", async () => {
+    fixture.runs = [run({ id: "active", status: "running", finishedAt: null,
+      currentToolName: "WebSearch", currentStatusMessage: "Old activity" })];
+    const key = nativeChatWaitKey("company-1", "issue-1", "active");
+    queryClient.setQueryData(nativeChatWaitKey("company-1", "issue-1", "old"), true);
+    await render();
+    expect(container.textContent).toContain("Old activity");
+    await act(async () => { queryClient.setQueryData(key, true); });
+    await render();
+    expect(container.textContent).toContain("Waiting for the preceding turn");
+    expect(container.textContent).not.toMatch(/Old activity|WebSearch|running/);
+    expect(container.textContent).toContain("Cancel run");
+    await act(async () => { queryClient.setQueryData(key, false); });
+    await render();
+    expect(container.textContent).toContain("Old activity");
+    expect(container.textContent).not.toContain("Waiting for the preceding turn");
+  });
 
   it("prefers the active run over newer finished runs", () => {
     const active = run({ id: "run-active", status: "running", createdAt: "2026-11-08T01:00:00.000Z" });
