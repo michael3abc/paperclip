@@ -43,7 +43,7 @@ it("keeps a busy goal, original activity and command response distinct, without 
     const queue = 'section[aria-label="Pending delivery"]';
     expect(view.querySelector(summary)?.getAttribute("aria-expanded")).toBe("false");
     expect(view.querySelector(queue)).toBeNull();
-    expect(controls.progressText).toBe("BI263 download");
+    expect(controls.progress).toMatchObject({ kind: "queued", text: "BI263 download" });
     expect(view.textContent).not.toContain("BI263 download");
     expect(view.textContent?.match(/Review the clip/g)).toHaveLength(1);
     expect(view.textContent).toContain("55 / 300 tokens · 1m 50s");
@@ -51,7 +51,7 @@ it("keeps a busy goal, original activity and command response distinct, without 
     await act(async()=>controls.open("status"));
     expect(view.textContent).toContain("Waiting for the preceding turn");
     expect(view.textContent).not.toContain("BI263 download");
-    expect(controls.progressText).toBe("BI263 download");
+    expect(controls.progress).toMatchObject({ kind: "queued", text: "BI263 download" });
     await act(async()=>controls.open("goal"));
     expect(view.querySelector(queue)).toBeNull();
     expect(view.querySelector(summary)?.getAttribute("aria-expanded")).toBe("true");
@@ -140,20 +140,20 @@ it("keeps waiting without a note distinct and drops old progress on delivery or 
   }
   try {
     await act(async () => root.render(<Host run="old" />));
-    expect(view.textContent).toContain("Waiting for the preceding turn");
-    expect(controls.progressText).toBeNull();
+    expect(view.textContent).toBe("");
+    expect(controls.progress).toMatchObject({ kind: "queued", runId: "old", text: null });
     get.mockResolvedValue({ ...snapshot, goal: null, progress: { ...progress, text: "Checking files" } });
     await act(async () => { await controls.refresh(); });
-    expect(controls.progressText).toBe("Checking files");
+    expect(controls.progress).toMatchObject({ kind: "queued", text: "Checking files" });
     expect(view.textContent).toBe("");
     get.mockReturnValueOnce(new Promise(() => {}));
     await act(async () => root.render(<Host run="new" />));
-    expect(controls.progressText).toBeNull();
+    expect(controls.progress).toBeNull();
     await act(async () => { await controls.refresh(); });
-    expect(controls.progressText).toBe("Checking files");
+    expect(controls.progress).toMatchObject({ kind: "queued", text: "Checking files" });
     get.mockResolvedValue({ ...snapshot, goal: null, progress: null });
     await act(async () => { await controls.refresh(); });
-    expect(controls.progressText).toBeNull();
+    expect(controls.progress).toBeNull();
     expect(view.textContent).toBe("");
   } finally { await act(async () => root.unmount()); }
 });
@@ -172,13 +172,13 @@ it("shows native Goal reports between runs and drops stale or superseded reads",
   }
   try {
     await act(async () => root.render(<Host />));
-    expect(chat.progressText).toContain(note.text);
+    expect(chat.progress).toEqual({ kind: "goal", reports: [note] });
     expect(view.textContent).not.toContain(note.text);
     await act(async () => root.render(<Host run="new" />));
-    expect(chat.progressText).toBeNull();
+    expect(chat.progress).toBeNull();
     get.mockResolvedValue({ ...next, progress: { text: "Queued reply" } });
     await act(async () => { await chat.refresh(); });
-    expect(chat.progressText).toBe("Queued reply");
+    expect(chat.progress).toMatchObject({ kind: "queued", text: "Queued reply" });
     get.mockResolvedValue(next);
     await act(async () => root.render(<Host />));
     let late!: (value: unknown) => void;
@@ -187,17 +187,17 @@ it("shows native Goal reports between runs and drops stale or superseded reads",
     get.mockResolvedValue({ ...snapshot, goal: null });
     await act(async () => root.render(<Host scope="next" />));
     await act(async () => { late(next); });
-    expect(chat.progressText).toBeNull();
+    expect(chat.progress).toBeNull();
     get.mockResolvedValue({ ...next, goalReports: [], goalReportsUnavailable: true });
     await act(async () => { await chat.refresh(); });
     expect(view.textContent).toContain("Goal updates unavailable");
     get.mockResolvedValue({ ...next, goal: { ...snapshot.goal, status: "complete" } });
     await act(async () => { await chat.refresh(); });
-    expect(chat.progressText).toContain(note.text);
+    expect(chat.progress).toEqual({ kind: "goal", reports: [note] });
     expect(post).not.toHaveBeenCalled();
     vi.spyOn(window, "confirm").mockReturnValue(true);
     get.mockResolvedValue({ ...snapshot, goal: null });
     await act(async () => { await chat.apply("clear"); });
-    expect(chat.progressText).toBeNull();
+    expect(chat.progress).toBeNull();
   } finally { await act(async () => root.unmount()); }
 });

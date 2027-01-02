@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Clock3, Ellipsis, Pause, Pencil, Play, RotateCw, Target, Trash2, X, type LucideIcon } from "lucide-react";
 import { api } from "@/api/client";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,9 @@ export type Snapshot = {
   context?: { used: number | null; limit: number | null } | null;
   permissions?: Record<string, string>; catalog?: Catalog | null; catalogUnavailable?: boolean;
 };
+export type NativeChatProgress =
+  | { kind: "queued"; runId?: string; text: string | null; textAt: string | null }
+  | { kind: "goal"; reports: NonNullable<Snapshot["goalReports"]> };
 type Operation = "set" | "pause" | "resume" | "clear" | "compact";
 const help: Record<string, string> = {
   plan: "Plan in the current harness", goal: "Set or manage a goal", permissions: "Show current runtime permissions",
@@ -113,14 +116,18 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
     window.addEventListener("focus", focus);
     return () => { sequence.current++; window.removeEventListener("focus", focus); };
   }, [key, runId]);
-  const activity = record?.runId === runId ? data?.progress : null;
+  const activity = !error && record?.runId === runId ? data?.progress : null;
   // A native Goal can run between Paperclip turns. Render its snapshot in the
   // existing transcript slot, never as input, queued delivery or a saved reply.
   const showGoalReports = !runId && !active && !activity && !error && record?.runId === runId &&
     data?.attached && data.provider === "codex" && data.goalKnown && data.goal;
-  const goalText = showGoalReports && data.goalReports?.map(report =>
-    `Goal · ${time(report.at)}\n${report.text}`).join("\n\n");
-  const progressText = activity?.text?.trim() || goalText || null;
+  const reports = showGoalReports ? data.goalReports : undefined;
+  const progress = useMemo<NativeChatProgress | null>(() => {
+    if (activity) return { kind: "queued", runId, text: activity.text?.trim() || null, textAt: activity.textAt };
+    return reports?.length ? { kind: "goal", reports } : null;
+  }, [activity, runId, reports]);
+  // A live turn already carries the waiting label in its transcript header.
+  const waitingWithoutText = !runId && activity && !activity.text?.trim();
   useEffect(() => {
     if (!issueId || (!active && !activity && !data?.goal && !pane)) return;
     const timer = window.setInterval(() => { if (!document.hidden && lock.current !== key) void refresh(!data?.attached); }, 15000);
@@ -187,7 +194,7 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
     if (!disabled && draft?.trim()) void apply("set", draft.trim());
   };
   const reload = <PanelAction icon={RotateCw} label="Refresh" disabled={pending} onClick={() => void refresh(true)} />;
-  const visible = !!issueId && !!(goal || pane || (activity && !progressText) || notice || error);
+  const visible = !!issueId && !!(goal || pane || waitingWithoutText || notice || error);
   const panel = visible ? (
     <TaskChatComposerBar
       data-testid="native-chat-panel"
@@ -296,7 +303,7 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
       {showGoalReports && data.goalReportsUnavailable && (
         <p role="status" className="px-3 py-1 text-muted-foreground">Goal updates unavailable</p>
       )}
-      {activity && (showStatus || !progressText) && (
+      {activity && (showStatus || waitingWithoutText) && (
         <section aria-label="Pending delivery" className="px-3 py-1.5 text-muted-foreground">
           <div className="flex min-w-0 items-center gap-2">
             <Clock3 aria-hidden className="size-4 shrink-0" />
@@ -339,7 +346,7 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
       </div>}
     </TaskChatComposerBar>
   ) : null;
-  return { data, panel, progressText, apply, open, error, refresh };
+  return { data, panel, progress, apply, open, error, refresh };
 }
 
 const actionStyle = "rounded-full text-muted-foreground sm:size-7";

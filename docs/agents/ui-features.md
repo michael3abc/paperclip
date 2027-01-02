@@ -739,9 +739,12 @@ The client keeps company skills, routines, attachments and `/new`. Unsupported c
 `POST /api/issues/{id}/chat-commands` with a fresh request ID and the last read revision.
 Changing Chat generation or model invalidates an old control. A missing confirmation requires a fresh read.
 An earlier turn's activity, time of last update and stale background reports are distinct from the user's next message.
-While a message waits, the latest assistant progress appears directly in the live transcript.
-It updates in place and disappears on delivery. It is never posted as a new comment. If no progress text is
-available, the composer shows a brief waiting hint. Use `/status` to see the reason and timestamps.
+While a message waits for a preceding turn, its live header says **Queued** instead of showing a working
+timer and a stale tool hint. Label the preview **Previous turn** with its own local update time. The queue
+label remains when the preview is empty. Without a live header, show the wait alongside the preview or
+in the composer if there is no text. Delivery clears the preview without posting a comment. Use `/status`
+for details. Render both previous-turn previews and Goal updates as Markdown with external links, no
+embedded media, and labels only for local sandbox files that have no published attachment link.
 Between Paperclip turns, the same transcript slot shows the last three distinct
 visible Codex updates for the current Goal with local times. The latest snapshot
 replaces the previous one on focus or the existing 15-second refresh. Finishing

@@ -58,6 +58,8 @@ import {
   type RunTranscriptSource,
 } from "@/components/transcript/useLiveRunTranscripts";
 import { useNativeRunTranscripts } from "@/components/transcript/useNativeRunTranscripts";
+import type { NativeChatProgress } from "@/components/task-chat/NativeChatCommands";
+import { NativeChatProgressView } from "@/components/task-chat/NativeChatProgressView";
 import { TaskChatLiveTail } from "@/components/task-chat/TaskChatLiveTail";
 import { McpAppIssueProvider } from "@/components/mcp-app/McpAppIssueContext";
 import { ProviderToolIconsProvider } from "@/components/ProviderToolIcon";
@@ -3303,13 +3305,16 @@ export function TaskChatThread(props: TaskChatThreadProps) {
         }
       : null;
   const expansionState = useRef(new Map<string, boolean>());
-  // This is the preceding turn's latest progress, never an optimistic or saved reply.
-  const [nativeProgress, setNativeProgress] = useState<string | null>(null);
-  const progressText = conversationMode && showComposer && nativeProgress &&
-    !(tailRunId && !tailItems.length && liveRun?.id === tailRunId && liveRun.currentStatusMessage?.trim() === nativeProgress) &&
-    !tailItems.some(item => item.kind === "message" && item.author === "agent" && item.text.trim() === nativeProgress)
+  // A live run may still be waiting to deliver its input. Its preview belongs to the previous turn.
+  const [nativeProgress, setNativeProgress] = useState<NativeChatProgress | null>(null);
+  const progress = conversationMode && showComposer && nativeProgress &&
+    (nativeProgress.kind === "queued" ? nativeProgress.runId === liveRun?.id : !liveRun)
     ? nativeProgress : null;
-  const autoFollowContentKey = `${threadContentKey}:${composerTakeover?.id ?? "composer"}:${progressText ?? ""}`;
+  const waitingForTurn = progress?.kind === "queued" && !!liveRun && liveRun.id === tailRunId;
+  const visibleProgress = progress?.kind === "queued" && (!progress.text ||
+    tailItems.some(item => item.kind === "message" && item.author === "agent" && item.text.trim() === progress.text))
+    ? null : progress;
+  const autoFollowContentKey = `${threadContentKey}:${composerTakeover?.id ?? "composer"}:${JSON.stringify(visibleProgress)}`;
 
   // Mobile (PAP-360): the app shell scrolls the DOCUMENT (Layout's main is
   // overflow-visible with auto height), so the desktop bounded h-dvh chain
@@ -3504,10 +3509,10 @@ export function TaskChatThread(props: TaskChatThreadProps) {
   }, [historyRevealed, issueId]);
   const orbit = useOrbitCompany() === companyId;
   const agentThinking = Boolean(orbit && conversationMode && visibleTailAgentName &&
-    !optimisticRunnerStartup && !composerTakeover && !pendingRuntimeRequest && !tailActivityUnavailable &&
+    !waitingForTurn && !optimisticRunnerStartup && !composerTakeover && !pendingRuntimeRequest && !tailActivityUnavailable &&
     liveRun?.id === tailRunId && isAgentThinking(tailItems, liveRun));
   const orbitWelcome = orbit && conversationMode && showComposer && historyRevealed && !historyPending && !historyError &&
-    items.length === 0 && !tailRunId && !optimisticRunnerStartup && !progressText && !scrollingHistory?.hasMore &&
+    items.length === 0 && !tailRunId && !optimisticRunnerStartup && !visibleProgress && !scrollingHistory?.hasMore &&
     !blockerLinks && !liveWorkLinks && !bottomBlockerLinks && !pendingQuestions.isError && !decisionReceipts.isError &&
     !decisionReceipts.hasNextPage && !taskHandoffs.isError && !taskHandoffs.hasNextPage && !composerTakeover && !pendingRuntimeRequest;
   const retryHistory = () => {
@@ -3572,7 +3577,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
               >
                 {prepareInitialContent ? (
                   <>
-                    {items.length === 0 && !tailRunId && !optimisticRunnerStartup && !progressText && !scrollingHistory?.hasMore ? (
+                    {items.length === 0 && !tailRunId && !optimisticRunnerStartup && !visibleProgress && !scrollingHistory?.hasMore ? (
                       <div
                         className={cn("min-h-0 flex-1 overflow-y-auto", ANALYTICS_MASK_CLASS)}
                       >
@@ -3642,7 +3647,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                         tail={
                           tailRunId ||
                           optimisticRunnerStartup ||
-                          progressText ||
+                          visibleProgress ||
                           bottomBlockerLinks ? (
                             <>
                               {tailRunId || optimisticRunnerStartup ? (
@@ -3661,7 +3666,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                                     finishedAtMs={tailFinishedAtMs}
                                     continuedAfterSteering={paperclipRunnerTail && tailTimelineAnchors.length > 0}
                                     statusContent={tailRunSource?.adapterType !== "paperclip_runner" && !optimisticRunnerStartup ? (
-                                      <TaskChatLiveRunPill avatarThinking={agentThinking} status={tailStatus} execution={liveRun?.id === tailRunId ? liveRun.execution : null}
+                                      <TaskChatLiveRunPill waitingForTurn={waitingForTurn} avatarThinking={agentThinking} status={tailStatus} execution={liveRun?.id === tailRunId ? liveRun.execution : null}
                                         startedAtMs={tailStartedAtMs} finishedAtMs={tailFinishedAtMs} toolSummary={tailToolSummary} />
                                     ) : undefined}
                                   />
@@ -3713,7 +3718,7 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                                       <TaskChatLiveTail
                                         items={tailItems}
                                         emptyMessage={
-                                          tailStatus === "queued"
+                                          waitingForTurn || tailStatus === "queued"
                                             ? undefined
                                             : (liveRun && liveRun.id === tailRunId
                                                 ? liveRun.currentStatusMessage
@@ -3730,15 +3735,8 @@ export function TaskChatThread(props: TaskChatThreadProps) {
                                   </TaskChatShimmerScope>
                                 </div>
                               ) : null}
-                              {progressText && (
-                                <p
-                                  role="status"
-                                  data-testid="native-chat-progress"
-                                  data-conversation-text="progress"
-                                  className="mt-2 px-1 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground/90"
-                                >
-                                  {progressText}
-                                </p>
+                              {visibleProgress && (
+                                <NativeChatProgressView progress={visibleProgress} waitingInHeader={waitingForTurn} />
                               )}
                               {tailTaskCreationItems.map(item => (
                                 <div key={item.id} data-thread-anchor={item.id} data-thread-item-kind={item.kind} className="mt-4">
