@@ -173,7 +173,7 @@ export function UnpricedNote({ whole, kind, showingTrial = false }: {
   return (
     <p className="text-(length:--text-nano) text-muted-foreground">
       {kind === "subscription" ? "Unpriced usage, excluded from estimate: "
-        : showingTrial ? "Unpriced runs in records: " : "Unpriced runs, not in total: "}
+        : showingTrial ? "Unpriced runs outside the estimate: " : "Unpriced runs, not in total: "}
       {parts.join(" · ")}
       {kind === "compass" && whole.unpriced.map(({ key, label, reference }) => reference && (
         <span key={key} className="block">
@@ -193,6 +193,11 @@ function recordedCompassTotal(whole: ModelCostWhole): string {
 function CompassCostSection({ compass, compassTrial }: Pick<ModelCostSplit, "compass" | "compassTrial">) {
   const [preferTrial, setPreferTrial] = useState(true);
   const trial = preferTrial ? compassTrial : null;
+  const hasClaude = !!compassTrial?.claudeEvents;
+  const hasAstra = !!compassTrial?.astraCents;
+  const label = hasClaude && hasAstra ? "estimates" : hasClaude ? "Claude estimate" : "Astra estimate";
+  const description = hasClaude && hasAstra ? "Claude and Astra standard-price estimates"
+    : hasClaude ? "Claude standard-price estimate" : "Astra standard-price estimate";
 
   return (
     <section className="min-w-0 space-y-2">
@@ -205,7 +210,7 @@ function CompassCostSection({ compass, compassTrial }: Pick<ModelCostSplit, "com
       {compassTrial && (
         <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Compass cost view">
           <Button variant={trial ? "secondary" : "ghost"} size="xs" aria-pressed={!!trial} onClick={() => setPreferTrial(true)}>
-            With Astra estimate
+            With {label}
           </Button>
           <Button variant={trial ? "ghost" : "secondary"} size="xs" aria-pressed={!trial} onClick={() => setPreferTrial(false)}>
             Recorded
@@ -213,16 +218,24 @@ function CompassCostSection({ compass, compassTrial }: Pick<ModelCostSplit, "com
         </div>
       )}
       <p className="text-(length:--text-nano) text-muted-foreground">
-        {trial ? <>Recorded Compass total <span className="tabular-nums">{recordedCompassTotal(compass)}</span> plus Astra standard-price estimate</>
+        {trial ? compass.slices.length > 0
+          ? <>Recorded Compass total <span className="tabular-nums">{recordedCompassTotal(compass)}</span> plus {description}</>
+          : description
           : "Estimated spend at list price"}
       </p>
       <ModelCostPie
         whole={trial?.whole ?? compass}
-        valueLabel={trial ? "Compass with Astra standard-price estimate" : "Compass estimate"}
-        ariaLabel={trial ? "Compass cost by model with Astra standard-price estimate" : "Compass cost by model"}
+        valueLabel={trial ? `Compass with ${description}` : "Compass estimate"}
+        ariaLabel={trial ? `Compass cost by model with ${description}` : "Compass cost by model"}
         formatAmount={trial ? formatTrialCents : formatCents}
       />
-      {trial && (
+      {trial && hasClaude && (
+        <p className="text-(length:--text-nano) text-muted-foreground">
+          Standard USD rates for {trial.claudeEvents} Claude 5.6 {trial.claudeEvents === 1 ? "run" : "runs"}.
+          Cache writes use ordinary input rates.
+        </p>
+      )}
+      {trial && hasAstra && (
         <div className="text-xs">
           <p className="flex flex-wrap gap-x-2">
             <span>GPT-6.3 Astra standard-price estimate</span>
@@ -239,7 +252,7 @@ function CompassCostSection({ compass, compassTrial }: Pick<ModelCostSplit, "com
           </p>
         </div>
       )}
-      <UnpricedNote whole={compass} kind="compass" showingTrial={!!trial} />
+      <UnpricedNote whole={trial?.whole ?? compass} kind="compass" showingTrial={!!trial} />
     </section>
   );
 }

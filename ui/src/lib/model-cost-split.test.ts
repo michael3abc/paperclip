@@ -22,6 +22,55 @@ function row(partial: Partial<CostByProviderModel>): CostByProviderModel {
   } as CostByProviderModel;
 }
 
+describe("Compass Claude 5.6 estimates", () => {
+  const opus = Object.freeze(row({
+    model: "compass-opus5.6", referenceUsage: null, costCentsExact: "0.0000000",
+    eventCount: 1, unpricedEventCount: 1, estimatedEventCount: 0, apiRunCount: 1,
+    inputTokens: 1_000_000, cachedInputTokens: 2_000_000, outputTokens: 300_000,
+  }));
+
+  it.each([
+    ["compass-opus5.6", 1040], ["claude-opus-5-6[1m]", 1040],
+    ["compass-sonnet5.6[1m]", 520], ["claude-sonnet-5-6", 520],
+  ] as const)("prices the fully unpriced %s row once without changing records", (model, cents) => {
+    const rows = Object.freeze([Object.freeze({ ...opus, model })]);
+    const result = splitModelCosts(rows);
+    expect(result.compass).toMatchObject({ totalCents: 0, slices: [], unpriced: [{ events: 1 }] });
+    expect(result.compassTrial?.whole).toMatchObject({
+      totalCents: cents, slices: [{ cents, share: 1 }], unpriced: [],
+    });
+    expect(splitModelTokens(rows).compass.totalTokens).toBe(3_300_000);
+  });
+
+  it("combines Astra and Claude estimates with recorded spend and excludes only uncovered rows", () => {
+    const result = splitModelCosts([
+      opus, subsetAstra, { ...opus, model: "compass-sonnet5.6", referenceUsage: undefined },
+      { ...opus, model: "claude-opus-5-6", costCents: 100, costCentsExact: "100", unpricedEventCount: 0 },
+      { ...opus, model: "vendor/compass-opus5.6" },
+      { ...opus, billingType: "subscription_included" },
+    ]);
+    expect(result.compass.totalCents).toBe(300);
+    expect(result.subscription.totalCents).toBe(1040);
+    expect(result.compassTrial).toMatchObject({
+      claudeEvents: 2, astraCents: 400, uncoveredEvents: 1,
+      whole: { totalCents: 2260, slices: [{ cents: 1140 }, { cents: 600 }, { cents: 520 }] },
+    });
+    expect(result.compassTrial?.whole.unpriced.find((item) => item.key === "opus-5.6"))
+      .toMatchObject({ events: 1, tokens: 3_300_000 });
+  });
+
+  it.each([
+    { model: "compass-opus5.6-high" }, { model: "compass-opus5.5" }, { model: "vendor/claude-opus-5-6" },
+    { provider: "codex" }, { biller: "other" }, { billingType: "unknown" },
+    { eventCount: 2 }, { estimatedEventCount: 1 }, { eventCount: 0 }, { unpricedEventCount: 0 },
+    { costCents: 1 }, { costCentsExact: "0.000001" }, { costCentsExact: undefined },
+    { inputTokens: -1 }, { outputTokens: 0.5 }, { cachedInputTokens: NaN },
+    { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }, { referenceUsage: subsetAstra.referenceUsage },
+  ])("does not estimate mixed, ambiguous or invalid usage %j", (change) => {
+    expect(splitModelCosts([{ ...opus, ...change } as CostByProviderModel]).compassTrial).toBeNull();
+  });
+});
+
 describe("modelFamily", () => {
   it("folds subscription, Compass and 1M selectors into one family", () => {
     for (const model of ["opus", "opus[1m]", "compass-opus5.5", "compass-opus5.5[1m]", "claude-opus-5-5"]) {
