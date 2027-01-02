@@ -171,6 +171,7 @@ import {
 import { heartbeatsApi, type RuntimeRequestResolution } from "@/api/heartbeats";
 import { issuesApi } from "@/api/issues";
 import { queryKeys } from "@/lib/queryKeys";
+import { nativeChatWaitKey } from "@/lib/native-chat-wait";
 import { useQueryClient } from "@tanstack/react-query";
 import { usePageSettled } from "@/hooks/usePageSettled";
 import { TaskChatPresentationProvider } from "@/components/task-chat/presentation-mode";
@@ -3311,6 +3312,12 @@ export function TaskChatThread(props: TaskChatThreadProps) {
     (nativeProgress.kind === "queued" ? nativeProgress.runId === liveRun?.id : !liveRun)
     ? nativeProgress : null;
   const waitingForTurn = progress?.kind === "queued" && !!liveRun && liveRun.id === tailRunId;
+  useLayoutEffect(() => {
+    if (!waitingForTurn || !companyId || !issueId || !tailRunId) return;
+    const key = nativeChatWaitKey(companyId, issueId, tailRunId);
+    queryClient.setQueryData(key, true);
+    return () => { queryClient.setQueryData(key, false); };
+  }, [waitingForTurn, companyId, issueId, tailRunId, queryClient]);
   const visibleProgress = progress?.kind === "queued" && (!progress.text ||
     tailItems.some(item => item.kind === "message" && item.author === "agent" && item.text.trim() === progress.text))
     ? null : progress;

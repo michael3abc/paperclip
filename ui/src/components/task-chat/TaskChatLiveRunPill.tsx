@@ -1,3 +1,4 @@
+import { precedingTurnLabel } from "@/lib/native-chat-wait";
 import type { ExecutionProjection } from "@paperclipai/shared";
 import { Hourglass, Loader2 } from "lucide-react";
 import type { TranscriptEntry } from "../../adapters";
@@ -90,7 +91,7 @@ export function TaskChatLiveRunPill({
     return (
       <div role="status" className="flex min-w-0 items-center gap-2 py-2 text-sm text-muted-foreground" data-testid="task-chat-live-run-pill">
         <Hourglass className="size-3.5 shrink-0" aria-hidden="true" />
-        Queued · Waiting for the preceding turn
+        {precedingTurnLabel}
       </div>
     );
   }

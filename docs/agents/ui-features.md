@@ -740,7 +740,8 @@ The client keeps company skills, routines, attachments and `/new`. Unsupported c
 Changing Chat generation or model invalidates an old control. A missing confirmation requires a fresh read.
 An earlier turn's activity, time of last update and stale background reports are distinct from the user's next message.
 While a message waits for a preceding turn, its live header says **Queued** instead of showing a working
-timer and a stale tool hint. Label the preview **Previous turn** with its own local update time. The queue
+timer and a stale tool hint. The Tasks panel follows this same wait for that Chat and run only,
+without sharing the preview or changing the cancel target. Label the preview **Previous turn** with its own local update time. The queue
 label remains when the preview is empty. Without a live header, show the wait alongside the preview or
 in the composer if there is no text. Delivery clears the preview without posting a comment. Use `/status`
 for details. Render both previous-turn previews and Goal updates as Markdown with external links, no

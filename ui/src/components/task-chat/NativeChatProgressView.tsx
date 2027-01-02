@@ -1,3 +1,4 @@
+import { precedingTurnLabel } from "@/lib/native-chat-wait";
 import { MarkdownBody } from "@/components/MarkdownBody";
 import type { NativeChatProgress } from "./NativeChatCommands";
 
@@ -17,7 +18,7 @@ export function NativeChatProgressView({ progress, waitingInHeader }: {
     <div role="status" data-testid="native-chat-progress" data-conversation-text="progress"
       className="mt-2 min-w-0 space-y-3 px-1 text-sm leading-relaxed wrap-anywhere text-foreground/90">
       {queued && !waitingInHeader && (
-        <div className="text-sm text-muted-foreground">Queued · Waiting for the preceding turn</div>
+        <div className="text-sm text-muted-foreground">{precedingTurnLabel}</div>
       )}
       {notes.map(({ text, at }, index) => (
         <div key={index} className="min-w-0 space-y-1">

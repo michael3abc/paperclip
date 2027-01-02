@@ -1,3 +1,4 @@
+import { precedingTurnLabel } from "@/lib/native-chat-wait";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Clock3, Ellipsis, Pause, Pencil, Play, RotateCw, Target, Trash2, X, type LucideIcon } from "lucide-react";
 import { api } from "@/api/client";
@@ -307,7 +308,7 @@ export function useNativeChat(issueId: string | undefined, model: string, scope:
         <section aria-label="Pending delivery" className="px-3 py-1.5 text-muted-foreground">
           <div className="flex min-w-0 items-center gap-2">
             <Clock3 aria-hidden className="size-4 shrink-0" />
-            <span className="min-w-0 flex-1">Queued · Waiting for the preceding turn</span>
+            <span className="min-w-0 flex-1">{precedingTurnLabel}</span>
             {showStatus && <>
               {reload}
               <PanelAction icon={X} label="Close" onClick={() => setPane("")} />
