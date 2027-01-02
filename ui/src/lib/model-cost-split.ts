@@ -182,6 +182,30 @@ function hasTokenCounts(value: unknown): value is TokenCounts {
     "outputTokens" in value && isCount(value.outputTokens);
 }
 
+function hasZeroCost(row: CostByProviderModel) {
+  return row.costCents === 0 && typeof row.costCentsExact === "string" && /^0(?:\.0+)?$/.test(row.costCentsExact);
+}
+
+function claudeTrialCents(row: CostByProviderModel) {
+  // referenceUsage describes Astra only. Claude aggregates cannot separate
+  // tokens from paid and unpriced events, so never estimate a mixed row.
+  if (row.provider !== "claude" || row.biller !== "compass" || row.billingType !== "metered_api" ||
+      row.referenceUsage != null || !isCount(row.eventCount) || row.eventCount === 0 ||
+      row.unpricedEventCount !== row.eventCount || row.estimatedEventCount !== 0 ||
+      !hasZeroCost(row) || !hasTokenCounts(row)) return 0;
+
+  switch (row.model.replace(/\[1m\]$/i, "")) {
+    case "compass-opus5.6":
+    case "claude-opus-5-6":
+      return listPriceCents(OPUS_55_56, row);
+    case "compass-sonnet5.6":
+    case "claude-sonnet-5-6":
+      return listPriceCents(SONNET_55_56, row);
+    default:
+      return 0;
+  }
+}
+
 function astraTrialUsage(row: CostByProviderModel) {
   if (row.biller !== "compass" || row.billingType !== "metered_api" ||
       (row.model !== "compass-6.3-astra" && row.model !== "gpt-6.3-astra")) return null;
@@ -192,13 +216,12 @@ function astraTrialUsage(row: CostByProviderModel) {
       estimatedEventCount > eventCount - unpricedEventCount || !hasTokenCounts(row)) return null;
 
   const entirelyUnpriced = unpricedEventCount === eventCount;
-  if (entirelyUnpriced && (row.costCents !== 0 ||
-      typeof row.costCentsExact !== "string" || !/^0(?:\.0+)?$/.test(row.costCentsExact))) return null;
+  if (entirelyUnpriced && !hasZeroCost(row)) return null;
 
   // Omission identifies the older API. An explicit subset must stand on its own.
   if (!("referenceUsage" in row)) {
     const cents = entirelyUnpriced ? listPriceCents(ASTRA_63, row) : 0;
-    return cents > 0 ? { cents, legacyEvents: unpricedEventCount, subsetEvents: 0 } : null;
+    return cents > 0 ? { cents, usage: row, legacyEvents: unpricedEventCount, subsetEvents: 0 } : null;
   }
 
   const usage = row.referenceUsage;
@@ -209,7 +232,7 @@ function astraTrialUsage(row: CostByProviderModel) {
     if (allEventsCovered ? usage[key] !== row[key] : usage[key] > row[key]) return null;
   }
   const cents = listPriceCents(ASTRA_63, usage);
-  return cents > 0 ? { cents, legacyEvents: 0, subsetEvents: usage.events } : null;
+  return cents > 0 ? { cents, usage, legacyEvents: 0, subsetEvents: usage.events } : null;
 }
 
 interface SliceBreakdown {
@@ -242,6 +265,7 @@ export interface ModelCostSplit {
   compass: ModelCostWhole;
   compassTrial: {
     whole: ModelCostWhole;
+    claudeEvents: number;
     astraCents: number;
     astraShare: number;
     legacyEvents: number;
@@ -265,6 +289,7 @@ interface Bucket {
   label: string;
   cents: number;
   reference?: ReferenceEstimate;
+  trial?: ReferenceEstimate;
   unpricedTokens: number;
   unpricedEvents: number;
   priced: boolean;
@@ -302,13 +327,13 @@ function topSlices(items: ShareItem[]): { total: number; slices: (ShareItem & { 
   return { total, slices };
 }
 
-function buildCostSlices(buckets: Map<string, Bucket>, astraCents = 0) {
+function buildCostSlices(buckets: Map<string, Bucket>) {
   const { total: totalCents, slices: shared } = topSlices(
     [...buckets.values()]
       .filter((bucket) => bucket.priced)
       .map((bucket) => ({
         key: bucket.key, label: bucket.label,
-        value: bucket.cents + (bucket.key === ASTRA_63_FAMILY.key ? astraCents : 0),
+        value: bucket.cents,
         models: [...bucket.models].sort(),
       })),
   );
@@ -318,7 +343,7 @@ function buildCostSlices(buckets: Map<string, Bucket>, astraCents = 0) {
 
 function buildWhole(buckets: Map<string, Bucket>): ModelCostWhole {
   const unpriced = [...buckets.values()]
-    .filter((bucket) => bucket.unpricedTokens > 0 || bucket.unpricedEvents > 0)
+    .filter((bucket) => bucket.unpricedModels.size > 0 || bucket.unpricedEvents > 0)
     .map((bucket) => ({
       key: bucket.key,
       label: bucket.priced && bucket.unpricedModels.size > 0
@@ -344,7 +369,7 @@ function bucketFor(buckets: Map<string, Bucket>, family: Family): Bucket {
 export function splitModelCosts(rows: readonly CostByProviderModel[], asOf = Date.now()): ModelCostSplit {
   const compass = new Map<string, Bucket>();
   const subscription = new Map<string, Bucket>();
-  let astraCents = 0;
+  let claudeEvents = 0;
   let legacyEvents = 0;
   let subsetEvents = 0;
   for (const row of rows) {
@@ -367,12 +392,24 @@ export function splitModelCosts(rows: readonly CostByProviderModel[], asOf = Dat
       bucket.models.add(row.model);
       bucket.priced = true;
       bucket.cents += row.costCents;
-      bucket.unpricedEvents += row.unpricedEventCount ?? 0;
-      const trialUsage = astraTrialUsage(row);
-      if (trialUsage) {
-        astraCents += trialUsage.cents;
-        legacyEvents += trialUsage.legacyEvents;
-        subsetEvents += trialUsage.subsetEvents;
+      const unpriced = row.unpricedEventCount ?? 0;
+      bucket.unpricedEvents += unpriced;
+      if (unpriced > 0) bucket.unpricedTokens += tokens;
+      const astra = astraTrialUsage(row);
+      const cents = astra?.cents ?? claudeTrialCents(row);
+      if (cents > 0) {
+        const trial = bucket.trial ??= { cents: 0, events: 0, tokens: 0 };
+        const covered = astra?.usage ?? row;
+        trial.cents += cents;
+        trial.tokens += covered.inputTokens + covered.cachedInputTokens + covered.outputTokens;
+        if (astra) {
+          legacyEvents += astra.legacyEvents;
+          subsetEvents += astra.subsetEvents;
+          trial.events += astra.legacyEvents + astra.subsetEvents;
+        } else {
+          claudeEvents += unpriced;
+          trial.events += unpriced;
+        }
       }
       const usage = row.referenceUsage;
       if (row.model === "compass-6.3-astra" && row.biller === "compass" && row.billingType === "metered_api" &&
@@ -385,20 +422,31 @@ export function splitModelCosts(rows: readonly CostByProviderModel[], asOf = Dat
           reference.cents += listPriceCents(ASTRA_63, usage);
         }
       }
-      if ((row.unpricedEventCount ?? 0) > 0) bucket.unpricedTokens += tokens;
     }
   }
   const recorded = buildWhole(compass);
-  const trial = astraCents > 0 ? buildCostSlices(compass, astraCents) : null;
+  const astraCents = compass.get(ASTRA_63_FAMILY.key)?.trial?.cents ?? 0;
+  // The recorded chart has already been materialized. Apply each covered
+  // subset to the local buckets once, before ranking and folding into Other.
+  for (const bucket of compass.values()) {
+    const { trial } = bucket;
+    if (!trial) continue;
+    bucket.cents += trial.cents;
+    bucket.unpricedEvents -= trial.events;
+    bucket.unpricedTokens -= trial.tokens;
+    delete bucket.reference;
+  }
+  const trial = astraCents > 0 || claudeEvents > 0 ? buildWhole(compass) : null;
   return {
     compass: recorded,
     compassTrial: trial && {
-      whole: { ...trial, unpriced: recorded.unpriced },
+      whole: trial,
+      claudeEvents,
       astraCents,
       astraShare: astraCents / trial.totalCents,
       legacyEvents,
       subsetEvents,
-      uncoveredEvents: (compass.get(ASTRA_63_FAMILY.key)?.unpricedEvents ?? 0) - legacyEvents - subsetEvents,
+      uncoveredEvents: compass.get(ASTRA_63_FAMILY.key)?.unpricedEvents ?? 0,
     },
     subscription: buildWhole(subscription),
   };

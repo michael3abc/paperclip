@@ -1047,7 +1047,9 @@ models without a known card remain explicitly unpriced and outside the estimate.
 The Compass **Recorded** view uses its recorded estimated spend. When eligible
 unpriced Astra 6.3 usage exists, **With Astra estimate** adds a display-only
 standard short-context estimate to the recorded amounts and shows the resulting
-model shares. See [Costs and budgets](../../docs/guides/board-operator/costs-and-budgets.md)
+model shares. **With Claude estimate** covers fully unpriced Compass Opus and
+Sonnet 5.6 groups at standard rates, counting cache writes as ordinary input.
+**With estimates** combines both. See [Costs and budgets](../../docs/guides/board-operator/costs-and-budgets.md)
 for the older response requirements and coverage labels.
 
 The by-provider response can include `referenceUsage` (events, inputTokens,
@@ -1060,8 +1062,8 @@ Before live or final rate-card estimates, explicit `pricingContext` fields take 
 Only the same checkpoint's validated `pricingProvenance` can supply missing tiers.
 Malformed or contradictory evidence excludes both estimates. A new checkpoint
 clears omitted tiers, while ordinary metadata updates keep the accepted projection.
-Ordinary input excludes cache reads. An explicit null or invalid subset adds
-nothing to the alternate view. The existing reference remains a separate
+Ordinary input excludes cache reads. An explicit null or invalid Astra subset adds
+no Astra estimate. The existing reference remains a separate
 annotation of eligible usage. Ledger amounts and budgets use the recorded basis.
 
 The Dashboard's Project usage table uses the same selected year/month/week/day

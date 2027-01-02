@@ -43,6 +43,28 @@ function render(whole: ModelCostWhole) {
 }
 
 describe("ModelCostPie", () => {
+  it("shows Compass Claude 5.6 estimates by default and keeps Recorded independent", () => {
+    query.data = [{
+      provider: "claude", biller: "compass", billingType: "metered_api", model: "compass-opus5.6",
+      inputTokens: 1_000_000, cachedInputTokens: 2_000_000, outputTokens: 300_000,
+      costCents: 0, costCentsExact: "0.0000000", eventCount: 1, unpricedEventCount: 1, estimatedEventCount: 0,
+      apiRunCount: 1, subscriptionRunCount: 0, subscriptionInputTokens: 0,
+      subscriptionCachedInputTokens: 0, subscriptionOutputTokens: 0, referenceUsage: null,
+    }];
+    flushSync(() => root.render(<ModelCostPies companyId="test-company" />));
+    const section = container.querySelector("h4")!.closest("section")!;
+    const button = (name: string) => [...section.querySelectorAll("button")].find((b) => b.textContent === name)!;
+    expect(section.querySelector("li")?.textContent).toBe("Opus 5.6100%$10.40");
+    expect(section.textContent).toContain("Cache writes use ordinary input rates");
+    expect(section.textContent).not.toMatch(/Astra|Unpriced|No priced usage/);
+    flushSync(() => button("Recorded").click());
+    expect(section.textContent).toContain("Unpriced runs, not in total: Opus 5.6 1 run");
+    expect(section.textContent).not.toContain("$10.40");
+    flushSync(() => button("With Claude estimate").click());
+    expect(section.querySelectorAll("li")).toHaveLength(1);
+    expect(section.textContent).toContain("$10.40");
+  });
+
   it("reveals both smaller 5.6 amounts inside Other without adding pie slices", () => {
     const models = ["opus", "sonnet", "gpt-6.3-astra", "gpt-6.2-sol", "haiku", "claude-opus-5-6", "claude-sonnet-5-6"];
     const rows = models.map((model, index) => ({

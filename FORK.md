@@ -10,6 +10,10 @@ notifications, restores the account binding on background transitions, and
 checks the local browser subscription. UI overlay only. Keep the previous UI
 for rollback. See Web Push in `doc/DEVELOPING.md`.
 
+`michael/compass56-0102` estimates fully unpriced Compass Claude 5.6 groups
+in the dashboard chart while preserving the recorded view and budgets. Restore
+the previous UI to roll back. See `docs/guides/board-operator/costs-and-budgets.md`.
+
 The pstack 0.2.0 local package adds per-project and per-spec worker selection
 for snapshot-only targets. It uses the installed CC Pocket catalog and quota
 resolver. No new grants, server restart or host database migration.

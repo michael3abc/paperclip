@@ -134,13 +134,25 @@ pricing. Run totals never select a tier. If the final receipt is lost, settlemen
 uses the observed checkpoint’s service and context tiers. Unsupported tiers
 remain unpriced and do not qualify for the reference estimate.
 
+Cost by Model opens **With Claude estimate** for fully unpriced Compass
+[Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/overview) and
+[Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/overview)
+usage. The chart applies standard input, cache-read and output rates. The
+aggregate includes cache writes in ordinary input without a duration breakdown,
+so the estimate excludes write premiums. Only exact Claude and Compass model
+IDs (including `[1m]`) on Claude metered Compass rows with positive usage,
+zero recorded and exact cost, and no estimated events qualify. Mixed rows
+retain their recorded amounts. **With estimates** combines eligible Claude
+and Astra usage. **Recorded** preserves the ledger and all unpriced counts.
+Display estimates never change receipts or budgets.
+
 Cost by Model opens **With Astra estimate** when there is eligible unpriced
 Compass GPT-6.3 Astra usage. This view adds the estimate once to the recorded
 Compass total and recalculates its model shares. **Recorded** shows the
 original amounts, shares and unpriced counts. Both views are scoped to the
 selected company and period.
 
-The display estimate uses USD 8 per million ordinary input tokens (including
+The Astra display estimate uses USD 8 per million ordinary input tokens (including
 writes), USD 0.40 per million cache-read tokens and USD 40 per million output
 tokens. It applies only to exact `compass-6.3-astra` and `gpt-6.3-astra` rows
 billed by Compass as metered API usage. When `referenceUsage` is present, only
