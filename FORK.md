@@ -37,6 +37,10 @@ sidebar across Chat switches. Publish the T1 overlay and retain the prior UI.
 `michael/hom265-goal-reports` shows native Goal reports between Chat turns.
 Pair the UI overlay with the CC Pocket central adapter. Keep both prior releases.
 
+`michael/goal-chat-display-0102` distinguishes queued Chat input from the
+preceding turn's Markdown preview and timestamped Goal updates. Publish as
+a T1 UI overlay and retain the previous UI for rollback.
+
 `michael/hom265-goal-newline` recognises a multiline `/goal` after slash
 completion. Publish the UI overlay and keep the prior UI for rollback.
 

@@ -49,6 +49,7 @@ export function toolCountSummaryFromEntries(entries: readonly TranscriptEntry[])
  */
 export function TaskChatLiveRunPill({
   avatarThinking = false,
+  waitingForTurn = false,
   status,
   execution,
   startedAtMs,
@@ -56,6 +57,7 @@ export function TaskChatLiveRunPill({
   toolSummary,
 }: {
   avatarThinking?: boolean;
+  waitingForTurn?: boolean;
   status: string;
   execution?: ExecutionProjection | null;
   /** Run start (startedAt, falling back to createdAt) in ms, or null if unknown. */
@@ -73,7 +75,7 @@ export function TaskChatLiveRunPill({
   const waitingToStart = useWaitingToStart(status === "queued" && !holdLabel && !agentQueue, startedAtMs);
   // One shared page-wide ticker drives the live elapsed readout, matching the
   // default view's `useLiveElapsed`.
-  useSecondTick(active && startedAtMs != null && !agentQueue);
+  useSecondTick(active && startedAtMs != null && !agentQueue && !waitingForTurn);
 
   const elapsedMs =
     startedAtMs == null ? null : (active ? Date.now() : finishedAtMs ?? Date.now()) - startedAtMs;
@@ -83,6 +85,15 @@ export function TaskChatLiveRunPill({
   const failed = ["failed", "timed_out", "cancelled", "interrupted"].includes(status);
   const verb = active ? holdLabel ?? (waitingToStart ? WAITING_TO_START_LABEL : "Working") : failed ? "Stopped" : "Worked";
   const suffix = elapsed ? `for ${elapsed}` : null;
+
+  if (active && waitingForTurn && !holdLabel && !agentQueue) {
+    return (
+      <div role="status" className="flex min-w-0 items-center gap-2 py-2 text-sm text-muted-foreground" data-testid="task-chat-live-run-pill">
+        <Hourglass className="size-3.5 shrink-0" aria-hidden="true" />
+        Queued · Waiting for the preceding turn
+      </div>
+    );
+  }
 
   if (agentQueue) {
     return (

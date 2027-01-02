@@ -1,4 +1,4 @@
-import { nativeOptions, useNativeChat, reviewCommand } from "./NativeChatCommands";
+import { nativeOptions, useNativeChat, reviewCommand, type NativeChatProgress } from "./NativeChatCommands";
 import { useChatAgent, ChatModelContext } from "./chat-model";
 import type { AttachmentUploadOptions } from "@/api/issues";
 import { createUuid } from "@/lib/uuid";
@@ -122,7 +122,7 @@ export interface TaskChatComposerTakeover {
 interface TaskChatComposerProps {
   nativeChatId?: string;
   nativeRunId?: string;
-  onNativeProgress?: (text: string | null) => void;
+  onNativeProgress?: (progress: NativeChatProgress | null) => void;
   onAdd?: (
     body: string,
     reopen?: boolean,
@@ -669,10 +669,10 @@ export function TaskChatComposer({
     }
   }, [commandChat, native.data, native.error, control?.key, control?.generation]);
   useLayoutEffect(() => {
-    if (!onNativeProgress || !native.progressText) return;
-    onNativeProgress(native.progressText);
+    if (!onNativeProgress || !native.progress) return;
+    onNativeProgress(native.progress);
     return () => onNativeProgress(null);
-  }, [onNativeProgress, native.progressText]);
+  }, [onNativeProgress, native.progress]);
   const commands = nativeOptions(native.data).map(option => {
     if (["goal","skills","context","permissions","cost","status"].includes(option.command))
       return { ...option, openInline: () => native.open(option.command) };

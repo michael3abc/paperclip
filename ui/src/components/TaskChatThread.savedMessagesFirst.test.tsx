@@ -384,16 +384,65 @@ describe("HOM-1534 A3: retained gates and behavior while the supplementary reads
     render(<ToastProvider>{thread("chat-a", savedThree("chat-a"), props)}</ToastProvider>);
     await settle();
     const progress = () => container.querySelector('[data-testid="native-chat-progress"]');
-    expect(progress()?.textContent).toBe(text);
+    expect(progress()?.textContent).toContain("Waiting for the preceding turn");
+    expect(progress()?.textContent).toContain("Previous turn");
+    expect(progress()?.querySelector(".paperclip-chat-markdown")?.textContent).toBe(text);
     expect(progress()?.closest('[data-testid="task-chat-composer-dock"]')).toBeNull();
     expect(container.querySelector('[aria-label="Pending delivery"]')).toBeNull();
     note = "核對完成";
     await act(async () => { window.dispatchEvent(new Event("focus")); });
-    expect(progress()?.textContent).toBe(note);
+    expect(progress()?.querySelector(".paperclip-chat-markdown")?.textContent).toBe(note);
     expect(container.textContent).not.toContain("C0738");
     note = null;
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(progress()).toBeNull();
+    expect(onAdd).not.toHaveBeenCalled();
+  });
+
+  it("labels the preceding turn while a paused Goal and a queued Chat share the screen", async () => {
+    const model = "controller-host/codex/gpt-6-astra";
+    const agent = { id: "agent-1", name: "Assistant", adapterType: "ccpocket_bridge",
+      adapterConfig: { model, role: "main", hostId: "controller-host", provider: "codex" } };
+    const get = vi.mocked(api.get);
+    const other = get.getMockImplementation()!;
+    let text = "**Preview** [Site](https://example.org/demo) [Archive](sandbox:/private/report.zip) [Partial](sandbox:/private/file";
+    let queued = true;
+    get.mockImplementation((path: string) => path.startsWith("/issues/chat-a/chat-commands")
+      ? Promise.resolve({ model, provider: "codex", attached: true, goalKnown: true, nativePlan: true,
+        goal: { objective: "Check the batch", status: "paused" },
+        progress: queued ? { text, at: "2026-12-15T10:08:00Z", textAt: "2026-12-15T10:07:30Z" } : null })
+      : other(path));
+    const live = { id: "live-run", runtimeMode: "legacy", status: "running", invocationSource: "on_demand",
+      startedAt: "2026-12-15T10:07:00.000Z", createdAt: "2026-12-15T10:07:00.000Z",
+      agentId: agent.id, agentName: agent.name, adapterType: agent.adapterType, currentStatusMessage: "Using WebSearch" };
+    transcriptState.hydratedRunIds = new Set([live.id]);
+    const onAdd = vi.fn();
+    render(<ToastProvider>{thread("chat-a", savedThree("chat-a"), {
+      currentAssigneeValue: "agent:agent-1", agentMap: new Map([[agent.id, agent]]), onAdd,
+      activeRun: live, liveRuns: [live], linkedRuns: [{ ...live, runId: live.id }], issueStatus: "in_progress",
+    })}</ToastProvider>);
+    await settle();
+    const tail = container.querySelector('[data-testid="task-chat-live-transcript"]');
+    expect(tail?.textContent).toContain("Waiting for the preceding turn");
+    expect(tail?.textContent).not.toMatch(/Working|Using WebSearch/);
+    expect(container.querySelector('[aria-label="Session goal"]')?.textContent).toContain("paused");
+    const progress = container.querySelector('[data-testid="native-chat-progress"]');
+    expect(progress?.textContent).toContain("Previous turn");
+    expect(progress?.querySelector("time")?.dateTime).toBe("2026-12-15T10:07:30Z");
+    expect(progress?.querySelector("strong")?.textContent).toBe("Preview");
+    expect(progress?.querySelector("a")?.href).toBe("https://example.org/demo");
+    expect(progress?.querySelectorAll("a")).toHaveLength(1);
+    expect(progress?.textContent).toContain("Archive");
+    expect(progress?.textContent).not.toMatch(/sandbox:|private|\]\(/);
+    text = "  ";
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(container.querySelector('[data-testid="native-chat-progress"]')).toBeNull();
+    expect(container.textContent?.match(/Waiting for the preceding turn/g)).toHaveLength(1);
+    expect(tail?.textContent).not.toMatch(/Working|Using WebSearch/);
+    queued = false;
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(container.querySelector('[data-testid="native-chat-progress"]')).toBeNull();
+    expect(tail?.textContent).toContain("Working");
     expect(onAdd).not.toHaveBeenCalled();
   });
 
@@ -403,7 +452,7 @@ describe("HOM-1534 A3: retained gates and behavior while the supplementary reads
       adapterConfig: { model, role: "main", hostId: "controller-host", provider: "codex" } };
     const get = vi.mocked(api.get);
     const other = get.getMockImplementation()!;
-    let notes = ["Checking batch one", "Tracking batch two"];
+    let notes = ["**Checking batch one** [file](sandbox:/tmp/demo.zip)", "Tracking batch two"];
     get.mockImplementation((path: string) => path.startsWith("/issues/chat-a/chat-commands")
       ? Promise.resolve({ model, provider: "codex", attached: true, goalKnown: true, nativePlan: true,
         goal: { objective: "Check the batch", status: "active" }, progress: null,
@@ -415,7 +464,9 @@ describe("HOM-1534 A3: retained gates and behavior while the supplementary reads
     open("chat-a");
     await settle();
     const progress = () => container.querySelector('[data-testid="native-chat-progress"]');
-    expect(progress()?.textContent).toContain(notes[0]);
+    expect(progress()?.querySelector("strong")?.textContent).toBe("Checking batch one");
+    expect(progress()?.querySelectorAll("time")).toHaveLength(2);
+    expect(progress()?.textContent).not.toContain("sandbox:");
     expect(progress()?.closest('[data-testid="task-chat-composer-dock"]')).toBeNull();
     expect(container.querySelector('[aria-label="Pending delivery"]')).toBeNull();
     notes = ["Tracking batch two", "Review complete"];
